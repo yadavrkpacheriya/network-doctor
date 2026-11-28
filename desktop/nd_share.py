@@ -233,6 +233,9 @@ class ShareServer:
                     snap["api"] = API_VERSION
                     self._cache = (now, snap)
                 return self._send(h, 200, snap)
+            if path == "/api/threat-news" and method == "GET":
+                res = self.command_fn("threat_news", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})
+                return self._send(h, 200, res if isinstance(res, dict) else {"items": []})
             if path == "/api/setup-cmd" and method == "GET":
                 # Download the 1-file agent setup (Setup-NetworkDoctor.cmd) on demand from the phone or another PC.
                 res = self.command_fn("setup_cmd", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})

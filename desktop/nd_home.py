@@ -113,6 +113,18 @@ class HomeTab:
                 w.bind("<Enter>", lambda e, f=f, c=colr: f.configure(highlightbackground=c))
                 w.bind("<Leave>", lambda e, f=f: f.configure(highlightbackground="#e3e6eb"))
 
+        # Latest cyber-threat headlines, with the ones affecting Rakesh's own stack (SAP, Outlook, MikroTik,
+        # cameras, Windows) at the top (Rakesh, 28 Nov - after the Outlook outage + SAP hack news).
+        hdr = tk.Frame(b, bg=BG)
+        hdr.pack(fill="x", pady=(18, 2))
+        tk.Label(hdr, text="Latest security threats", font=(FONT, 13, "bold"), bg=BG, fg=INK).pack(side="left")
+        tk.Button(hdr, text="Refresh", font=(FONT, 9), relief="flat", cursor="hand2",
+                  command=self._refresh_threats).pack(side="right")
+        tk.Label(b, text="Daily cyber-incident news. Items that can touch YOUR network are flagged.",
+                 font=(FONT, 9), bg=BG, fg=MUTE).pack(anchor="w", pady=(0, 6))
+        self.threats = tk.Frame(b, bg=CARD, highlightbackground="#e3e6eb", highlightthickness=1, padx=12, pady=8)
+        self.threats.pack(fill="x")
+
         tk.Label(b, text="Setup checklist", font=(FONT, 13, "bold"), bg=BG, fg=INK).pack(anchor="w", pady=(10, 2))
         tk.Label(b, text="Everything green = Network Doctor sees the whole network. Each line has its own Fix button.",
                  font=(FONT, 9), bg=BG, fg=MUTE).pack(anchor="w", pady=(0, 6))
@@ -125,6 +137,62 @@ class HomeTab:
     def _tool(self, key):
         try:
             self.app.tools.show(key)
+        except Exception:
+            pass
+
+    def _refresh_threats(self):
+        """Fetch newest headlines in the background, then redraw the list."""
+        import threading
+        import nd_threatnews as TN
+        import core
+
+        def work():
+            try:
+                data = TN.refresh(core.DATA_DIR, max_age_h=0)   # force a pull now
+                self.app._threatnews = data
+            except Exception:
+                data = getattr(self.app, "_threatnews", None) or {"items": []}
+            self.app.q.put(("call", lambda: self._fill_threats(data)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_threats(self, data=None):
+        import core
+        import nd_threatnews as TN
+        for w in self.threats.winfo_children():
+            w.destroy()
+        if data is None:
+            data = getattr(self.app, "_threatnews", None) or TN.load_cache(core.DATA_DIR)
+        items = data.get("items", [])[:8]
+        if not items:
+            tk.Label(self.threats, text="No threat news yet - it loads automatically, or press Refresh.",
+                     font=(FONT, 9), bg=CARD, fg=MUTE).pack(anchor="w")
+            return
+        aff = len(data.get("affecting", []))
+        if aff:
+            tk.Label(self.threats, text=f"{aff} of these can affect your network",
+                     font=(FONT, 9, "bold"), bg=CARD, fg="#b00020").pack(anchor="w", pady=(0, 4))
+        for it in items:
+            row = tk.Frame(self.threats, bg=CARD)
+            row.pack(fill="x", pady=1)
+            mark = "⚠ " if it.get("affects_you") else "• "
+            col = "#b00020" if it.get("affects_you") else INK
+            lbl = tk.Label(row, text=mark + it.get("title", ""), font=(FONT, 9,
+                           "bold" if it.get("affects_you") else "normal"), bg=CARD, fg=col,
+                           anchor="w", justify="left", wraplength=640, cursor="hand2")
+            lbl.pack(side="left", anchor="w")
+            tags = it.get("tags") or []
+            if tags:
+                tk.Label(row, text="  [" + ", ".join(tags) + "]", font=(FONT, 8), bg=CARD,
+                         fg=MUTE).pack(side="left")
+            link = it.get("link")
+            if link:
+                for w in (lbl,):
+                    w.bind("<Button-1>", lambda e, u=link: self._open(u))
+
+    def _open(self, url):
+        import webbrowser
+        try:
+            webbrowser.open(url)
         except Exception:
             pass
 
@@ -249,6 +317,10 @@ class HomeTab:
 
     def refresh(self):
         app = self.app
+        try:
+            self._fill_threats()
+        except Exception:
+            pass
         try:
             rows, _ = self._needs_claude_rows()
         except Exception:  # noqa: BLE001

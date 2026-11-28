@@ -37,6 +37,7 @@ import nd_autofix as AF
 import nd_brain as BR
 import nd_ipfix as IPFIX
 import nd_deploy as DP
+import nd_threatnews as TN
 import nd_sweep as SW
 import nd_agent
 import nd_protab
@@ -74,7 +75,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.92"
+VERSION = "4.93"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2151,6 +2152,47 @@ class App(tk.Tk):
         messagebox.showinfo(APP, "Admin login saved (encrypted on this PC).\n\nNow click 'Install / update agent "
                                  "on all PCs'.")
 
+    # STACK tags that correspond to a device/service we can actually detect on THIS network. If one of these is
+    # present and a fresh advisory matches it, we raise one actionable security note (not every news item).
+    _THREAT_ON_NET = {
+        "MikroTik router": lambda self: bool(self._settings().get("router_host")),
+        "CCTV cameras / NVR": lambda self: any(getattr(d, "get", lambda k, _=None: None)("cat") in
+                                               ("camera", "nvr") for d in (getattr(self, "devices", []) or [])),
+        "Windows": lambda self: any((d.get("cat") if hasattr(d, "get") else None) == "pc"
+                                    for d in (getattr(self, "devices", []) or [])),
+    }
+
+    def _threatnews_refresh(self):
+        """Pull the latest cyber-threat headlines (daily-ish), cache them for both apps, and raise ONE actionable
+        security note when a fresh advisory affects a device/service we can see on this network (Rakesh, 28 Nov:
+        after the Outlook outage + SAP hack news, wants better security + a daily incident feed in both apps)."""
+        try:
+            data = TN.refresh(core.DATA_DIR)
+        except Exception:
+            return
+        self._threatnews = data                        # phone + Security tab read this
+        # raise a note only for advisories that both affect his stack AND match something present on the network,
+        # and only once per advisory (dedup by title via the alert log's own 1-hour same-text collapse).
+        try:
+            present = set()
+            for tag, test in self._THREAT_ON_NET.items():
+                try:
+                    if test(self):
+                        present.add(tag)
+                except Exception:
+                    pass
+            new_since = time.time() - 6 * 3600
+            for it in data.get("affecting", []):
+                if data.get("generated", 0) < new_since:
+                    break                               # cache is old; don't re-alert stale news
+                hit = [t for t in it.get("tags", []) if t in present]
+                if not hit:
+                    continue
+                txt = f"Security advisory may affect your {', '.join(hit)}: {it['title']}"
+                self.q.put(("call", lambda t=txt, s=it.get("source", ""): self.alert_log.add("note", t, s)))
+        except Exception:
+            pass
+
     def _agent_secret(self):
         """The tamper-off secret, kept on the IT PC. The enabler writes it to each PC (central.txt line 2); the
         agent only uninstalls when IT writes a removal token carrying this exact secret - so no user, even a
@@ -2697,6 +2739,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_access_t", 0) > 600:     # devices blocked from joining (reply-only ARP)
                 self._access_t = time.time()
                 threading.Thread(target=self._access_poll, daemon=True).start()
+            if time.time() - getattr(self, "_threatnews_t", 0) > 6 * 3600:  # ~4x/day: pull cyber-threat headlines
+                self._threatnews_t = time.time()                           # + flag ones affecting his own stack
+                threading.Thread(target=self._threatnews_refresh, daemon=True).start()
             if time.time() - getattr(self, "_checklist_t", 0) > 10:  # for the phone app (read on another thread)
                 self._checklist_t = time.time()
                 self._checklist_cache = [{"ok": ok, "title": t, "detail": d}
@@ -6135,6 +6180,16 @@ class App(tk.Tk):
         if name == "quick":
             self.q.put(("call", lambda: self.start_quick(manual=True)))
             return {"ok": True, "message": "Quick check started on the PC"}
+        if name == "threat_news":
+            data = getattr(self, "_threatnews", None)
+            if not data:
+                try:
+                    data = TN.refresh(core.DATA_DIR)
+                    self._threatnews = data
+                except Exception:
+                    data = {"generated": 0, "items": [], "affecting": []}
+            return {"ok": True, "generated": data.get("generated", 0),
+                    "items": data.get("items", []), "affecting": data.get("affecting", [])}
         if name == "setup_cmd":
             # Build the 1-file agent setup (clean-replace, embeds the saved share + tamper secret) so the phone
             # or another PC can download it on demand (Rakesh, 28 Nov). Returned as text; the HTTP layer streams

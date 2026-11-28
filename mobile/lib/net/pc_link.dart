@@ -250,6 +250,22 @@ class PcLink {
     return f.path;
   }
 
+  /// Latest cyber-threat headlines from the PC's daily feed, with the ones affecting Rakesh's own stack flagged.
+  /// Returns the decoded JSON {generated, items:[{title,summary,link,source,tags,affects_you}], affecting:[...]}.
+  static Future<Map<String, dynamic>> threatNews(PairedPc pc) async {
+    if (pc.host == 'demo') {
+      return {'items': [], 'affecting': []};
+    }
+    final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/threat-news',
+        'get threat news');
+    if (r.statusCode == 404) {
+      throw PcError('Update Network Doctor on the PC (4.93 or newer) to get threat news.');
+    }
+    if (r.statusCode != 200) _raiseHttp(r, pc.name);
+    final j = jsonDecode(r.body);
+    return (j is Map<String, dynamic>) ? j : {'items': [], 'affecting': []};
+  }
+
   static Future<String> startScan(PairedPc pc) async {
     if (pc.host == 'demo') return '(demo) scan started';
     final r = await _withFallback((base) => http.post(base, headers: _h(pc)), pc, '/api/scan', 'start a scan');

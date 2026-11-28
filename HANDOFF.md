@@ -1,6 +1,27 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-28 (v4.92 / mobile 1.47.0)_
+_Last updated: 2026-11-29 (v4.93 / mobile 1.48.0)_
+
+## Done (v4.93 + mobile 1.48.0 — daily cyber-threat news + "affects your network" security flagging)
+- Rakesh (28 Nov): after the Outlook outage + SAP hack news, wants better security AND a daily feed of these
+  incidents in both apps.
+- nd_threatnews.py (new, pure-stdlib, offline-testable): pulls security headlines from CISA + major security
+  news RSS/Atom feeds (xml.etree handles both), strips HTML, dedupes by title, and tags each item against
+  Rakesh's own stack (STACK map: SAP/ERP, Outlook/M365, Windows, MikroTik, Hikvision/Dahua/XMeye cameras,
+  Google Workspace, firewall). affects_you=True when a tag hits; those sort to the top. refresh() caches to
+  threatnews.json and falls back to the cache when offline — one dead feed never breaks the rest.
+- Security action (NetworkDoctor._threatnews_refresh, tick ~4x/day): for advisories that affect his stack AND
+  match a device/service actually on the network (_THREAT_ON_NET: MikroTik present, camera/NVR present, Windows
+  PCs present), raises ONE "note" alert ("Security advisory may affect your <tag>: <title>") — actionable, not
+  spam. Dedup via the alert log's 1-hour same-text collapse; stale cache never re-alerts.
+- PC Home tab: "Latest security threats" panel (nd_home) — affecting items in red with a warning icon, tag
+  chips, click opens the article; Refresh button forces a pull.
+- Phone (pc_link.threatNews + pc_more _ThreatNewsCard): "Latest security threats" card at the top of the PC
+  Summary tab, pulls /api/threat-news from the PC (LAN + remote), "N can affect your network" banner, tap to
+  open. PC serves it via GET /api/threat-news -> "threat_news" command.
+- Added nd_threatnews.py to the auto-update manifest. test_threatnews +6. Suite 1149.
+
+
 
 ## Done (v4.92 + mobile 1.47.0 — download the 1-file setup from PC or phone, anytime/anywhere)
 - Rakesh (28 Nov): wants to download the setup .cmd anytime, from both the PC and the phone.

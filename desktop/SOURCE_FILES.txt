@@ -71,3 +71,4 @@ nd_collect.py
 nd_sni.py
 nd_pwreset.py
 nd_owner.py
+nd_threatnews.py

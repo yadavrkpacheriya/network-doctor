@@ -131,6 +131,8 @@ class SummaryTab extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 8),
+        const _ThreatNewsCard(),
+        const SizedBox(height: 8),
         _PushSetupCard(topic: '${s['push_topic'] ?? ''}'),
         const SizedBox(height: 8),
         const _SetupDownloadCard(),
@@ -463,6 +465,111 @@ class _PushSetupCard extends StatefulWidget {
   final String topic;
   @override
   State<_PushSetupCard> createState() => _PushSetupCardState();
+}
+
+/// Latest cyber-threat headlines from the PC's daily feed; items that can touch Rakesh's own network
+/// (SAP, Outlook/M365, MikroTik, cameras, Windows) are flagged at the top (Rakesh, 28 Nov).
+class _ThreatNewsCard extends StatefulWidget {
+  const _ThreatNewsCard();
+  @override
+  State<_ThreatNewsCard> createState() => _ThreatNewsCardState();
+}
+
+class _ThreatNewsCardState extends State<_ThreatNewsCard> {
+  bool _busy = false;
+  List<dynamic> _items = const [];
+  int _affecting = 0;
+  String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final pc = PcLink.current;
+    if (pc == null) return;
+    setState(() => _busy = true);
+    try {
+      final d = await PcLink.threatNews(pc);
+      if (!mounted) return;
+      setState(() {
+        _items = (d['items'] as List?) ?? const [];
+        _affecting = ((d['affecting'] as List?) ?? const []).length;
+        _err = null;
+      });
+    } on PcError catch (e) {
+      if (mounted) setState(() => _err = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _err = '$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.shield_outlined, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Latest security threats', style: t.titleMedium)),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              onPressed: _busy ? null : _load,
+              icon: _busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.refresh, size: 20),
+            ),
+          ]),
+          if (_affecting > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 2, bottom: 4),
+              child: Text('$_affecting can affect your network',
+                  style: t.bodySmall?.copyWith(color: cs.error, fontWeight: FontWeight.bold)),
+            ),
+          if (_err != null)
+            Text(_err!, style: t.bodySmall?.copyWith(color: cs.error))
+          else if (_items.isEmpty && !_busy)
+            Text('No threat news yet.', style: t.bodySmall)
+          else
+            ..._items.take(8).map((it) {
+              final m = Map<String, dynamic>.from(it as Map);
+              final affects = m['affects_you'] == true;
+              final tags = ((m['tags'] as List?) ?? const []).join(', ');
+              final link = '${m['link'] ?? ''}';
+              return InkWell(
+                onTap: link.isEmpty ? null : () => launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(affects ? Icons.warning_amber : Icons.circle,
+                        size: affects ? 16 : 7, color: affects ? cs.error : cs.outline),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('${m['title'] ?? ''}',
+                            style: t.bodySmall?.copyWith(
+                                fontWeight: affects ? FontWeight.bold : FontWeight.normal,
+                                color: affects ? cs.error : null)),
+                        if (tags.isNotEmpty)
+                          Text(tags, style: t.labelSmall?.copyWith(color: cs.outline)),
+                      ]),
+                    ),
+                  ]),
+                ),
+              );
+            }),
+        ]),
+      ),
+    );
+  }
 }
 
 /// Download the 1-file agent setup (Setup-NetworkDoctor.cmd) from the PC to this phone, so Rakesh can get it
