@@ -20,7 +20,8 @@ class PcScreen extends StatefulWidget {
   State<PcScreen> createState() => _PcScreenState();
 }
 
-class _PcScreenState extends State<PcScreen> with AutomaticKeepAliveClientMixin {
+class _PcScreenState extends State<PcScreen>
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   List<PairedPc> _pcs = [];
   PairedPc? _pc;
   bool _loaded = false;
@@ -272,10 +273,10 @@ class _PcDashboardState extends State<PcDashboard> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     PcLink.current = widget.pc;
     _load();
-    _timer = Timer.periodic(const Duration(seconds: 6), (_) => _load());
-    _ka = Timer.periodic(const Duration(seconds: 3), (_) => _pingAlive());
+    _startPolling();
     // If the very first connect is still spinning after 8s, stop showing a bare spinner and offer a Retry +
     // a hint - so the screen never sits on an endless "connecting" circle with no explanation (Rakesh, 24 Nov).
     _slowTimer = Timer(const Duration(seconds: 8), () {
@@ -283,12 +284,33 @@ class _PcDashboardState extends State<PcDashboard> {
     });
   }
 
+  void _startPolling() {
+    _timer?.cancel();
+    _ka?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 6), (_) => _load());
+    _ka = Timer.periodic(const Duration(seconds: 3), (_) => _pingAlive());
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _ka?.cancel();
     _slowTimer?.cancel();
     super.dispose();
+  }
+
+  // Stop polling the PC while the app is backgrounded (the OS suspends the network, so polls would fail and show
+  // a false "disconnected"); resume and refresh immediately when the app returns (Rakesh, 29 Nov).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startPolling();
+      _load();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _timer?.cancel();
+      _ka?.cancel();
+    }
   }
 
   /// Between the 6s data polls, a tiny /api/hello keeps the connection warm and catches a drop early. On a

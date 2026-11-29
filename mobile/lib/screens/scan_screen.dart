@@ -23,7 +23,8 @@ class ScanScreen extends StatefulWidget {
   State<ScanScreen> createState() => _ScanScreenState();
 }
 
-class _ScanScreenState extends State<ScanScreen> with AutomaticKeepAliveClientMixin {
+class _ScanScreenState extends State<ScanScreen>
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   String? _ip, _gw, _mask;
   String _error = '';
   Scanner? _scanner;
@@ -66,18 +67,39 @@ class _ScanScreenState extends State<ScanScreen> with AutomaticKeepAliveClientMi
         'Test a cabled PC too - if that is full speed, the line is fine and only the Wi-Fi needs work.';
   }
 
+  bool _bg = false; // app is in the background: stop pinging and don't record that gap as "lost"
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _readWifi();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _gwTicker.stop();
     _scanner?.cancel();
     _speed?.cancel();
     super.dispose();
+  }
+
+  // When the app is minimised the OS suspends the network, so the router ping times out every time and the chart
+  // filled with a red "lost" line that is really just "we weren't watching" (Rakesh, 29 Nov). Fix: stop the
+  // monitor while backgrounded and resume clean when the app comes back, so loss% reflects only live monitoring.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _bg = false;
+      if (_gw != null) {
+        _gwPing.clear();      // drop stale samples so loss% restarts from live data, not the paused gap
+        _gwTicker.start();
+      }
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _bg = true;
+      _gwTicker.stop();       // no pinging while suspended -> no false "disconnected" red line
+    }
   }
 
   /// Live download-speed test. Works on Wi-Fi or mobile data (unlike the device scan).
@@ -181,9 +203,9 @@ class _ScanScreenState extends State<ScanScreen> with AutomaticKeepAliveClientMi
 
   Future<void> _pingGateway() async {
     final gw = _gw;
-    if (gw == null || !mounted) return;
+    if (gw == null || !mounted || _bg) return;
     final ms = await tcpPing(gw, const [80, 443, 53, 8291, 22], timeout: const Duration(milliseconds: 1200));
-    if (!mounted) return;
+    if (!mounted || _bg) return;   // app went to background mid-ping: don't record this as a loss
     setState(() {
       _gwPing.add(ms?.toDouble());
       if (_gwPing.length > 60) _gwPing.removeAt(0);

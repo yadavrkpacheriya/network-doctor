@@ -1,6 +1,18 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-29 (v4.93 / mobile 1.48.0)_
+_Last updated: 2026-11-29 (v4.93 / mobile 1.49.0)_
+
+## Done (mobile 1.49.0 — no false "disconnected" red line after the app is minimised)
+- Rakesh (29 Nov): the router-ping chart on "This network" filled with a red loss line (lost 53%) after
+  minimising the app - it was pinging while Android had the network suspended, so every ping timed out.
+- scan_screen: the State now observes app lifecycle (WidgetsBindingObserver). On pause/hidden it stops the
+  gateway-ping Ticker; on resume it clears the stale _gwPing samples (so loss% restarts from live data) and
+  restarts the ticker. _pingGateway also bails if _bg, so an in-flight ping during backgrounding isn't recorded
+  as a loss. Net: the chart only shows real monitoring, never the "we weren't watching" gap.
+- pc_screen: same lifecycle pause/resume for its 6s data poll + 3s keep-alive, so backgrounding no longer causes
+  a false "disconnected" screen (and saves battery); on resume it refreshes immediately. _startPolling() helper.
+- Mobile-only; no desktop change, no test change (UI lifecycle).
+
 
 ## Done (v4.93 + mobile 1.48.0 — daily cyber-threat news + "affects your network" security flagging)
 - Rakesh (28 Nov): after the Outlook outage + SAP hack news, wants better security AND a daily feed of these
