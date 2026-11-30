@@ -172,23 +172,77 @@ class AlertsTab extends StatefulWidget {
   State<AlertsTab> createState() => _AlertsTabState();
 }
 
+// Which filter the user is viewing. "Needs you" = manual, still-open alerts the brain can't fix by itself;
+// "Auto" = ones the brain is handling or has fixed; "Fixed" = resolved; "All" = everything (Rakesh, 30 Nov:
+// the flat list was a wall of errors - group by priority, let me filter and fold the noise away).
+enum _AlertFilter { needsYou, auto, fixed, all }
+
 class _AlertsTabState extends State<AlertsTab> {
-  bool _open = true;
+  _AlertFilter _filter = _AlertFilter.needsYou;
+  final Set<int> _collapsed = {}; // priorities the user folded shut
+
+  bool _isAuto(Map a) =>
+      a['status'] == 'fixed' || a['autofix'] == 'trying' || a['autofix'] == 'done' || a['auto_safe'] == true;
+
+  bool _matches(Map a) {
+    switch (_filter) {
+      case _AlertFilter.all:
+        return true;
+      case _AlertFilter.fixed:
+        return a['status'] == 'fixed';
+      case _AlertFilter.auto:
+        return a['status'] != 'fixed' && _isAuto(a);
+      case _AlertFilter.needsYou:
+        return a['status'] == 'open' && !_isAuto(a);
+    }
+  }
+
+  static const _prioName = {1: 'Fix now', 2: 'Fix today', 3: 'This week'};
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final all = _ms(widget.s['alerts']);
-    final shown = all.where((a) => !_open || a['status'] == 'open').toList()
-      ..sort((a, b) => ((a['prio'] as num?) ?? 3).compareTo((b['prio'] as num?) ?? 3));
+    final open = all.where((a) => a['status'] == 'open').toList();
+    final needsYou = open.where((a) => !_isAuto(a)).length;
+    final autoCount = all.where((a) => a['status'] != 'fixed' && _isAuto(a)).length;
+    final fixedCount = all.where((a) => a['status'] == 'fixed').length;
+
+    // group the filtered alerts by priority (1/2/3), each sorted newest-first inside
+    final shown = all.where(_matches).toList();
+    final byPrio = <int, List<Map<String, dynamic>>>{};
+    for (final a in shown) {
+      (byPrio[((a['prio'] as num?) ?? 3).toInt()] ??= []).add(a);
+    }
+    for (final list in byPrio.values) {
+      list.sort((a, b) => ((b['t'] as num?) ?? 0).compareTo((a['t'] as num?) ?? 0));
+    }
+    final prios = byPrio.keys.toList()..sort();
+
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
       child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
-        SegmentedButton<bool>(
-          segments: const [ButtonSegment(value: true, label: Text('Open')), ButtonSegment(value: false, label: Text('All'))],
-          selected: {_open},
-          onSelectionChanged: (v) => setState(() => _open = v.first),
+        // one-line headline so the most important number is obvious at a glance
+        Card(
+          color: needsYou > 0 ? Colors.red.withValues(alpha: 0.08) : Colors.green.withValues(alpha: 0.08),
+          child: ListTile(
+            leading: Icon(needsYou > 0 ? Icons.priority_high : Icons.check_circle,
+                color: needsYou > 0 ? Colors.red.shade700 : Colors.green.shade700),
+            title: Text(needsYou > 0 ? '$needsYou need your attention' : 'Nothing needs you',
+                style: t.titleMedium),
+            subtitle: Text(needsYou > 0
+                ? 'The brain is handling the rest automatically.'
+                : 'The brain is handling everything it can on its own.'),
+          ),
         ),
+        const SizedBox(height: 8),
+        // filter chips - default to "Needs you" so the screen isn't a wall of noise
+        Wrap(spacing: 8, children: [
+          _chip('Needs you', needsYou, _AlertFilter.needsYou, Colors.red.shade700),
+          _chip('Auto-handled', autoCount, _AlertFilter.auto, Colors.blue.shade700),
+          _chip('Fixed', fixedCount, _AlertFilter.fixed, Colors.green.shade700),
+          _chip('All', all.length, _AlertFilter.all, Colors.grey.shade700),
+        ]),
         const SizedBox(height: 8),
         if (_ms(widget.s['pending_approval']).isNotEmpty) ...[
           Text('Needs your approval', style: t.titleMedium?.copyWith(color: Colors.orange.shade800)),
@@ -243,24 +297,91 @@ class _AlertsTabState extends State<AlertsTab> {
         ],
         if (all.isNotEmpty && all.first['id'] == null)
           const Card(child: ListTile(title: Text('Update Network Doctor on the PC to 3.16 to fix alerts from the phone.'))),
-        if (shown.isEmpty) const Card(child: ListTile(leading: Icon(Icons.check_circle, color: Colors.green), title: Text('No alerts'))),
-        for (final a in shown)
-          Card(
-            child: ListTile(
-              leading: Icon(a['status'] == 'fixed' ? Icons.check_circle : Icons.warning_amber_rounded,
-                  color: a['status'] == 'fixed' ? Colors.green : prioColor(a['prio'] as num?)),
-              title: Text('${a['title'] ?? a['text']}', maxLines: 3, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${a['prio_text']} · ${hhmm((a['t'] as num?) ?? 0)}'
-                  '${((a['count'] as num?) ?? 1) > 1 ? ' · ${a['count']}×' : ''}\nFix: ${a['fix']}',
-                  style: t.bodySmall),
-              isThreeLine: true,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context)
-                  .push(MaterialPageRoute(builder: (_) => TroubleshootPage(alert: a)))
-                  .then((_) => widget.onRefresh()),
-            ),
-          ),
+        if (shown.isEmpty)
+          const Card(child: ListTile(leading: Icon(Icons.check_circle, color: Colors.green), title: Text('Nothing here'))),
+        // grouped by priority, each a collapsible section - P1 open, lower ones foldable so the list stays short
+        for (final p in prios) ...[
+          _sectionHeader(p, byPrio[p]!.length),
+          if (!_collapsed.contains(p))
+            for (final a in byPrio[p]!) _alertCard(context, a, t),
+        ],
       ]),
+    );
+  }
+
+  Widget _chip(String label, int n, _AlertFilter f, Color c) {
+    final sel = _filter == f;
+    return ChoiceChip(
+      label: Text(n > 0 ? '$label ($n)' : label),
+      selected: sel,
+      selectedColor: c.withValues(alpha: 0.18),
+      onSelected: (_) => setState(() => _filter = f),
+    );
+  }
+
+  Widget _sectionHeader(int prio, int count) {
+    final folded = _collapsed.contains(prio);
+    final c = prioColor(prio);
+    return InkWell(
+      onTap: () => setState(() => folded ? _collapsed.remove(prio) : _collapsed.add(prio)),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 4, left: 4, right: 4),
+        child: Row(children: [
+          Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+          const SizedBox(width: 8),
+          Text('${_prioName[prio] ?? 'Other'}  ($count)',
+              style: TextStyle(fontWeight: FontWeight.bold, color: c)),
+          const Spacer(),
+          Icon(folded ? Icons.expand_more : Icons.expand_less, size: 20, color: Colors.grey),
+        ]),
+      ),
+    );
+  }
+
+  Widget _alertCard(BuildContext context, Map<String, dynamic> a, TextTheme t) {
+    final fixed = a['status'] == 'fixed';
+    final trying = a['autofix'] == 'trying';
+    final auto = _isAuto(a);
+    // a small badge tells the user at a glance who's handling it
+    final (badgeText, badgeColor) = fixed
+        ? ('Fixed', Colors.green.shade700)
+        : trying
+            ? ('Auto-fixing', Colors.blue.shade700)
+            : auto
+                ? ('Auto', Colors.blue.shade400)
+                : ('Needs you', Colors.red.shade700);
+    final count = ((a['count'] as num?) ?? 1).toInt();
+    return Card(
+      child: ListTile(
+        leading: Icon(fixed ? Icons.check_circle : (trying ? Icons.autorenew : Icons.warning_amber_rounded),
+            color: fixed ? Colors.green : prioColor(a['prio'] as num?)),
+        title: Text('${a['title'] ?? a['text']}', maxLines: 2, overflow: TextOverflow.ellipsis),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const SizedBox(height: 2),
+          Wrap(spacing: 6, runSpacing: 2, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(color: badgeColor.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(4)),
+              child: Text(badgeText, style: TextStyle(fontSize: 11, color: badgeColor, fontWeight: FontWeight.w600)),
+            ),
+            Text(hhmm((a['t'] as num?) ?? 0), style: t.bodySmall),
+            if (count > 1) Text('· $count×', style: t.bodySmall),
+          ]),
+          const SizedBox(height: 2),
+          Text('Fix: ${a['fix']}', style: t.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if ((a['auto_note'] ?? '').toString().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text('${a['auto_note']}',
+                  style: t.bodySmall?.copyWith(color: Colors.orange.shade800, fontStyle: FontStyle.italic)),
+            ),
+        ]),
+        isThreeLine: true,
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => TroubleshootPage(alert: a)))
+            .then((_) => widget.onRefresh()),
+      ),
     );
   }
 }

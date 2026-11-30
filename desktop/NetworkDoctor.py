@@ -75,7 +75,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.93"
+VERSION = "4.94"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6733,6 +6733,10 @@ class App(tk.Tk):
             alerts.append({"id": x["id"], "t": x["t"], "last": x["last"], "prio": x["prio"],
                            "prio_text": AL.PRIO[x["prio"]], "text": x["text"], "title": r["title"], "why": r["why"],
                            "fix": x["fix"], "status": x.get("status", ""), "count": x.get("count", 1),
+                           "kind": r["kind"],                         # so the phone can group/filter by type
+                           "autofix": x.get("autofix", ""),           # "", "trying", "done" - brain handling state
+                           "auto_note": x.get("auto_note", ""),       # e.g. "needs a router login to self-fix"
+                           "auto_safe": r["kind"] in AL.AUTO_SAFE,    # the brain CAN auto-fix this kind
                            "steps": r["steps"], "ip": x.get("ip", ""),
                            "fixes": [f["label"] for f in r["auto"] if f["where"] in ("router", "router_read")],
                            "pc_fixes": [f["label"] + ": " + f["cmd"] for f in r["auto"] if f["where"] == "pc"]})
