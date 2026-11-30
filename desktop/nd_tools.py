@@ -580,19 +580,56 @@ TORRENT_SITES = ["thepiratebay", "1337x", "1377x", "yts", "yify", "rarbg", "torr
 DOH_SERVERS = ("8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222",
                "208.67.220.220", "94.140.14.14", "94.140.15.15", "185.228.168.9", "76.76.2.0")
 
-# Ready-made groups of "unproductive" sites to block for the whole Wi-Fi (full domains, subdomains included).
-SITE_GROUPS = {
-    "social": ("Social media", ["facebook.com", "fbcdn.net", "instagram.com", "cdninstagram.com", "threads.net",
-                                 "twitter.com", "x.com", "t.co", "tiktok.com", "tiktokcdn.com", "snapchat.com",
-                                 "reddit.com", "pinterest.com", "tumblr.com", "linkedin.com"]),
-    "chat": ("Chat / messaging", ["whatsapp.com", "whatsapp.net", "telegram.org", "t.me", "telegram.me",
-                                   "discord.com", "discord.gg", "messenger.com"]),
-    "video": ("Video / streaming", ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "netflix.com",
-                                     "nflxvideo.net", "primevideo.com", "hotstar.com", "disneyplus.com",
-                                     "twitch.tv", "dailymotion.com"]),
-    "shopping": ("Shopping", ["amazon.in", "amazon.com", "flipkart.com", "myntra.com", "ajio.com",
-                              "meesho.com", "snapdeal.com"]),
-}
+# Every app/site that can be blocked, ONE ENTRY PER APP, so the user ticks the apps he wants off and leaves the
+# rest running (Rakesh, 30 Nov: "i want to select some apps which may block and some which will run properly").
+# (key, label, group key, its domains). The groups below are just these apps gathered by kind.
+APPS = [
+    ("facebook", "Facebook", "social", ["facebook.com", "fb.com", "fb.watch", "fb.gg", "facebook.net", "fbsbx.com"]),
+    ("messenger", "Messenger", "social", ["messenger.com", "m.me"]),
+    ("instagram", "Instagram", "social", ["instagram.com", "cdninstagram.com"]),
+    ("threads", "Threads", "social", ["threads.net", "threads.com"]),
+    ("x", "X (Twitter)", "social", ["twitter.com", "x.com", "t.co"]),
+    ("tiktok", "TikTok", "social", ["tiktok.com", "tiktokcdn.com"]),
+    ("snapchat", "Snapchat", "social", ["snapchat.com"]),
+    ("reddit", "Reddit", "social", ["reddit.com", "redd.it"]),
+    ("pinterest", "Pinterest", "social", ["pinterest.com"]),
+    ("tumblr", "Tumblr", "social", ["tumblr.com"]),
+    ("linkedin", "LinkedIn", "social", ["linkedin.com"]),
+    ("whatsapp", "WhatsApp", "chat", ["whatsapp.com", "whatsapp.net", "wa.me"]),
+    ("telegram", "Telegram", "chat", ["telegram.org", "t.me", "telegram.me"]),
+    ("discord", "Discord", "chat", ["discord.com", "discord.gg"]),
+    ("youtube", "YouTube", "video", ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com"]),
+    ("netflix", "Netflix", "video", ["netflix.com", "nflxvideo.net"]),
+    ("prime", "Prime Video", "video", ["primevideo.com"]),
+    ("hotstar", "Hotstar", "video", ["hotstar.com"]),
+    ("disney", "Disney+", "video", ["disneyplus.com"]),
+    ("twitch", "Twitch", "video", ["twitch.tv"]),
+    ("dailymotion", "Dailymotion", "video", ["dailymotion.com"]),
+    ("amazon", "Amazon", "shopping", ["amazon.in", "amazon.com"]),
+    ("flipkart", "Flipkart", "shopping", ["flipkart.com"]),
+    ("myntra", "Myntra", "shopping", ["myntra.com"]),
+    ("ajio", "Ajio", "shopping", ["ajio.com"]),
+    ("meesho", "Meesho", "shopping", ["meesho.com"]),
+    ("snapdeal", "Snapdeal", "shopping", ["snapdeal.com"]),
+]
+GROUP_LABELS = [("social", "Social media"), ("chat", "Chat / messaging"), ("video", "Video / streaming"),
+                ("shopping", "Shopping")]
+APP_BY_KEY = {k: (label, group, sites) for k, label, group, sites in APPS}
+GROUP_APPS = {g: [k for k, _l, gg, _s in APPS if gg == g] for g, _lab in GROUP_LABELS}
+# The ready-made groups: every app of that kind. Kept for the phone action, the Assistant and old settings.
+SITE_GROUPS = {g: (label, sorted({d for k in GROUP_APPS[g] for d in APP_BY_KEY[k][2]}))
+               for g, label in GROUP_LABELS}
+
+
+def apps_of(groups=(), apps=()):
+    """App keys from a mix of group keys (all apps of that kind) and app keys, in the order of APPS."""
+    want = set()
+    for g in groups or ():
+        want.update(GROUP_APPS.get(g, []))
+    for k in apps or ():
+        if k in APP_BY_KEY:
+            want.add(k)
+    return [k for k, _l, _g, _s in APPS if k in want]
 
 
 def _rx_domain(d):
@@ -756,13 +793,17 @@ def wa_safe(sites, keep=True):
     return sorted(set(sub)), sorted(set(exact))
 
 
-def site_plan(groups=(), extra=(), allowed=(), keep_whatsapp=True):
-    """Exactly what 'Block on the router now' will and will not block, so the list can be SHOWN before it is
-    applied (Rakesh, 30 Nov: the question only said "Block 26 site(s)" - which ones?).
-    groups: ticked group keys. extra: the 'Also block' lines. allowed: the 'Always allow' lines - a site listed
-    there (or under a site listed there) is left out of the router block.
-    Returns {"groups": [{key, label, on, sites, blocked, spared}], "typed": [...], "typed_spared": [...],
-             "allowed": [...], "all": [...every domain that will be blocked, sorted...]}."""
+def site_plan(groups=(), extra=(), allowed=(), keep_whatsapp=None, apps=()):
+    """Exactly what 'Block on the router now' will and will not block, per APP, so the list can be SHOWN
+    before it is applied and the user can pick app by app.
+    groups: ticked group keys (= all apps of that kind). apps: ticked app keys. extra: the 'Also block' lines.
+    allowed: the 'Always allow' lines - a site listed there is left out of the block.
+    keep_whatsapp: None (the default) means "keep WhatsApp working unless WhatsApp itself was ticked".
+    Returns {"apps": [{key,label,group,on,sites,blocked,spared}], "groups": [{key,label,on,...}], "typed",
+             "typed_spared", "allowed", "exact", "kept_for_whatsapp", "keep_whatsapp", "all"}."""
+    chosen = set(apps_of(groups, apps))
+    if keep_whatsapp is None:
+        keep_whatsapp = "whatsapp" not in chosen          # blocking WhatsApp on purpose is always allowed
     allow = set(normalize_sites(allowed))
     rows, every, exact, kept = [], set(), set(), set()
 
@@ -775,15 +816,25 @@ def site_plan(groups=(), extra=(), allowed=(), keep_whatsapp=True):
         kept.update(d for d in want if d not in sub and d not in WA_SHARED_EXACT)
         return sorted(set(sub) | set(ex))
 
-    for key, (label, sites) in SITE_GROUPS.items():
-        on = key in groups
+    for key, label, group, sites in APPS:
+        on = key in chosen
         clean = normalize_sites(sites)
-        blocked = take(clean) if on else []
-        rows.append({"key": key, "label": label, "on": on, "sites": clean, "blocked": blocked,
+        rows.append({"key": key, "label": label, "group": group, "on": on, "sites": clean,
+                     "blocked": take(clean) if on else [],
                      "spared": [d for d in clean if on and _under(d, allow)]})
+    by_key = {r["key"]: r for r in rows}
+    groups_out = []
+    for g, label in GROUP_LABELS:
+        mine = [by_key[k] for k in GROUP_APPS[g]]
+        on = [r for r in mine if r["on"]]
+        groups_out.append({"key": g, "label": label, "on": bool(on), "apps": mine,
+                           "sites": sorted({d for r in mine for d in r["sites"]}),
+                           "blocked": sorted({d for r in on for d in r["blocked"]}),
+                           "spared": sorted({d for r in on for d in r["spared"]})})
     typed = normalize_sites(sites_for((), extra))
     t_block = take(typed)
-    return {"groups": rows, "typed": t_block, "typed_spared": [d for d in typed if _under(d, allow)],
+    return {"apps": rows, "groups": groups_out, "typed": t_block, "chosen": sorted(chosen),
+            "typed_spared": [d for d in typed if _under(d, allow)],
             "allowed": sorted(allow), "exact": sorted(exact), "kept_for_whatsapp": sorted(kept),
             "keep_whatsapp": bool(keep_whatsapp), "all": sorted(every | exact)}
 
@@ -798,7 +849,8 @@ def site_status(site, plan):
     exact = set(plan.get("exact") or ())
     hit = d if d in exact else _under(d, set(plan["all"]) - exact)   # an exact entry blocks that name only
     if hit:
-        where = next((g["label"] for g in plan["groups"] if hit in g["blocked"]), "your 'Also block' list")
+        where = next((r["label"] for r in plan.get("apps") or [] if hit in r["blocked"]),
+                     "your 'Also block' list")
         return "blocked", f"{d}: WILL BE BLOCKED" + (f" (it is under {hit})" if hit != d else "") + f" - {where}"
     if plan.get("keep_whatsapp") and _under(d, set(WA_KEEP)):
         return "open", f"{d}: stays open - WhatsApp needs it ('Keep WhatsApp working' is on)"
@@ -809,27 +861,26 @@ def site_status(site, plan):
     spared = _under(d, set(plan["allowed"]))
     if spared:
         return "open", f"{d}: stays open - it is in 'Always allow'" + (f" ({spared})" if spared != d else "")
-    off = next((g["label"] for g in plan["groups"] if not g["on"] and _under(d, set(g["sites"]))), "")
+    off = next((r["label"] for r in plan.get("apps") or [] if not r["on"] and _under(d, set(r["sites"]))), "")
     if off:
-        return "open", f"{d}: stays open - the group '{off}' is not ticked"
+        return "open", f"{d}: stays open - {off} is not ticked for blocking"
     return "open", f"{d}: stays open - it is not in a ticked group or in 'Also block'"
 
 
 def site_plan_rows(plan):
-    """The plan as one compact table row per group: (label, state, count, sites, tag, full list).
-    Fixed order (the four groups, then the typed list) so a row never jumps when a box is ticked."""
+    """The plan as compact rows for the table / confirmation: one row per app that is ticked, plus WhatsApp and
+    the typed list. (label, state, count, sites, tag, full list)."""
     rows = []
-    for g in plan["groups"]:
-        if g["on"]:
-            txt = ", ".join(g["blocked"]) + ("    (left open: " + ", ".join(g["spared"]) + ")" if g["spared"] else "")
-            rows.append((g["label"], "BLOCKED", str(len(g["blocked"])), txt, "block", g["blocked"]))
-        else:
-            rows.append((g["label"], "open", str(len(g["sites"])), ", ".join(g["sites"]), "open", g["sites"]))
-    if plan.get("keep_whatsapp") and (plan["kept_for_whatsapp"] or any(d in plan["all"] for d in
-                                                                      WA_SHARED_EXACT["facebook.com"])):
-        keep = sorted(set(plan["kept_for_whatsapp"]) | {"whatsapp.com", "whatsapp.net"})
-        rows.append(("WhatsApp", "open", str(len(keep)),
-                     ", ".join(keep) + "    (Facebook is blocked page by page so these keep working)",
+    for r in plan.get("apps") or []:
+        if r["on"]:
+            txt = ", ".join(r["blocked"]) + ("    (left open: " + ", ".join(r["spared"]) + ")"
+                                             if r["spared"] else "")
+            rows.append((r["label"], "BLOCKED", str(len(r["blocked"])), txt, "block", r["blocked"]))
+    if plan.get("keep_whatsapp") and (plan["kept_for_whatsapp"] or plan["exact"]):
+        keep = sorted(set(plan["kept_for_whatsapp"]) | {"whatsapp.com", "whatsapp.net"}
+                      | ({"fbcdn.net"} if plan["exact"] else set()))
+        rows.append(("WhatsApp keeps working", "open", str(len(keep)),
+                     ", ".join(keep) + "    (Facebook is blocked page by page so these stay reachable)",
                      "open", keep))
     if plan["typed"] or plan["typed_spared"]:
         txt = ", ".join(plan["typed"]) + ("    (left open: " + ", ".join(plan["typed_spared"]) + ")"

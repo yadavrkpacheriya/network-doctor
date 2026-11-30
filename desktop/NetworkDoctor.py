@@ -27,6 +27,8 @@ from collections import Counter, deque
 
 import nd_core as core
 import nd_snapshot
+import nd_theme
+import nd_view
 import nd_monitor as M
 import nd_update as U
 import nd_share as SH
@@ -76,7 +78,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.1"
+VERSION = "5.2"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -222,7 +224,30 @@ def make_tree(parent, cols, heads, widths, first, height=None, selectmode="brows
     if search:
         _wire_search(tv)
         var_q.trace_add("write", lambda *_a: tree_filter(tv, var_q.get()))
+    # Table or list view, per page or for the whole app (nd_view.py). Registering here gives EVERY table in
+    # the app both views without touching the pages themselves.
+    nd_view.register(tv, list(heads), first[0] if first else "")
+    nd_view.apply_to(tv, nd_view.mode_for(_page_of_widget(tv)))
     return tv
+
+
+def _page_of_widget(w):
+    """Which page (nav key) a widget sits on - walk up until a frame the SectionNav created."""
+    app = w.winfo_toplevel()
+    nav = getattr(app, "nav", None)
+    if nav is None:
+        return ""
+    by_id = {str(f): k for k, f in nav.pages.items()}
+    cur = w
+    for _ in range(40):
+        name = str(cur)
+        if name in by_id:
+            return by_id[name]
+        parent = cur.winfo_parent()
+        if not parent or parent == ".":
+            return ""
+        cur = cur.nametowidget(parent)
+    return ""
 
 
 def text_box(parent, **kw):
@@ -245,7 +270,7 @@ def text_box(parent, **kw):
     return t
 
 
-nd_tabs.UI.update(make_tree=make_tree, text_box=text_box)
+nd_tabs.UI.update(make_tree=make_tree, text_box=text_box, page_of=_page_of_widget)
 
 
 # ==========================================================================
@@ -523,27 +548,8 @@ class App(tk.Tk):
                 self.iconbitmap(default=sys.executable)
             except Exception:
                 pass
+        self.ui_font = nd_theme.apply(self)      # fonts, colours, spacing for the whole app (nd_theme.py)
         st = ttk.Style(self)
-        for th in (("vista", "winnative", "clam") if core.IS_WIN else ("aqua", "clam") if core.IS_MAC else ("clam",)):
-            try:
-                st.theme_use(th)
-                break
-            except Exception:
-                pass
-        try:
-            line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-        except Exception:
-            line = 16
-        st.configure("Treeview", rowheight=max(22, line + 8))
-        # Make the divider between two panes VISIBLE and easy to grab. On Windows a ttk sash is an unmarked 4-px
-        # gap, so nobody could tell that the tables / event list / details can be resized by dragging
-        # (Rakesh, 30 Nov: "resize option not available"). A coloured 7-px bar shows where to drag.
-        try:
-            st.configure("TPanedwindow", background="#94a3b8")
-            st.configure("Sash", sashthickness=7)
-        except Exception:  # noqa: BLE001
-            pass
-        st.configure("Big.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 4))
         self.q = queue.Queue()
         self.stop_ev = threading.Event()
         self.db = core.load_db()
@@ -623,9 +629,14 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- layout
     def _build(self):
-        top = ttk.Frame(self, padding=(10, 8))
+        # The scan toolbar + progress + summary live on one white card, so the window has a clear top band
+        # instead of controls floating on grey (Rakesh, 30 Nov: "make the app look more better").
+        head = tk.Frame(self, bg=nd_theme.CARD, highlightthickness=0)
+        head.pack(fill="x")
+        tk.Frame(head, bg=nd_theme.LINE, height=1).pack(fill="x", side="bottom")
+        top = ttk.Frame(head, padding=(12, 10, 12, 6), style="Card.TFrame")
         top.pack(fill="x")
-        ttk.Label(top, text="Network:").pack(side="left")
+        ttk.Label(top, text="Network", style="CardMuted.TLabel").pack(side="left", padx=(0, 6))
         self.var_net = tk.StringVar(value=self._settings().get("scan_nets") or self.net)
         ttk.Entry(top, textvariable=self.var_net, width=34).pack(side="left", padx=(4, 8))
         self.btn_scan = ttk.Button(top, text="Scan", style="Big.TButton", command=self.start_scan)
@@ -633,36 +644,38 @@ class App(tk.Tk):
         self.btn_stop = ttk.Button(top, text="Stop", command=self.stop_scan, state="disabled")
         self.btn_stop.pack(side="left", padx=6)
         self.var_deep = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Deep packet tests", variable=self.var_deep).pack(side="left", padx=6)
+        ttk.Checkbutton(top, text="Deep packet tests", variable=self.var_deep,
+                        style="Card.TCheckbutton").pack(side="left", padx=10)
         self.var_fast = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Fast", variable=self.var_fast).pack(side="left")
+        ttk.Checkbutton(top, text="Fast", variable=self.var_fast, style="Card.TCheckbutton").pack(side="left")
         self.var_allranges = tk.BooleanVar(value=self._settings().get("scan_all_ranges", True))
-        ttk.Checkbutton(top, text="All IP ranges", variable=self.var_allranges, command=self._save_allranges).pack(
-            side="left", padx=6)
+        ttk.Checkbutton(top, text="All IP ranges", variable=self.var_allranges, command=self._save_allranges,
+                        style="Card.TCheckbutton").pack(side="left", padx=10)
         self.var_autoinfo = tk.StringVar(value="Auto checks: starting...")
-        ttk.Label(top, textvariable=self.var_autoinfo, foreground="#1f7a3d").pack(side="left", padx=8)
+        ttk.Label(top, textvariable=self.var_autoinfo, style="CardMuted.TLabel").pack(side="left", padx=12)
         if core.IS_WIN and not core.is_admin():
             ttk.Button(top, text="Restart as Administrator (full tests)", command=self.elevate).pack(side="right")
         elif core.is_admin():
-            ttk.Label(top, text="Admin: full tests", foreground="#1f7a3d").pack(side="right")
+            ttk.Label(top, text="Admin: full tests", style="Card.TLabel",
+                      foreground=nd_theme.OK).pack(side="right")
         else:
             ttk.Label(top, text="Standard tests (IP-conflict rounds need administrator)",
-                      foreground="#8a4b00").pack(side="right")
+                      style="Card.TLabel", foreground=nd_theme.WARN).pack(side="right")
         self.btn_update = ttk.Button(top, text=f"Update  v{VERSION}", command=self.update_now)
         self.btn_update.pack(side="right", padx=6)
         self.var_mon = tk.StringVar(value="Live monitor: off")
-        ttk.Label(top, textvariable=self.var_mon, foreground="#5b21b6").pack(side="right", padx=12)
+        ttk.Label(top, textvariable=self.var_mon, style="CardMuted.TLabel").pack(side="right", padx=12)
 
-        bar = ttk.Frame(self, padding=(10, 0))
+        bar = ttk.Frame(head, padding=(12, 0, 12, 4), style="Card.TFrame")
         bar.pack(fill="x")
         self.pb = ttk.Progressbar(bar, maximum=100)
         self.pb.pack(fill="x", side="left", expand=True)
         self.var_status = tk.StringVar(value=f"This PC {self.lip}, gateway {self.gw}. Press Scan.")
-        ttk.Label(bar, textvariable=self.var_status, width=62).pack(side="left", padx=10)
+        ttk.Label(bar, textvariable=self.var_status, width=60, style="CardMuted.TLabel").pack(side="left", padx=12)
         self.var_sum = tk.StringVar(value="")
-        ttk.Label(self, textvariable=self.var_sum, padding=(10, 5), font=("Segoe UI", 10, "bold")).pack(fill="x")
+        ttk.Label(head, textvariable=self.var_sum, padding=(12, 2, 12, 10), style="CardHead.TLabel").pack(fill="x")
 
-        bot = ttk.Frame(self, padding=(10, 0, 10, 8))
+        bot = ttk.Frame(self, padding=(12, 6, 12, 10))
         bot.pack(fill="x", side="bottom")
         ttk.Button(bot, text="Export report (HTML)", command=self.exp_html).pack(side="left")
         ttk.Button(bot, text="Export devices (Excel CSV)", command=self.exp_csv).pack(side="left", padx=6)
@@ -671,6 +684,8 @@ class App(tk.Tk):
         self.nav = nd_tabs.SectionNav(self, on_change=self._tab_changed,
                                       mode=self._settings().get("net_mode", "auto"), on_mode=self._net_mode_changed)
         nd_tabs.install_wheel_router(self)      # one mouse-wheel handler for every scrolling page in the app
+        nd_view.load(self._settings().get("view_modes"))
+        self.nav.on_view = self._view_saved
         self._tab_home()
         self._tab_assist()
         self._tab_devices()
@@ -754,10 +769,8 @@ class App(tk.Tk):
         self._page_header(f, "map", "Network map")
         self.map = nd_tabs.MapTab(self, f)
 
-    def _page_header(self, f, key, title):
-        col = nd_tabs.PAGE_COLOR.get(key, "#334155")
-        tk.Label(f, text=title, bg=col, fg="white", font=("Segoe UI", 12, "bold"),
-                 anchor="w", padx=10, pady=5).pack(fill="x")
+    def _page_header(self, f, key, title, subtitle=""):
+        nd_theme.page_header(f, title, nd_tabs.PAGE_COLOR.get(key, nd_theme.ACCENT), subtitle)
 
     def _tab_home(self):
         f = self.nav.page("home")
@@ -869,6 +882,12 @@ class App(tk.Tk):
             return not core.online()
         except Exception:  # noqa: BLE001
             return False
+
+    def _view_saved(self):
+        """The user switched a page (or the whole app) between table and list: redraw and remember it."""
+        nd_view.refresh(_page_of_widget)
+        self._settings()["view_modes"] = nd_view.modes()
+        self._save_settings()
 
     def _tab_changed(self, _=None):
         cur = self.nav.current()

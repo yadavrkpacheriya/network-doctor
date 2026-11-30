@@ -75,3 +75,5 @@ nd_threatnews.py
 nd_dhcp.py
 nd_snapshot.py
 nd_agentdrop.py
+nd_theme.py
+nd_view.py

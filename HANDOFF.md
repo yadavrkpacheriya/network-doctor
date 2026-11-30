@@ -1,6 +1,41 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v5.1 / agent 1.5.0 / mobile 1.50.1)_
+_Last updated: 2026-11-30 (v5.2 / agent 1.5.0 / mobile 1.50.1)_
+
+## Done (v5.2 — new look, pick apps to block one by one, table/list view, newest-first alerts)
+- LOOK (Rakesh: "make the app look more better its not looking good"). New nd_theme.py holds the whole
+  appearance: clam theme everywhere (vista ignores most styling), Segoe UI 10 (falls back to the platform's UI
+  font), white work surface with grey only around the menu, flat bordered buttons with hover, roomy 26 px table
+  rows with a quiet heading, styled entries/combos/scrollbars/progress, one grabbable 7 px pane divider.
+  * Menu: section buttons are real tabs now (hover tint, solid accent when open) and the open page is marked by
+    a coloured underline instead of a white block. Scan toolbar + progress + summary sit on one white top band.
+  * Page headers: a coloured 4-5 px accent bar + ink title on white (nd_theme.page_header), replacing the
+    full-width saturated colour bars; nd_tabs.section_card is now a bordered white card with an accent bar.
+  * Alerts table: ink-dark text with a soft severity band per row instead of a whole page of red text.
+- PICK APPS ONE BY ONE (Rakesh: "i want to select some apps which may block and some which will run properly").
+  nd_tools.APPS = 27 apps (Facebook, Messenger, Instagram, Threads, X, TikTok, Snapchat, Reddit, Pinterest,
+  Tumblr, LinkedIn, WhatsApp, Telegram, Discord, YouTube, Netflix, Prime, Hotstar, Disney+, Twitch,
+  Dailymotion, Amazon, Flipkart, Myntra, Ajio, Meesho, Snapdeal); SITE_GROUPS is now derived from them.
+  Website firewall shows a tick list grouped by kind - click an app (or a group line) to block/unblock it,
+  double-click for its full address list. "Keep WhatsApp working" is automatic: unless WhatsApp itself is
+  ticked, facebook.com is blocked page by page and fbcdn.net is left alone (v5.1 rule).
+- TABLE / LIST VIEW (Rakesh: "add list and table mode for each menus and tabs ... single current tab or full
+  app"). New nd_view.py: the same Treeview either shows its columns (table) or hides them and writes each row
+  as one line "Name · Column: value · ..." (list). Registered inside make_tree, so EVERY table in the app has
+  both views with no page changes. The View box in the menu bar offers Table / List / Table (all tabs) /
+  List (all tabs); the choice is per page, saved in settings (view_modes) and restored at start.
+- ALERTS SORT (Rakesh: "sorts will default time wise means latest at top no matter it is p1 p2 p3"): the
+  alert list is newest-first by default (open before fixed); clicking the Priority header still sorts by
+  priority.
+- Tests: test_view.py (line building, per-tab vs whole-app choice, a real Treeview switching both ways,
+  refill without leaks), app-picker tests in test_v499.py. 1213 pass with Tk; --selftest ERRORS: 0.
+
+## PASSKEY POPUP - new evidence (30 Nov 16:15 IST)
+- The dialog now says "Requested by UltraViewer_Desktop.exe (DUC FABULOUS CO.,LTD)" for a google.com passkey.
+  Earlier the same prompt came from claude.exe every ~4 h (WebAuthN log, 9 events). Two different programs
+  asking for the same Google passkey = something is driving a Google sign-in on that PC. Rakesh was told to
+  cancel, check UltraViewer for a live remote session, stop it auto-starting, and check both Google accounts'
+  Recent security activity. The log never records which account - only the site and the calling program.
 
 ## Done (v5.1 — block Facebook / Instagram / Messenger / Threads with WhatsApp still working)
 - Rakesh: "block all fb apps ... but whatsapp will run properly". WhatsApp is a Meta app and some of its

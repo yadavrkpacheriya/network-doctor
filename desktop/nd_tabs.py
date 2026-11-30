@@ -13,6 +13,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
 import nd_core as core
+import nd_theme as TH
+import nd_view
 import nd_tools as T
 
 UI = {}
@@ -160,11 +162,17 @@ def section_card(parent, title, color="#475569", pady=(0, 10)):
     wall of same-looking boxes. Returns the body frame - pack the controls into it."""
     import tkinter as _tk
     from tkinter import ttk as _ttk
-    outer = _ttk.Frame(parent)
+    outer = _tk.Frame(parent, bg=TH.LINE, highlightthickness=0)     # 1 px border around a white card
     outer.pack(fill="x", pady=pady)
-    _tk.Label(outer, text=title, bg=color, fg="white", font=("Segoe UI", 10, "bold"),
-              anchor="w", padx=10, pady=4).pack(fill="x")
-    body = _ttk.Frame(outer, padding=(10, 8))
+    inner = _tk.Frame(outer, bg=TH.CARD)
+    inner.pack(fill="x", padx=1, pady=1)
+    head = _tk.Frame(inner, bg=TH.CARD)
+    head.pack(fill="x")
+    _tk.Frame(head, bg=color, width=4).pack(side="left", fill="y")
+    _tk.Label(head, text=title, bg=TH.CARD, fg=TH.INK, font=(TH.FAMILY, 10, "bold"),
+              anchor="w", padx=9, pady=7).pack(side="left", fill="x", expand=True)
+    _tk.Frame(inner, bg=TH.LINE, height=1).pack(fill="x")
+    body = _ttk.Frame(inner, padding=(12, 10), style="Card.TFrame")
     body.pack(fill="x")
     return body
 APP = "Network Doctor"
@@ -2182,9 +2190,12 @@ class AlertsTab:
         heads = ("Priority", "Device", "Alert", "Fix", "Times", "Status")
         widths = (120, 170, 430, 420, 55, 110)
         self.tv = UI["make_tree"](parent, cols, heads, widths, first=("Time", 140), selectmode="extended")
+        # A whole table of red text is hard to read (Rakesh, 30 Nov). The text stays ink-dark and the PRIORITY
+        # is shown by a tinted row band instead, so the eye finds "fix now" without the page shouting.
         for p, c in PRIO_COLORS.items():
-            self.tv.tag_configure(f"p{p}", foreground=c)
-        self.tv.tag_configure("fixed", foreground="#12b76a")
+            self.tv.tag_configure(f"p{p}", foreground=TH.INK,
+                                  background=TH.tint(c, 0.92 if p == 1 else 0.96) if p <= 2 else TH.CARD)
+        self.tv.tag_configure("fixed", foreground=TH.MUTED, background=TH.CARD)
         self.tv.bind("<Double-1>", lambda e: self.troubleshoot())
         self.rows = {}
 
@@ -2211,11 +2222,14 @@ class AlertsTab:
         self.rows = {}
         names = self.names()
         xs = self.items()
-        xs.sort(key=lambda x: (x.get("status") != "open", x["prio"], -x["last"]))
+        # Newest first, whatever its priority (Rakesh, 30 Nov: "sorts will default time wise means latest at
+        # top no matter it is p1 p2 p3"). Open alerts still come before ones already fixed, and the Priority
+        # column header still sorts by priority on a click.
+        xs.sort(key=lambda x: (x.get("status") != "open", -x["last"], x["prio"]))
         seen = set()
         # Insert only what a person will actually look at. Building 1500 Tk tree rows on the UI thread was a
-        # real freeze as the alert log grew; the most important (open, high-priority, recent) are first after
-        # the sort, so cap the render and show a note if more exist (Rakesh, 24 Nov: PC app stops responding).
+        # real freeze as the alert log grew; the newest open alerts are first after the sort, so cap the render
+        # and show a note if more exist (Rakesh, 24 Nov: PC app stops responding).
         CAP = 300
         total = len(xs)
         for x in xs[:CAP]:
@@ -3038,6 +3052,8 @@ ONLINE_PAGES = {"t_speed", "t_web", "t_dns", "t_remote", "expose", "slow"}
 # Offline mode keeps the menu to a handful of sections - the ones you actually use with the internet down:
 # find devices, cameras, PCs, and the offline tools/fixes (incl. "What is missing" to install Npcap). Every
 # other section is hidden to keep it simple; switch back to Online/Auto to see them all again.
+VIEW_CHOICES = ("Table", "List", "Table (all tabs)", "List (all tabs)")
+
 OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "fix_s", "setup_s"]
 
 
@@ -3048,30 +3064,43 @@ class SectionNav:
     def __init__(self, master, on_change=None, mode="auto", on_mode=None):
         self.on_change = on_change
         self.on_mode = on_mode
-        modebar = tk.Frame(master, bg="#f8fafc")
-        modebar.pack(fill="x", padx=10, pady=(2, 0))
-        tk.Label(modebar, text="Mode:", bg="#f8fafc", fg="#475569", font=("Segoe UI", 9)).pack(side="left")
+        self.fam = TH.FAMILY
+        modebar = tk.Frame(master, bg=TH.PANEL)
+        modebar.pack(fill="x", padx=12, pady=(4, 0))
+        tk.Label(modebar, text="Mode", bg=TH.PANEL, fg=TH.MUTED, font=(self.fam, 9)).pack(side="left")
         self._mode_var = tk.StringVar(value=mode or "auto")
         ttk.OptionMenu(modebar, self._mode_var, (mode or "auto"), "auto", "online", "offline",
-                       command=lambda _=None: self._mode_changed()).pack(side="left", padx=4)
-        self._mode_lbl = tk.Label(modebar, text="", bg="#f8fafc", fg="#047857", font=("Segoe UI", 9))
+                       command=lambda _=None: self._mode_changed()).pack(side="left", padx=6)
+        self._mode_lbl = tk.Label(modebar, text="", bg=TH.PANEL, fg=TH.OK, font=(self.fam, 9))
         self._mode_lbl.pack(side="left", padx=8)
-        self.top = tk.Frame(master, bg="#f8fafc")
-        self.top.pack(fill="x", padx=10, pady=(2, 0))
-        self.strip = tk.Frame(master, height=4, bg="#334155")
-        self.strip.pack(fill="x", padx=10)
-        self.sub = tk.Frame(master, bg="#e2e8f0")
-        self.sub.pack(fill="x", padx=10)
+        # Table or list view (nd_view.py): for the page you are on, or for the whole app at once
+        # (Rakesh, 30 Nov: "add list and table mode for each menus and tabs ... single current tab or full app").
+        self.on_view = None
+        tk.Label(modebar, text="View", bg=TH.PANEL, fg=TH.MUTED, font=(self.fam, 9)).pack(side="left", padx=(16, 4))
+        self._view_var = tk.StringVar(value="Table")
+        self._view_menu = ttk.OptionMenu(modebar, self._view_var, "Table", *VIEW_CHOICES,
+                                         command=lambda _=None: self._view_changed())
+        self._view_menu.pack(side="left")
+        self.top = tk.Frame(master, bg=TH.PANEL)
+        self.top.pack(fill="x", padx=12, pady=(2, 0))
+        self.strip = tk.Frame(master, height=3, bg="#334155")
+        self.strip.pack(fill="x", padx=12)
+        self.sub = tk.Frame(master, bg=TH.PANEL)
+        self.sub.pack(fill="x", padx=12)
+        tk.Frame(master, height=1, bg=TH.LINE).pack(fill="x", padx=12)
         self.body = ttk.Frame(master)
-        self.body.pack(fill="both", expand=True, padx=10, pady=(4, 6))
+        self.body.pack(fill="both", expand=True, padx=12, pady=(8, 8))
         self.pages, self.labels, self.sec_btn, self.sub_btn = {}, {}, {}, {}
+        self.sub_mark = {}
         self.sec_of, self.last = {}, {}
         self.cur, self.cur_sec = None, None
         self._sec_order = [s[0] for s in SECTIONS]
         for key, title, col, light, subs in SECTIONS:
-            b = tk.Label(self.top, text=f" {title} ", font=("Segoe UI", 9, "bold"), fg=col, bg="#f8fafc",
-                         padx=6, pady=5, cursor="hand2")
+            b = tk.Label(self.top, text=title, font=(self.fam, 10), fg=TH.TEXT, bg=TH.PANEL,
+                         padx=11, pady=7, cursor="hand2")
             b.bind("<Button-1>", lambda e, k=key: self.select_section(k))
+            b.bind("<Enter>", lambda e, k=key: self._hover(k, True))
+            b.bind("<Leave>", lambda e, k=key: self._hover(k, False))
             self.sec_btn[key] = b
             for p, t in subs:
                 self.sec_of[p] = key
@@ -3081,6 +3110,29 @@ class SectionNav:
         # otherwise the right-most menus (Setup, Firewall) get clipped with no way to scroll to them.
         self.top.bind("<Configure>", self._reflow)
         self.top.after(80, self._reflow)
+
+    def _view_changed(self):
+        """Apply the chosen view. The two "(all tabs)" choices set every page at once."""
+        choice = self._view_var.get()
+        mode = nd_view.LIST if choice.startswith("List") else nd_view.TABLE
+        nd_view.set_mode(mode, None if "all tabs" in choice else (self.cur or ""))
+        self._view_var.set("List" if mode == nd_view.LIST else "Table")
+        if self.on_view:
+            self.on_view()
+
+    def show_view(self):
+        """Show the view the page you just opened is using."""
+        try:
+            self._view_var.set("List" if nd_view.mode_for(self.cur or "") == nd_view.LIST else "Table")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _hover(self, key, on):
+        """A menu button lights up under the pointer, so it reads as a button and not as plain text."""
+        b = self.sec_btn.get(key)
+        if b is None or key == self.cur_sec:
+            return
+        b.configure(bg=TH.tint(self.section(key)[2], 0.92) if on else TH.PANEL)
 
     def _visible_sections(self):
         """Section keys to show as top buttons - the full list online, a short offline set when offline."""
@@ -3106,7 +3158,7 @@ class SectionNav:
             if used + w > width and col > 0:
                 row += 1
                 col = used = 0
-            b.grid(row=row, column=col, sticky="w", padx=(0, 2), pady=1)
+            b.grid(row=row, column=col, sticky="w", padx=(0, 1), pady=0)
             col += 1
             used += w
 
@@ -3131,7 +3183,7 @@ class SectionNav:
             b.configure(text=f" {text} ")
         if key == "alerts" and "alerts_s" in self.sec_btn:  # the open-alert count also on the section
             n = re.search(r"\((\d+)\)", text)
-            self.sec_btn["alerts_s"].configure(text=f"  Alerts ({n.group(1)})  " if n else "  Alerts  ")
+            self.sec_btn["alerts_s"].configure(text=f"Alerts ({n.group(1)})" if n else "Alerts")
 
     def select_section(self, key):
         self.select(self.last.get(key) or self.section(key)[4][0][0])
@@ -3185,29 +3237,37 @@ class SectionNav:
         _, _, col, light, subs = self.section(sec)
         if sec != self.cur_sec:
             for k, b in self.sec_btn.items():
-                s = self.section(k)
-                b.configure(bg=s[2] if k == sec else "#f8fafc", fg="white" if k == sec else s[2])
+                on = k == sec
+                b.configure(bg=self.section(k)[2] if on else TH.PANEL, fg="white" if on else TH.TEXT,
+                            font=(self.fam, 10, "bold" if on else "normal"))
             self.strip.configure(bg=col)
             for w in self.sub.winfo_children():
                 w.destroy()
-            self.sub.configure(bg=light)
-            self.sub_btn = {}
+            self.sub_btn, self.sub_mark = {}, {}
+            self.sub.configure(bg=TH.PANEL)
             for p, _t in self.visible_subs(sec):
-                b = tk.Label(self.sub, text=f" {self.labels[p]} ", font=("Segoe UI", 10), bg=light, fg="#1f2937",
-                             padx=10, pady=5, cursor="hand2")
-                b.pack(side="left")
-                b.bind("<Button-1>", lambda e, k=p: self.select(k))
+                cell = tk.Frame(self.sub, bg=TH.PANEL)
+                cell.pack(side="left")
+                b = tk.Label(cell, text=self.labels[p], font=(self.fam, 10), bg=TH.PANEL, fg=TH.MUTED,
+                             padx=12, pady=6, cursor="hand2")
+                b.pack(fill="x")
+                mark = tk.Frame(cell, height=3, bg=TH.PANEL)          # the underline of the open page
+                mark.pack(fill="x")
+                for w in (cell, b):
+                    w.bind("<Button-1>", lambda e, k=p: self.select(k))
                 self.sub_btn[p] = b
+                self.sub_mark[p] = mark
             self.cur_sec = sec
         for p, b in self.sub_btn.items():
             on = p == key
-            b.configure(bg="white" if on else light, fg=col if on else "#1f2937",
-                        font=("Segoe UI", 10, "bold" if on else "normal"))
+            b.configure(fg=col if on else TH.MUTED, font=(self.fam, 10, "bold" if on else "normal"))
+            self.sub_mark[p].configure(bg=col if on else TH.PANEL)
         if self.cur and self.cur in self.pages:
             self.pages[self.cur].pack_forget()
         self.page(key).pack(fill="both", expand=True)
         self.cur = key
         self.last[sec] = key
+        self.show_view()
         if self.on_change:
             self.on_change(key)
 

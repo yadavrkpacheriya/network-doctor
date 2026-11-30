@@ -105,16 +105,17 @@ class SitesAreNamed(unittest.TestCase):
         self.assertIn("name=facebook.com", apply)
         self.assertNotIn("linkedin", apply)
 
-    def test_compact_table_has_one_row_per_group_in_a_fixed_order(self):
-        p = T.site_plan(["video"], [], ["youtube.com"])
+    def test_compact_table_has_one_row_per_ticked_app_in_a_fixed_order(self):
+        p = T.site_plan(apps=["youtube", "facebook"], allowed=["ytimg.com"])
         rows = T.site_plan_rows(p)
-        self.assertEqual([r[0] for r in rows], ["Social media", "Chat / messaging", "Video / streaming", "Shopping"])
-        self.assertEqual([r[1] for r in rows], ["open", "open", "BLOCKED", "open"])
-        video = rows[2]
-        self.assertEqual(video[2], str(len(video[5])))
-        self.assertIn("left open: youtube.com", video[3])
-        self.assertNotIn("youtube.com", video[5])
-        rows = T.site_plan_rows(T.site_plan([], ["example.com"], []))
+        self.assertEqual([r[0] for r in rows][:2], ["Facebook", "YouTube"])      # APPS order, not click order
+        self.assertTrue(all(r[1] == "BLOCKED" for r in rows[:2]))
+        yt = rows[1]
+        self.assertEqual(yt[2], str(len(yt[5])))
+        self.assertIn("left open: ytimg.com", yt[3])
+        self.assertNotIn("ytimg.com", yt[5])
+        self.assertEqual(T.site_plan_rows(T.site_plan()), [])                    # nothing ticked, nothing listed
+        rows = T.site_plan_rows(T.site_plan(extra=["example.com"]))
         self.assertEqual(rows[-1][:3], ("Your 'Also block' list", "BLOCKED", "1"))
 
     def test_check_a_site(self):
@@ -181,12 +182,63 @@ class BlockFacebookKeepWhatsApp(unittest.TestCase):
         self.assertIn("match-subdomain=yes", [ln for ln in apply.splitlines() if "name=facebook.com " in ln][0])
 
     def test_the_table_tells_the_user_whatsapp_stays_open(self):
-        rows = T.site_plan_rows(T.site_plan(["social", "chat"], [], []))
-        wa = [r for r in rows if r[0] == "WhatsApp"]
+        rows = T.site_plan_rows(T.site_plan(apps=["facebook", "instagram"]))
+        wa = [r for r in rows if r[0].startswith("WhatsApp")]
         self.assertTrue(wa)
         self.assertEqual(wa[0][1], "open")
         self.assertIn("whatsapp.com", wa[0][3])
-        self.assertNotIn("WhatsApp", [r[0] for r in T.site_plan_rows(T.site_plan([], [], []))])
+        self.assertIn("fbcdn.net", wa[0][5])
+        self.assertEqual([r for r in T.site_plan_rows(T.site_plan(apps=["youtube"]))
+                          if r[0].startswith("WhatsApp")], [])          # nothing Meta ticked: no such row
+
+    def test_ticking_whatsapp_itself_blocks_it_and_facebook_whole(self):
+        p = T.site_plan(apps=["facebook", "whatsapp"])
+        self.assertFalse(p["keep_whatsapp"])
+        self.assertIn("whatsapp.com", p["all"])
+        self.assertIn("facebook.com", p["all"])
+        self.assertEqual(p["exact"], [])
+        self.assertEqual(T.site_status("web.whatsapp.com", p)[0], "blocked")
+
+    def test_the_chat_group_includes_whatsapp_but_single_apps_do_not(self):
+        self.assertIn("whatsapp", T.apps_of(["chat"], []))
+        self.assertEqual(T.apps_of([], ["telegram", "nonsense"]), ["telegram"])
+        self.assertEqual(T.apps_of(["chat"], ["youtube"])[-1], "youtube")
+        self.assertFalse(T.site_plan(groups=["chat"])["keep_whatsapp"])
+        self.assertTrue(T.site_plan(groups=["social"])["keep_whatsapp"])
+
+
+class PickApps(unittest.TestCase):
+    """Rakesh, 30 Nov: "i want to select some apps which may block and some which will run properly"."""
+    def test_each_app_is_its_own_choice(self):
+        p = T.site_plan(apps=["instagram", "tiktok"])
+        on = {r["label"] for r in p["apps"] if r["on"]}
+        self.assertEqual(on, {"Instagram", "TikTok"})
+        self.assertIn("instagram.com", p["all"])
+        self.assertNotIn("facebook.com", p["all"])              # Facebook was not ticked
+        self.assertNotIn("youtube.com", p["all"])
+        self.assertIn("Facebook is not ticked", T.site_status("www.facebook.com", p)[1])
+        self.assertEqual(len(p["apps"]), len(T.APPS))           # every app is offered, ticked or not
+
+    def test_groups_are_just_all_their_apps(self):
+        for key, (label, sites) in T.SITE_GROUPS.items():
+            self.assertEqual(sites, sorted({d for k in T.GROUP_APPS[key] for d in T.APP_BY_KEY[k][2]}))
+        p = T.site_plan(groups=["shopping"])
+        self.assertTrue(all(r["on"] for r in p["apps"] if r["group"] == "shopping"))
+        self.assertTrue(all(not r["on"] for r in p["apps"] if r["group"] != "shopping"))
+        g = next(x for x in p["groups"] if x["key"] == "shopping")
+        self.assertTrue(g["on"])
+        self.assertEqual(len(g["apps"]), len(T.GROUP_APPS["shopping"]))
+
+    def test_every_app_has_real_domains_and_no_app_is_listed_twice(self):
+        keys = [k for k, _l, _g, _s in T.APPS]
+        self.assertEqual(len(keys), len(set(keys)))
+        seen = {}
+        for k, label, group, sites in T.APPS:
+            self.assertTrue(label and group in dict(T.GROUP_LABELS) and sites, k)
+            self.assertEqual(T.normalize_sites(sites), sorted(sites), k)   # already clean, lowercase, no www.
+            for d in sites:
+                self.assertNotIn(d, seen, f"{d} is in both {seen.get(d)} and {k}")
+                seen[d] = k
 
 
 if __name__ == "__main__":

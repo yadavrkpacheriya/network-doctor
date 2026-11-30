@@ -20,6 +20,7 @@ import nd_net as NT
 import nd_plugins
 import nd_snmp
 import nd_tabs
+import nd_theme
 import nd_tools as T
 import nd_endpoint as EP
 
@@ -156,9 +157,8 @@ class ToolsTab:
             self.frames[key] = f
             name, desc = next((n, d) for k, n, d in TOOLS if k == key)
             col = nd_tabs.PAGE_COLOR.get("t_" + key, "#334155")
-            tk.Label(f, text=name, bg=col, fg="white", font=("Segoe UI", 12, "bold"),
-                     anchor="w", padx=10, pady=5).pack(fill="x")
-            ttk.Label(f, text=desc, foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", pady=(3, 6))
+            nd_theme.page_header(f, name, col, desc)
+            ttk.Frame(f, height=6).pack()
             getattr(self, "_build_" + key)(f)
         self.current = key
         if key == "watch":
@@ -838,46 +838,52 @@ class ToolsTab:
         # Router-native block: works for the WHOLE Wi-Fi with no PC kept on (DNS static on the router).
         rb = ttk.LabelFrame(f, text=" Block for the whole network on the router (no PC needed) ", padding=6)
         rb.pack(fill="x", pady=(8, 0))
-        self.fw_router = {}
+        # APP PICKER: one tick per app, so some apps are blocked and the rest keep running (Rakesh, 30 Nov:
+        # "i want to select some apps which may block and some which will run properly"). Click a line (or
+        # press space) to switch that app between BLOCKED and open; clicking a group line does the whole group.
+        cfg0 = self.app._settings().get("blocked_sites") or {}
+        self.fw_apps = dict.fromkeys(T.apps_of(cfg0.get("groups") or [], cfg0.get("apps") or []), True)
+        self.fw_router = {}                      # kept so older code/tests can still read the group ticks
         gr = ttk.Frame(rb)
         gr.pack(fill="x")
-        rcfg = (self.app._settings().get("blocked_sites") or {}).get("groups", [])
-        for key, (label, _sites) in T.SITE_GROUPS.items():
-            v = tk.BooleanVar(value=key in rcfg)
-            ttk.Checkbutton(gr, text=f"{label} ({len(_sites)})", variable=v,
-                            command=self._site_plan_show).pack(side="left", padx=(0, 10))
-            self.fw_router[key] = v
-        # The exact sites, always visible, ONE compact row per group: BLOCKED / open, how many, which
-        # (Rakesh, 30 Nov: "sites list not available", then "list look is not good make it more compact").
+        ttk.Label(gr, text="Tick the apps to block - everything else keeps working:",
+                  font=("Segoe UI", 9, "bold")).pack(side="left")
+        ttk.Button(gr, text="Facebook, Instagram, Messenger, Threads (WhatsApp stays on)",
+                   command=self._meta_preset).pack(side="left", padx=(10, 6))
+        ttk.Button(gr, text="Clear all", command=lambda: self._pick_all(False)).pack(side="left")
         self.fw_sum = ttk.Label(gr, text="", foreground="#b42318", font=("Segoe UI", 9, "bold"))
         self.fw_sum.pack(side="left", padx=(10, 0))
-        self.fw_plan = ttk.Treeview(rb, columns=("state", "n", "sites"), show="tree", height=4, selectmode="browse")
-        self.fw_plan.column("#0", width=170, stretch=False)
-        self.fw_plan.column("state", width=74, stretch=False)
-        self.fw_plan.column("n", width=34, stretch=False, anchor="e")
-        self.fw_plan.column("sites", width=700, stretch=True)
-        self.fw_plan.tag_configure("block", foreground="#b42318")
-        self.fw_plan.tag_configure("open", foreground="#667085")
-        self.fw_plan.pack(fill="x", pady=(4, 0))
-        self.fw_plan.bind("<Double-1>", lambda e: self._site_plan_full())
-        self.fw_plan_rows = {}
+        pick = ttk.Frame(rb)
+        pick.pack(fill="x", pady=(4, 0))
+        self.fw_pick = ttk.Treeview(pick, columns=("state", "sites"), show="tree", height=9, selectmode="browse")
+        self.fw_pick.column("#0", width=230, stretch=False)
+        self.fw_pick.column("state", width=80, stretch=False)
+        self.fw_pick.column("sites", width=640, stretch=True)
+        self.fw_pick.tag_configure("block", foreground="#b42318")
+        self.fw_pick.tag_configure("open", foreground="#475467")
+        self.fw_pick.tag_configure("group", font=("Segoe UI", 9, "bold"))
+        psb = ttk.Scrollbar(pick, orient="vertical", command=self.fw_pick.yview)
+        self.fw_pick.configure(yscrollcommand=psb.set)
+        psb.pack(side="right", fill="y")
+        self.fw_pick.pack(side="left", fill="x", expand=True)
+        self.fw_pick.bind("<Button-1>", self._pick_click)
+        self.fw_pick.bind("<space>", lambda e: self._pick_toggle(self.fw_pick.focus()))
+        self.fw_pick.bind("<Return>", lambda e: self._pick_toggle(self.fw_pick.focus()))
+        self.fw_pick.bind("<Double-1>", self._pick_full)
+        self.fw_pick_rows = {}
         ck = ttk.Frame(rb)
         ck.pack(fill="x", pady=(4, 0))
-        # Facebook/Instagram/Messenger/Threads off, WhatsApp still working (Rakesh, 30 Nov). WhatsApp is a Meta
-        # app: some of its servers sit under facebook.com and fbcdn.net, so a plain whole-domain block of
-        # facebook.com takes WhatsApp down too. With this on, Facebook is blocked page by page instead.
-        self.fw_keep_wa = tk.BooleanVar(value=(self.app._settings().get("blocked_sites") or {})
-                                        .get("keep_whatsapp", True))
-        ttk.Checkbutton(ck, text="Keep WhatsApp working", variable=self.fw_keep_wa,
-                        command=self._site_plan_show).pack(side="left", padx=(0, 10))
-        ttk.Button(ck, text="Block Facebook, Instagram, Messenger, Threads",
-                   command=self._meta_preset).pack(side="left", padx=(0, 12))
+        # WhatsApp is a Meta app: some of its servers sit under facebook.com and fbcdn.net, so blocking
+        # Facebook as a whole domain would take WhatsApp down too. Unless WhatsApp is itself ticked, Facebook
+        # is blocked page by page instead - no separate option to get wrong.
         ttk.Label(ck, text="Check a site:").pack(side="left")
         self.fw_check = tk.StringVar()
         ttk.Entry(ck, textvariable=self.fw_check, width=28).pack(side="left", padx=6)
         self.fw_check_out = ttk.Label(ck, text="", foreground="#667085")
         self.fw_check_out.pack(side="left")
         self.fw_check.trace_add("write", lambda *a: self._site_plan_show())
+        self.fw_note = ttk.Label(rb, text="", foreground="#475467", wraplength=1180, justify="left")
+        self.fw_note.pack(anchor="w", pady=(2, 0))
         for t in self.fw_lists.values():
             t.bind("<KeyRelease>", lambda e: self._site_plan_show(), add="+")
         self._site_plan_show()
@@ -938,57 +944,111 @@ class ToolsTab:
         app.router_apply(apply, "Force all devices through the router's DNS")
 
     def _site_plan(self):
-        return T.site_plan([k for k, v in self.fw_router.items() if v.get()],
-                           DF.parse_list(self.fw_lists["blocked"].get("1.0", "end")),
+        return T.site_plan([], DF.parse_list(self.fw_lists["blocked"].get("1.0", "end")),
                            DF.parse_list(self.fw_lists["allowed"].get("1.0", "end")),
-                           keep_whatsapp=self.fw_keep_wa.get())
+                           apps=[k for k, on in self.fw_apps.items() if on])
+
+    # ---- the app picker
+    def _pick_click(self, e):
+        """A click on the tick (or anywhere on the line) switches that app, or the whole group."""
+        iid = self.fw_pick.identify_row(e.y)
+        if iid and self.fw_pick.identify_region(e.x, e.y) != "separator":
+            self._pick_toggle(iid)
+            return "break"
+        return None
+
+    def _pick_toggle(self, iid):
+        kind, key = self.fw_pick_rows.get(iid, (None, None))
+        if kind == "app":
+            self.fw_apps[key] = not self.fw_apps.get(key)
+        elif kind == "group":
+            keys = T.GROUP_APPS[key]
+            on = not all(self.fw_apps.get(k) for k in keys)
+            for k in keys:
+                self.fw_apps[k] = on
+        else:
+            return
+        self._site_plan_show()
+
+    def _pick_full(self, e=None):
+        """Double-click an app: its complete address list in a box (the row can be wider than the window)."""
+        iid = self.fw_pick.identify_row(e.y) if e is not None else self.fw_pick.focus()
+        kind, key = self.fw_pick_rows.get(iid, (None, None))
+        if kind != "app":
+            return "break"
+        plan = self._site_plan()
+        r = next(x for x in plan["apps"] if x["key"] == key)
+        full = r["blocked"] if r["on"] else r["sites"]
+        messagebox.showinfo(APP, f"{r['label']} - {'WILL BE BLOCKED' if r['on'] else 'keeps working'} "
+                                 f"({len(full)} address(es)):\n\n" + "\n".join(full))
+        return "break"
+
+    def _pick_all(self, on):
+        for k, _l, _g, _s in T.APPS:
+            self.fw_apps[k] = on
+        self._site_plan_show()
+
+    def _pick_fill(self, plan):
+        """Draw the picker: a bold group line, then its apps, each with a tick box and its own state."""
+        tv = self.fw_pick
+        open_now = {iid for iid, (kind, _k) in self.fw_pick_rows.items()
+                    if kind == "group" and tv.exists(iid) and tv.item(iid, "open")}
+        open_keys = {self.fw_pick_rows[i][1] for i in open_now}
+        if not self.fw_pick_rows:
+            open_keys = {"social"}                      # first time: the group he asked about is unfolded
+        tv.delete(*tv.get_children())
+        self.fw_pick_rows = {}
+        by_key = {r["key"]: r for r in plan["apps"]}
+        for g in plan["groups"]:
+            keys = T.GROUP_APPS[g["key"]]
+            n = sum(1 for k in keys if by_key[k]["on"])
+            mark = "[x]" if n == len(keys) else ("[-]" if n else "[  ]")
+            gid = tv.insert("", "end", text=f"{mark} {g['label']}", open=g["key"] in open_keys,
+                            values=(f"{n} of {len(keys)}", "" if n else "all of these keep working"),
+                            tags=("group", "block" if n else "open"))
+            self.fw_pick_rows[gid] = ("group", g["key"])
+            for k in keys:
+                r = by_key[k]
+                iid = tv.insert(gid, "end", text=("[x] " if r["on"] else "[  ] ") + r["label"],
+                                values=("BLOCKED" if r["on"] else "open",
+                                        ", ".join(r["blocked"] if r["on"] else r["sites"])),
+                                tags=("block" if r["on"] else "open",))
+                self.fw_pick_rows[iid] = ("app", k)
 
     def _meta_preset(self):
-        """One click: every Facebook / Instagram / Messenger / Threads address into 'Also block', WhatsApp kept
-        working. Nothing is sent to the router until 'Block on the router now' is pressed."""
-        t = self.fw_lists["blocked"]
-        have = {d.lower() for d in DF.parse_list(t.get("1.0", "end"))}
-        add = [d for d in T.META_SITES if d not in have]
-        if add:
-            cur = t.get("1.0", "end").strip()
-            t.delete("1.0", "end")
-            t.insert("1.0", (cur + "\n" if cur else "") + "\n".join(add) + "\n")
-        self.fw_keep_wa.set(True)
+        """One click: Facebook, Instagram, Messenger and Threads ticked, WhatsApp left running."""
+        for k in ("facebook", "instagram", "messenger", "threads"):
+            self.fw_apps[k] = True
+        self.fw_apps["whatsapp"] = False
         self._site_plan_show()
-        messagebox.showinfo(APP, "Added to 'Also block': " + ", ".join(T.META_SITES) + ".\n\n"
+        messagebox.showinfo(APP, "Ticked: Facebook, Instagram, Messenger, Threads.\n\n"
                                  "WhatsApp keeps working: Facebook is blocked page by page (facebook.com, "
                                  "m.facebook.com, web.facebook.com...), so WhatsApp's own servers under "
                                  "facebook.com and the shared media CDN fbcdn.net stay reachable.\n\n"
                                  "Press 'Block on the router now' to apply.")
 
     def _site_plan_show(self):
-        """Refresh the compact table of sites (blocked / left open) and the 'Check a site' answer."""
+        """Redraw the app picker and the one-line summary of what will be sent to the router."""
         plan = self._site_plan()
-        tv = self.fw_plan
-        tv.delete(*tv.get_children())
-        self.fw_plan_rows = {}
-        rows = T.site_plan_rows(plan)
-        tv.configure(height=len(rows))              # exactly as tall as its rows: no empty space
-        for label, state, n, sites, tag, full in rows:
-            iid = tv.insert("", "end", text=label, values=(state, n, sites), tags=(tag,))
-            self.fw_plan_rows[iid] = (label, state, full)
+        self._pick_fill(plan)
         n = len(plan["all"])
-        self.fw_sum.configure(text=f"{n} site(s) will be blocked - every other site stays open" if n else
-                              "nothing ticked - nothing will be blocked",
+        apps_on = sum(1 for r in plan["apps"] if r["on"])
+        self.fw_sum.configure(text=f"{apps_on} app(s), {n} address(es) will be blocked" if n else
+                              "nothing ticked - everything keeps working",
                               foreground="#b42318" if n else "#667085")
+        bits = []
+        if plan["typed"]:
+            bits.append("Also block list: " + ", ".join(plan["typed"]))
+        if plan["keep_whatsapp"] and (plan["kept_for_whatsapp"] or plan["exact"]):
+            bits.append("WhatsApp keeps working - Facebook is blocked page by page, so whatsapp.com, "
+                        "whatsapp.net and the shared media CDN fbcdn.net stay reachable.")
+        if plan["allowed"]:
+            bits.append("Always allow: " + ", ".join(plan["allowed"]))
+        self.fw_note.configure(text="   ".join(bits))
         kind, line = T.site_status(self.fw_check.get(), plan)
-        self.fw_check_out.configure(text=line or "type any site, e.g. web.whatsapp.com   |   double-click a row "
-                                                 "above for its full list",
+        self.fw_check_out.configure(text=line or "type any site, e.g. web.whatsapp.com   |   click a line above "
+                                                 "to block or unblock that app",
                                     foreground={"blocked": "#b42318", "open": "#067647"}.get(kind, "#667085"))
-
-    def _site_plan_full(self):
-        """Double-click a row: the group's complete list, one site per line."""
-        sel = self.fw_plan.selection()
-        if not sel or sel[0] not in self.fw_plan_rows:
-            return
-        label, state, full = self.fw_plan_rows[sel[0]]
-        messagebox.showinfo(APP, f"{label} - {'WILL BE BLOCKED' if state == 'BLOCKED' else 'stays open'} "
-                                 f"({len(full)}):\n\n" + "\n".join(full))
 
     def _router_block_sites(self, remove=False):
         """Block (or unblock) the chosen site groups + 'Also block' list on the router itself, so the whole
@@ -1005,7 +1065,6 @@ class ToolsTab:
             app._settings()["blocked_sites"] = {}
             app._save_settings()
             return
-        groups = [k for k, v in self.fw_router.items() if v.get()]
         extra = DF.parse_list(self.fw_lists["blocked"].get("1.0", "end"))
         plan = self._site_plan()                 # the same list the page shows; 'Always allow' sites are left out
         uniq = plan["all"]
@@ -1020,8 +1079,8 @@ class ToolsTab:
             detail += "\n\nWhatsApp keeps working: " + ", ".join(plan["kept_for_whatsapp"]) + " stay open."
         app.router_apply(apply, f"Block {len(uniq)} site(s) for the whole network",
                          detail=detail + "\n\nEvery other website stays open.")
-        app._settings()["blocked_sites"] = {"groups": groups, "sites": list(extra),
-                                            "keep_whatsapp": bool(self.fw_keep_wa.get())}
+        app._settings()["blocked_sites"] = {"groups": [], "apps": plan["chosen"], "sites": list(extra),
+                                            "keep_whatsapp": plan["keep_whatsapp"]}
         app._save_settings()
 
     def _website(self, out, stop):
@@ -1691,8 +1750,8 @@ class ToolsTab:
     # ------------------------------------------------------------------ inventory
     def _build_inventory(self, f):
         """The Inventory tab: every device and PC, hardware, peripherals, antivirus, drivers."""
-        tk.Label(f, text="Inventory - every device and PC on the network", bg=nd_tabs.PAGE_COLOR.get("inventory",
-                 "#4338ca"), fg="white", font=("Segoe UI", 12, "bold"), anchor="w", padx=10, pady=5).pack(fill="x")
+        nd_theme.page_header(f, "Inventory - every device and PC on the network",
+                             nd_tabs.PAGE_COLOR.get("inventory", nd_theme.ACCENT))
         ttk.Label(f, text="Devices come from the scan, the history and the router. PCs add RAM, SSD / HDD, CPU, "
                           "graphics, monitors, keyboard, mouse, printers, antivirus, firewall, driver problems, "
                           "Windows update and installed programs when the PC details script runs on them once "
