@@ -419,6 +419,43 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
     # none of which contain the word "malware" itself) - without these the real-world alert fell through
     # to the generic/root-cause handling with no specific fix, no undo, and no way to find the offending
     # program (3.24.1's real-world bug: a Spamhaus hit showed no "find the app" guidance at all).
+    # A device talking out on a crypto-mining pool port, a hacking-tool port or Tor: same handling as a
+    # malware hit - the device is doing something it should not, so it gets a real fix and an auto-block
+    # (these used to fall through to the generic "other" recipe with NO fix at all).
+    # Telnet out to the internet from an office device is the classic infected-IoT sign (Mirai and friends
+    # log in over Telnet and spread). Without this it had no recipe at all.
+    if "telnet to the internet" in low:
+        return _fix(1, "malware", f"{ip or 'A device'} is using Telnet out to the internet",
+                    "Telnet sends everything in clear text and is how worms spread between cameras, DVRs and "
+                    "routers. An office device opening Telnet to the internet is either infected or "
+                    "misconfigured; nothing normal uses it.",
+                    "Cut that device's internet now, then power-cycle it and change its password.",
+                    [f"Press 'Block this device's internet' (the device keeps working on the local network).",
+                     f"Find what it is in Scan & Devices ({ip or 'the address in the alert'}) - usually a "
+                     "camera, DVR or router.",
+                     "Power it off for 30 seconds: most IoT worms live only in memory and die with the reboot.",
+                     "Change its password (Login sweep remembers the new one) and update its firmware.",
+                     "Make sure it is not reachable from the internet: Security > Internet exposure."],
+                    auto=[("Block this device's internet (keeps local network)", "router",
+                           _no_internet(lan, f"ND: no-internet {ip}", ip=ip)) if ip else None])
+
+    if "mining" in low or "hacking tool" in low or "remote-control (hacking)" in low:
+        return _fix(1, "malware", f"Crypto-mining / hacking-tool traffic from {ip or 'a device'}",
+                    "This device is talking to a mining pool or a remote-control (hacking) tool port. Either "
+                    "somebody installed a miner on it, or it is infected and mining for someone else. It "
+                    "burns electricity and CPU, and the same program usually opens a back door.",
+                    "Cut its internet now, then find and remove the program on that PC.",
+                    ["Press 'Block this device's internet' (Undo: remove the ND rule in IP > Firewall).",
+                     f"On that PC ({ip or 'see the alert'}): Task Manager > Details, sort by CPU - a miner "
+                     "usually sits at the top under an odd name; note it, then end it.",
+                     "Windows Security > Virus scan > Microsoft Defender Offline scan.",
+                     "Check Task Scheduler and the Startup tab: miners re-install themselves from there.",
+                     "Unblock and watch the Live monitor for a day."],
+                    auto=[("Block this device's internet (keeps local network)", "router",
+                           _no_internet(lan, f"ND: no-internet {ip}", ip=ip)) if ip else None,
+                          ("Defender quick scan on this PC", "pc",
+                           'powershell -NoProfile -Command "Update-MpSignature; Start-MpScan -ScanType QuickScan"')])
+
     if ("malware" in low or "threat" in low or "botnet" in low or "c&c" in low or "criminal" in low
             or "attacker" in low or "attacking" in low or "compromised" in low or "malicious" in low):
         ips_in_text = [x for x in IP_RE.findall(t) if x not in ("255.255.255.255", "0.0.0.0")]

@@ -79,7 +79,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.3"
+VERSION = "5.4"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4209,8 +4209,12 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- automatic checks (24/7) and alerts
     # monitor events that deserve a pop-up (critical / warning only); stp_tc is only logged
+    # "risk" was missing here, so a CRITICAL traffic finding (Telnet / SMB / mining port to the internet)
+    # only appeared in the Live monitor timeline: no alert row, no pop-up, no auto-fix (Rakesh, 30 Nov:
+    # "critical issues are showing which can be a ransomware attack but i did not get a notification nor any
+    # immediate action by fixer").
     ALERT_KINDS = {"storm", "loop", "loop_echo", "mac_flap", "gw_down", "arp_spoof", "threat", "conflict",
-                   "rogue_dhcp", "router_power", "link_down", "exposed", "login_fail"}
+                   "rogue_dhcp", "router_power", "link_down", "exposed", "risk", "login_fail"}
     TASK_NAME = "Network Doctor"
     PLIST_ID = "io.github.yadavrkpacheriya.networkdoctor"
 

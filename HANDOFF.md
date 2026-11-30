@@ -1,6 +1,25 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v5.3 / agent 1.6.0 / mobile 1.50.1)_
+_Last updated: 2026-11-30 (v5.4 / agent 1.6.0 / mobile 1.50.1)_
+
+## Done (v5.4 — critical traffic findings now really alert, and stop crying wolf)
+Rakesh, 30 Nov (screenshot): the Live monitor timeline showed four CRITICAL "Windows file sharing to the
+internet - worm / ransomware sign" lines while the header said 0 critical - "i did not get a notification nor
+any immediate action by fixer". Two separate faults, both fixed:
+1. THE ALERT NEVER HAPPENED: those events are raised with kind "risk", and "risk" was missing from
+   App.ALERT_KINDS, so _event_alert dropped every one of them - no alert row, no pop-up, no auto-fix, and
+   nothing for the brain to learn from. Added (also covers Telnet-out, mining ports, P2P).
+2. THEY WERE NOT EVEN THE INTERNET: TrafficStore.in_lan only knows the configured LAN (192.168.0.0/24), so
+   SMB to 192.168.1.x (his camera subnet) and to 100.86.91.x (carrier NAT / Tailscale peer) was called
+   "to the internet". nd_monitor.private_peer() + PRIVATE_NETS: 10/8, 172.16/12, 192.168/16, 100.64/10,
+   127/8, 169.254/16, 0/8, 224/4, 240/4 are never "the internet"; a risky port to one of those is now an
+   "info" note ("SMB to another private network"), not a ransomware alert. Documentation ranges are left out
+   on purpose so the existing P2P test still sees test traffic as internet traffic.
+3. Missing recipes found while checking that EVERY critical traffic finding has a fix (a test now enforces
+   this): Telnet-out and crypto-mining / hacking-tool ports fell through to the generic "other" with no fix
+   and no button. Both now have a P1 recipe with steps and an auto-fix that blocks that device's internet
+   while keeping the local network (with undo).
+- Tests: test_v54.py. 1233 pass; --selftest ERRORS: 0.
 
 ## Done (v5.3 + agent 1.6.0 — Network Doctor now catches passkey / security-key prompts by itself)
 Rakesh: "this should be not repeat again because we are not sure is it breach or genuine ... make things more

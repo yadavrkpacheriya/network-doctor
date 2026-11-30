@@ -446,6 +446,28 @@ def service_port(rport, lport):
 NAME_APP = None  # set by the app: NAME_APP(lan_ip, remote_ip) -> app from the DNS name (usage catalogue) or None
 
 
+# Addresses that are NOT "the internet", however far they are from this PC's own subnet: other private
+# subnets (another office VLAN, the 192.168.1.x camera range), carrier-grade NAT / Tailscale (100.64/10),
+# link-local and the rest. Rakesh, 30 Nov: SMB to 192.168.1.x and to a 100.86.x.x tunnel peer was reported as
+# "Windows file sharing to the internet - worm / ransomware sign". It is file sharing on his own network.
+PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",      # other office subnets / VLANs
+    "100.64.0.0/10",                                       # carrier-grade NAT, and what Tailscale hands out
+    "127.0.0.0/8", "169.254.0.0/16", "0.0.0.0/8", "224.0.0.0/4", "240.0.0.0/4"))
+
+
+def private_peer(ip):
+    """True when this address cannot be a public internet host. Named ranges only - the documentation ranges
+    (192.0.2.x, 203.0.113.x) are deliberately NOT here, so test traffic still reads as internet traffic."""
+    try:
+        a = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return False
+    if a.version != 4:
+        return a.is_private or a.is_link_local or a.is_loopback or a.is_multicast
+    return any(a in net for net in PRIVATE_NETS)
+
+
 def classify(remote, port, proto, info, inbound=False, lan=None):
     """Returns (app_name, risk) where risk is None or (severity, text)."""
     if not inbound and lan and NAME_APP and port not in P2P_PORTS:
@@ -774,6 +796,12 @@ class TrafficStore:
             risk = EXPOSED.get(svc) or (("warning", "Torrent / peer-to-peer download") if svc in P2P_PORTS else None)
         else:
             risk = RISK_PORTS.get(svc) or (("warning", "Torrent / peer-to-peer download") if svc in P2P_PORTS else None)
+        if risk and private_peer(remote):
+            # The other end is on a private network (another subnet of this office, a VPN/Tailscale peer...),
+            # so none of these are "to the internet". File sharing or Telnet between two private addresses is
+            # worth knowing about, but it is not the worm/ransomware sign the text describes.
+            risk = (("info", f"{PORT_APP.get(svc, 'port ' + str(svc))} to another private network")
+                    if svc in RISK_PORTS or svc in EXPOSED else None)
         with self.lock:
             d = self.dev.get(lan)
             if d is None:
