@@ -29,6 +29,7 @@ import nd_core as core
 import nd_snapshot
 import nd_theme
 import nd_view
+import nd_passkey as PK
 import nd_monitor as M
 import nd_update as U
 import nd_share as SH
@@ -78,7 +79,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.2"
+VERSION = "5.3"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2198,6 +2199,75 @@ class App(tk.Tk):
                                     for d in (getattr(self, "devices", []) or [])),
     }
 
+    # ---------------------------------------------------------------- passkey / security-key prompts
+    def passkey_rows(self, days=7, force=False):
+        """Every "sign in with a passkey" request Windows recorded on THIS PC, newest first. Cached for a
+        minute: reading the event log takes a second and several places ask for it."""
+        now = time.time()
+        c = getattr(self, "_pk_cache", None)
+        if c and not force and now - c[0] < 60:
+            return c[1]
+        rows = []
+        if core.IS_WIN:
+            out = core.run(["wevtutil", "qe", "Microsoft-Windows-WebAuthN/Operational", "/c:400", "/rd:true",
+                            "/f:xml"], 40)
+            rows = PK.parse_log(out)
+            cut = now - days * 86400
+            rows = [r for r in rows if r["t"] >= cut]
+        self._pk_cache = (now, rows)
+        return rows
+
+    def passkey_allowed(self):
+        return list(self._settings().get("passkey_allowed") or [])
+
+    def passkey_allow(self, exe, allow=True):
+        """Mark a program as expected (or take that back) and re-judge at once."""
+        st = self._settings()
+        cur = {str(x).lower() for x in st.get("passkey_allowed") or []}
+        exe = str(exe or "").lower()
+        if allow:
+            cur.add(exe)
+        else:
+            cur.discard(exe)
+        st["passkey_allowed"] = sorted(cur)
+        self._save_settings()
+        self._pk_cache = None
+
+    def _passkey_check(self):
+        """Watch who asks for passkeys on this PC and on every PC running the agent, and alert on anything
+        that is not an ordinary browser (Rakesh, 30 Nov: a passkey box kept appearing - "make things more
+        better for all systems so that this type of things can find and solve by Network Doctor
+        automatically"). Reading the log is slow, so it runs on a worker thread."""
+        if getattr(self, "_pk_busy", False):
+            return
+        self._pk_busy = True
+        allowed = self.passkey_allowed()
+        folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+        me = core.host_name() if hasattr(core, "host_name") else ""
+
+        def work():
+            found = []
+            try:
+                for g in PK.judge(self.passkey_rows(force=True), allowed):
+                    found += PK.alerts_for([g], me)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                import nd_endpoint as _EP
+                for pc, rows in _EP.read_passkey(folder, since_days=2).items():
+                    for g in PK.judge(rows, allowed):
+                        found += PK.alerts_for([g], pc)
+            except Exception:  # noqa: BLE001
+                pass
+            self.q.put(("call", lambda f=found: self._passkey_alerts(f)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _passkey_alerts(self, found):
+        self._pk_busy = False
+        for a in found:
+            self._record_alert_plain(a["sev"], a["text"], "Passkey watch")
+
     def _threatnews_refresh(self):
         """Pull the latest cyber-threat headlines (daily-ish), cache them for both apps, and raise ONE actionable
         security note when a fresh advisory affects a device/service we can see on this network (Rakesh, 28 Nov:
@@ -2764,6 +2834,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_endpoint_t", 0) > 300:   # USB copies seen by the LeakWatch agent
                 self._endpoint_t = time.time()
                 self._endpoint_check()
+            if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
+                self._pk_t = time.time()
+                self._passkey_check()
             if time.time() - getattr(self, "_poe_t", 0) > 300:        # router PoE load (quiet on non-PoE routers)
                 self._poe_t = time.time()
                 threading.Thread(target=self._poe_poll, daemon=True).start()

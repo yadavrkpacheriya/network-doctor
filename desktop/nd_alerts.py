@@ -169,6 +169,30 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
     mac = macs[0].upper() if macs else ""
     lan = _lan_cidr(net, lip)
 
+    # Someone or something asked Windows for a website passkey / security key (nd_passkey.py raises these).
+    if "passkey" in low and ("asked for" in low or "asking for" in low or "was really used" in low):
+        used = "was really used" in low
+        remote = "remote-control software" in low
+        return _fix(1 if (used or remote) else 2, "passkey_prompt",
+                    "A program asked for a passkey (a sign-in key for a website)",
+                    "Windows shows a 'Sign in with a passkey' box when a program asks to use the key for a "
+                    "website account. A browser you are typing in is normal. A background program, a "
+                    "remote-control tool or a program that asks again and again is not: it means a sign-in "
+                    "page is being driven on this PC, and approving it would hand over the account."
+                    + (" This one COMPLETED - the account it belongs to must be checked now." if used else ""),
+                    "Never approve a passkey box you did not start. Find the program named in the alert and "
+                    "close it or sign in inside it once." + (" Then check that account for a new sign-in."
+                                                             if used else ""),
+                    ["Cancel the box on the PC - do not insert any key and do not touch a fingerprint reader.",
+                     "Security > Passkey prompts: the program, the website, how often and how each one ended.",
+                     "A remote-control tool (UltraViewer, AnyDesk, TeamViewer...): check whether somebody is "
+                     "connected to that PC right now, then close the tool.",
+                     "The account's own security page (for a Google account: Recent security activity) shows "
+                     "whether any sign-in actually happened.",
+                     "If the program is yours and the box is expected, mark it as expected in Security > "
+                     "Passkey prompts and it stops alerting."],
+                    app=("Open Passkey prompts", "t_passkey"))
+
     if "saved login refused" in low:
         return _fix(1, "password_changed", "A device's password was changed",
                     "The login Network Doctor remembered for this device worked before and is refused now: someone "

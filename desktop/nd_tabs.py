@@ -3036,7 +3036,9 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
                                                             ("t_wifi", "Wi-Fi analyzer"), ("t_nic", "Network adapters"),
                                                             ("t_mtu", "MTU finder"), ("t_subnet", "Subnet calculator")]),
     # who is attacking / watching
-    ("security_s", "Security", "#7c3aed", "#ede9fe", [("t_login", "Login attempts"), ("t_watch", "Critical devices")]),
+    ("security_s", "Security", "#7c3aed", "#ede9fe", [("t_login", "Login attempts"),
+                                                       ("t_passkey", "Passkey prompts"),
+                                                       ("t_watch", "Critical devices")]),
     # block things for the whole network
     ("firewall_s", "Firewall", "#be123c", "#ffe4e6", [("t_guard", "Network guard"),
                                                       ("t_website", "Website firewall")]),

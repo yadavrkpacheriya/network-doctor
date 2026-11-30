@@ -1,6 +1,30 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v5.2 / agent 1.5.0 / mobile 1.50.1)_
+_Last updated: 2026-11-30 (v5.3 / agent 1.6.0 / mobile 1.50.1)_
+
+## Done (v5.3 + agent 1.6.0 — Network Doctor now catches passkey / security-key prompts by itself)
+Rakesh: "this should be not repeat again because we are not sure is it breach or genuine ... make things more
+better for all systems so that this type of things can find and solve by Network Doctor automatically".
+- nd_passkey.py (pure): parses the Windows WebAuthN operational log into ONE ROW PER REQUEST (time, website,
+  calling program, result). The hard parts, both found on his real log: the program properties (event 2106)
+  carry NO transaction id and a credential enumeration runs in between with an id of its own, so properties
+  are tied to the last SIGN-IN request; and several events share one second, so timestamps keep their
+  fraction or the order (and therefore the program) is lost.
+- judge(): a browser asking is normal; a non-browser asking repeatedly is a warning; a remote-control tool
+  (UltraViewer, AnyDesk, TeamViewer, RustDesk, VNC, Splashtop, ScreenConnect...) is critical; a passkey that
+  really COMPLETED from a non-browser is critical. Programs the user marks as expected drop to a note.
+  Known result codes are translated into plain words (0x80090035 = no key was present, etc.).
+- Collected in two places: this PC (wevtutil, every 10 min on a worker thread, cached 60 s) and EVERY agent PC
+  (agent 1.6.0 Send-Passkey -> key-<PC>-<month>.csv, every ~5 min + 12 h of history at start, delivered over
+  the share AND the app's LAN port; nd_endpoint.read_passkey reads it back).
+- Alerts: nd_alerts recipe "passkey_prompt" (P1 for a remote tool or a completed one, P2 otherwise) with the
+  real steps - cancel, check the remote tool's sessions, check the account's security page, or mark the
+  program as expected. The alert links to the new page.
+- New page Security > Passkey prompts: program, verdict, website, times, last seen, which PC, what to do;
+  "This program is expected" / "Not mine - keep warning" (saved in settings.passkey_allowed).
+- On his own log this produces exactly: "Claude keeps asking for your google.com passkey (9x)" - warning.
+- Tests: test_passkey.py (14) incl. the real event order, remote tools, a completed assertion, the allow list,
+  old prompts not alerting, the agent script and the CSV round trip. 1227 pass; --selftest ERRORS: 0.
 
 ## Done (v5.2 — new look, pick apps to block one by one, table/list view, newest-first alerts)
 - LOOK (Rakesh: "make the app look more better its not looking good"). New nd_theme.py holds the whole

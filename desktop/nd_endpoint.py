@@ -288,6 +288,38 @@ def proc_name_map(conns):
     return out
 
 
+def read_passkey(folder, since_days=2, now=None):
+    """What the agents recorded about "sign in with a passkey" boxes on the office PCs (key-*.csv, agent
+    1.6.0+). Returns {PC name: [rows as nd_passkey.parse_log makes them]}, newest first, so the app can judge
+    every PC with the same rules it uses for its own (Rakesh, 30 Nov: find this everywhere, automatically)."""
+    now = now or time.time()
+    cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
+    import nd_passkey as _PK
+    out = {}
+    for path in _files(folder, "key-*.csv"):
+        try:
+            for r in _recent_rows(path, cut):
+                t = (r.get("time") or "").strip()
+                pc = (r.get("pc") or "").strip()
+                if len(t) != 19 or t < cut or not pc:
+                    continue
+                code = (r.get("code") or "").strip().lower()
+                kind, detail = _PK.ERRORS.get(code, ("unknown", f"ended with {code or 'no result'}"))
+                try:
+                    secs = time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S"))
+                except ValueError:
+                    continue
+                out.setdefault(pc, []).append({"t": secs, "when": t, "site": (r.get("site") or "").strip().lower()
+                                               or "(not stated)", "program": (r.get("program") or "").strip(),
+                                               "app": (r.get("app") or "").strip(), "result": kind,
+                                               "detail": detail})
+        except OSError:
+            continue
+    for rows in out.values():
+        rows.sort(key=lambda x: -x["t"])
+    return out
+
+
 def read_auth(folder, since_days=1, now=None):
     """Failed Windows logons (Event ID 4625) the agent reported, from the last `since_days`. Newest first.
     Each row: a PC, the account someone tried, where it came from (IP / computer), the logon kind, and how

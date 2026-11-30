@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.5.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "1.6.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -33,6 +33,45 @@ function Append($name, $header, $line) {
     }
 }
 function Csv($v) { '"' + ("$v" -replace '"', '""') + '"' }
+
+# ---------- who asks this PC for a website passkey / security key ----------
+# Windows shows "Sign in with a passkey" when a program asks for a site's key. A browser the user is typing
+# in is normal; a background program or a remote-control tool asking is not (Rakesh, 30 Nov). The agent sends
+# the raw request lines and Network Doctor judges them - so one office PC being driven remotely is caught even
+# if nobody is sitting at it. Only time, site, program and result leave the PC; no key, no account, no page.
+function Send-Passkey($mins = 90) {
+    $since = (Get-Date).AddMinutes(-$mins)
+    $ev = @(Get-WinEvent -FilterHashtable @{LogName = 'Microsoft-Windows-WebAuthN/Operational'; StartTime = $since} `
+            -MaxEvents 400 -ErrorAction SilentlyContinue)
+    if (-not $ev) { return }
+    $reqs = @{}; $order = @(); $lastSite = $null
+    foreach ($e in ($ev | Sort-Object TimeCreated)) {
+        $d = @{}
+        try { foreach ($n in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' } } catch { continue }
+        $id = [int]$e.Id
+        $tid = $d['TransactionId']
+        if (-not $tid) { if ($id -eq 2106) { $tid = $lastSite } else { $tid = "t$($e.RecordId)" } }
+        if (-not $tid) { continue }
+        if (-not $reqs.ContainsKey($tid)) {
+            $reqs[$tid] = [pscustomobject]@{ t = $e.TimeCreated; site = ''; program = ''; app = ''; code = '' }
+            $order += $tid
+        }
+        $r = $reqs[$tid]
+        if ($d['RpId']) { $r.site = $d['RpId'].ToLower(); $lastSite = $tid }
+        elseif ($id -eq 2106) {
+            if ($d['Name'] -eq 'ImageName' -and $d['Value']) { $r.program = $d['Value'] }
+            elseif ($d['Name'] -eq 'Application' -and $d['Value'] -and -not $r.app) { $r.app = $d['Value'] }
+        }
+        $c = $d['Win32Error']; if (-not $c) { $c = $d['Error'] }
+        if ($c -and (-not $r.code -or $c -eq '0x80090035' -or $c -eq '0x0')) { $r.code = $c }
+    }
+    foreach ($tid in $order) {
+        $r = $reqs[$tid]
+        if (-not $r.site -and -not $r.program) { continue }
+        Append "key-$pc-$month.csv" "time,pc,site,program,app,code" `
+            (($r.t.ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $r.site), (Csv $r.program), (Csv $r.app), (Csv $r.code) -join ",")
+    }
+}
 
 # ---------- second way home: the Network Doctor app's own LAN port (the one the phone app uses) ----------
 # The agent runs as SYSTEM. On a workgroup network the IT PC's shared folder treats another PC's SYSTEM account
@@ -84,7 +123,7 @@ function Sync-Http {
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^(pc-.+\.json|(conn|leak|auth)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^(pc-.+\.json|(conn|leak|auth|key)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -637,6 +676,7 @@ Log-Usb "AGENT_START" "PC agent v$AgentVersion started" "" 0
 Send-Details
 Lock-Gateway        # shield the router's address at every logon (background runs as SYSTEM, so it has the rights)
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
+Send-Passkey 720    # who asked this PC for a website passkey while the agent was not running
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
 $watchers = @{}
@@ -673,6 +713,7 @@ while ($true) {
         if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }
     }
     if ($tick % 100 -eq 0) { Send-Auth 6 }               # every ~5 min: failed-login (brute-force) check
+    if ($tick % 100 -eq 0) { Send-Passkey 6 }            # every ~5 min: passkey / security-key prompts
     if ($tick % 40 -eq 0) {                                # every ~2 min: pick up an update the app published
         if (Update-Self) {                                 # (a published version bump reaches every PC in ~2 min,
             $mtx.ReleaseMutex()                            #  no per-PC visit, no remote command, no credentials)

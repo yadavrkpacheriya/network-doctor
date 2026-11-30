@@ -19,8 +19,10 @@ import nd_monitor as M
 import nd_net as NT
 import nd_plugins
 import nd_snmp
+import nd_passkey as PK
 import nd_tabs
 import nd_theme
+import nd_theme as TH
 import nd_tools as T
 import nd_endpoint as EP
 
@@ -66,6 +68,12 @@ TOOLS = [
      "Who tried to log in and failed, on every PC that runs the agent - the account, how many tries, and whether "
      "it came from a device on your network or from an outside (internet) IP. Reads Windows' own failed-logon log "
      "(Event ID 4625). An attempt from an outside IP raises an alert on its own."),
+    ("passkey", "Passkey prompts (who asks for your sign-in keys)",
+     "Windows shows a 'Sign in with a passkey' box when a program asks to use the key for a website account. "
+     "A browser you are typing in is normal; a background program or a remote-control tool asking for your "
+     "Google (or bank, or Microsoft) passkey is not - approving one hands over that account. This page lists "
+     "every request on this PC and on every PC running the agent: which program, which website, when, how "
+     "often and how it ended. Anything that is not an ordinary browser raises an alert by itself."),
     ("watch", "Critical devices (alert if down)",
      "Ping the devices the office cannot work without (router, server, ERP PC, DVR, switches) every 30 seconds. "
      "If one stops answering for about 1.5 minutes you get a pop-up, a sound and a line in the health log."),
@@ -2035,6 +2043,75 @@ class ToolsTab:
                             + (f"\n{skipped} row(s) skipped: MAC missing or not a device of this network."
                                if skipped else "")
                             + ("" if devs else "\nNothing was different from what the app already has."))
+
+    # ------------------------------------------------------------------ passkey prompts
+    def _build_passkey(self, f):
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=4)
+        ttk.Button(row, text="Check now", style="Big.TButton", command=self._passkey_refresh).pack(side="left")
+        ttk.Button(row, text="This program is expected",
+                   command=lambda: self._passkey_mark(True)).pack(side="left", padx=6)
+        ttk.Button(row, text="Not mine - keep warning",
+                   command=lambda: self._passkey_mark(False)).pack(side="left")
+        self.var_pk = tk.StringVar(value="reading...")
+        ttk.Label(row, textvariable=self.var_pk, foreground="#667085").pack(side="left", padx=10)
+        cols = ("level", "site", "count", "last", "pc", "what")
+        heads = ("Verdict", "Website", "Times", "Last seen", "PC", "What to do")
+        self.pk_tv = nd_tabs.UI["make_tree"](f, cols, heads, (90, 150, 55, 140, 120, 560), first=("Program", 230))
+        self.pk_tv.tag_configure("critical", foreground=TH.BAD)
+        self.pk_tv.tag_configure("warning", foreground=TH.WARN)
+        self.pk_tv.tag_configure("note", foreground=TH.MUTED)
+        self.pk_rows = {}
+        self._passkey_refresh()
+
+    def _passkey_refresh(self):
+        """This PC's own prompts plus every agent PC's, judged by the same rules (nd_passkey)."""
+        app = self.app
+        tv = self.pk_tv
+        tv.delete(*tv.get_children())
+        self.pk_rows = {}
+        allowed = app.passkey_allowed()
+        groups = []
+        try:
+            me = PK.judge(app.passkey_rows(), allowed)
+        except Exception as e:  # noqa: BLE001
+            me = []
+            self.var_pk.set(f"could not read this PC's log: {e}")
+        groups += [("this PC", g) for g in me]
+        try:
+            folder = EP.default_dirs((app._settings() or {}).get("endpoint_dir") or "")
+            for pc, rows in EP.read_passkey(folder, since_days=14).items():
+                groups += [(pc, g) for g in PK.judge(rows, allowed)]
+        except Exception:  # noqa: BLE001
+            pass
+        order = {"critical": 0, "warning": 1, "note": 2}
+        groups.sort(key=lambda x: (order[x[1]["level"]], -x[1]["last"]))
+        for pc, g in groups:
+            iid = tv.insert("", "end", text=g["app"] or g["exe"],
+                            values=(g["level"].upper() if g["level"] != "note" else "ok", g["sites"], g["count"],
+                                    time.strftime("%d-%b %H:%M", time.localtime(g["last"])), pc, g["what"]),
+                            tags=(g["level"],))
+            self.pk_rows[iid] = g
+        if me or groups:
+            self.var_pk.set(PK.summary([g for _pc, g in groups]))
+        elif not core.IS_WIN:
+            self.var_pk.set("Windows only - this log exists on Windows PCs.")
+        else:
+            self.var_pk.set("No passkey request recorded yet.")
+
+    def _passkey_mark(self, expected):
+        """Mark the selected program as expected (stops the alerts) or put it back under watch."""
+        sel = self.pk_tv.selection()
+        if not sel or sel[0] not in self.pk_rows:
+            messagebox.showinfo(APP, "Select a program in the list first.")
+            return
+        g = self.pk_rows[sel[0]]
+        if expected and not messagebox.askyesno(APP, f"Treat passkey requests from {g['app'] or g['exe']} as "
+                                                     f"expected?\n\nOnly do this for a program you started "
+                                                     f"yourself. Network Doctor will stop alerting about it."):
+            return
+        self.app.passkey_allow(g["exe"], expected)
+        self._passkey_refresh()
 
     def _build_login(self, f):
         row = ttk.Frame(f)
