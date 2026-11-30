@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """nd_dhcp: honest pool accounting + the widen plan, on the shapes the office router really returned
 (pool 192.168.0.2-192.168.0.100, ~107 devices, reservations made by the old 'permanent fix')."""
+import sys
 import types
+import unittest
 import nd_dhcp as DH
 
 
@@ -123,8 +125,10 @@ class _Router:
 
 def _heal(router, change=True):
     """Run the app's own heal logic (NetworkDoctor.App._dhcp_heal) without a window, when Tk is available."""
-    import pytest
-    ND = pytest.importorskip("NetworkDoctor")
+    try:
+        import NetworkDoctor as ND
+    except ImportError as e:                # no Tk on this machine
+        raise unittest.SkipTest(str(e))
     calls = []
     fake = types.SimpleNamespace(
         gw="192.168.0.1", devices=[{"ip": "192.168.0.105", "online": True}],
@@ -162,3 +166,13 @@ def test_app_heal_changes_nothing_when_switched_off_or_roomy():
     roomy = _Router([{".id": "*1", "name": "p", "ranges": "192.168.0.2-192.168.0.200"}], leases, [])
     u, _ = _heal(roomy)
     assert u["free"] >= DH.MIN_FREE and roomy.sent == []
+
+
+def load_tests(loader, tests, pattern):
+    """The CI runs `unittest discover`, which ignores plain test functions - hand them over here."""
+    mod = sys.modules[__name__]
+    suite = unittest.TestSuite()
+    for name in sorted(dir(mod)):
+        if name.startswith("test_") and callable(getattr(mod, name)):
+            suite.addTest(unittest.FunctionTestCase(getattr(mod, name), description=name))
+    return suite

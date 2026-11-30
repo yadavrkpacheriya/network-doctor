@@ -3,9 +3,9 @@
 13 times, and an update that left the app closed."""
 import os
 import tempfile
+import sys
 import time
-
-import pytest
+import unittest
 
 import nd_alerts as AL
 import nd_update as U
@@ -42,17 +42,21 @@ def test_old_duplicate_open_rows_are_merged_when_the_log_is_loaded():
         assert len(log.items) == 3                           # the fixed one and the other problem are untouched
 
 
-def test_failed_update_swap_reopens_the_old_version(monkeypatch):
+def test_failed_update_swap_reopens_the_old_version():
     """The helper script must start the app again when it cannot replace the program file - never leave it
     closed (the office PC app was gone for 16 minutes and the phone could not reach it)."""
     written = {}
-    real_open = open
 
     def fake_popen(cmd, **kw):
-        written["bat"] = real_open(cmd[-1], encoding="ascii").read()
+        with open(cmd[-1], encoding="ascii") as f:
+            written["bat"] = f.read()
         os.remove(cmd[-1])
-    monkeypatch.setattr(U.subprocess, "Popen", fake_popen)
-    U.apply_exe(os.path.join(tempfile.gettempdir(), "new.exe"), ["--updated-from", "4.96"])
+    real = U.subprocess.Popen
+    U.subprocess.Popen = fake_popen
+    try:
+        U.apply_exe(os.path.join(tempfile.gettempdir(), "new.exe"), ["--updated-from", "4.96"])
+    finally:
+        U.subprocess.Popen = real
     bat = written["bat"]
     fail = bat[bat.index("could not replace"):bat.index(":done")]
     assert 'start ""' in fail and "--update-failed" in fail            # reopened after a failed swap
@@ -60,11 +64,13 @@ def test_failed_update_swap_reopens_the_old_version(monkeypatch):
 
 
 def _tk():
-    tk = pytest.importorskip("tkinter")
+    if sys.platform == "darwin":            # the app's screens are tested on Windows and Linux
+        raise unittest.SkipTest("Tk layout is checked on Windows/Linux")
     try:
+        import tkinter as tk
         root = tk.Tk()
-    except Exception:                       # no display on this machine
-        pytest.skip("no display")
+    except Exception:                       # no Tk or no display on this machine
+        raise unittest.SkipTest("no display")
     root.geometry("900x600+0+0")
     return tk, root
 
@@ -133,3 +139,13 @@ def test_wheel_target_picks_the_page_unless_a_list_can_scroll():
         assert nd_tabs.wheel_target(big)[0] == "native"     # scrolls itself first
     finally:
         root.destroy()
+
+
+def load_tests(loader, tests, pattern):
+    """The CI runs `unittest discover`, which ignores plain test functions - hand them over here."""
+    mod = sys.modules[__name__]
+    suite = unittest.TestSuite()
+    for name in sorted(dir(mod)):
+        if name.startswith("test_") and callable(getattr(mod, name)):
+            suite.addTest(unittest.FunctionTestCase(getattr(mod, name), description=name))
+    return suite
