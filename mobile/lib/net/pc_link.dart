@@ -296,7 +296,15 @@ class PcLink {
       throw PcError('The PC app is too old for this - update Network Doctor on the PC (3.16 or newer).');
     }
     if (r.statusCode != 200) _raiseHttp(r, pc.name);
-    return Map<String, dynamic>.from(jsonDecode(utf8.decode(r.bodyBytes)) as Map);
+    final j = Map<String, dynamic>.from(jsonDecode(utf8.decode(r.bodyBytes)) as Map);
+    // The PC says this phone's user sign-in has ended (12 hours, or the user was changed on the PC). Forget
+    // it here too, so the menu offers "Sign in" instead of still showing "Sign out (name)" (Rakesh, 30 Nov).
+    if (j['login'] == true && pc.userToken.isNotEmpty) {
+      pc.userToken = '';
+      pc.role = '';
+      pc.user = '';
+    }
+    return j;
   }
 
   /// Polls a background job on the PC until it is finished (or [limit] passes).

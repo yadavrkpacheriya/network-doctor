@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""4.99 (Rakesh, 30 Nov): the phone was told "please sign in" when activating Pro and after every PC update;
+the site-block question gave only a count, not the sites."""
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import nd_auth as AU  # noqa: E402
+import nd_core as core  # noqa: E402
+import nd_tools as T  # noqa: E402
+
+
+class SignInSurvivesRestart(unittest.TestCase):
+    def setUp(self):
+        self._dir = AU._dir
+        d = tempfile.mkdtemp()
+        AU._dir = lambda: d
+        self.d = d
+
+    def tearDown(self):
+        AU._dir = self._dir
+
+    def test_a_restart_keeps_the_sign_in_and_the_file_holds_no_token(self):
+        a = AU.Accounts()
+        a.add_user("Rakesh", "secret-pw-1", "admin")
+        tok = a.login("Rakesh", "secret-pw-1")["token"]
+        self.assertEqual(a.who(tok)["user"], "Rakesh")
+        with open(os.path.join(self.d, "sessions.json"), encoding="utf-8") as f:
+            self.assertNotIn(tok, f.read())                     # only a hash is stored
+        b = AU.Accounts()                                       # the app was restarted (an update)
+        self.assertEqual(b.who(tok)["role"], "admin")
+        self.assertTrue(b.may(tok, "scan")[0])
+        self.assertIsNone(b.who("someone-elses-guess"))
+        self.assertIsNone(b.who(""))
+        b.logout(tok)
+        self.assertIsNone(AU.Accounts().who(tok))               # signing out is remembered too
+
+    def test_expired_disabled_or_changed_users_are_signed_out(self):
+        a = AU.Accounts()
+        a.add_user("Rakesh", "secret-pw-1", "admin")
+        a.add_user("Anil", "secret-pw-2", "operator")
+        t1, t2 = a.login("Rakesh", "secret-pw-1")["token"], a.login("Anil", "secret-pw-2")["token"]
+        a.set_password("Anil", "another-pw-3")                  # a changed password ends that user's sign-ins
+        self.assertIsNone(a.who(t2))
+        self.assertIsNotNone(a.who(t1))
+        t2 = a.login("Anil", "another-pw-3")["token"]
+        a.set_role("Anil", "viewer")                            # the role is part of the sign-in
+        self.assertIsNone(AU.Accounts().who(t2))
+        a.sessions[a._key(t1)]["exp"] = time.time() - 1         # 12 hours passed
+        a._save_sessions()
+        self.assertIsNone(AU.Accounts().who(t1))
+        ok, why = a.may(t1, "scan")
+        self.assertFalse(ok)
+        self.assertIn("sign in", why)                           # the phone keys on these words
+
+    def test_a_damaged_session_file_only_means_signing_in_again(self):
+        with open(os.path.join(self.d, "sessions.json"), "w") as f:
+            f.write("{not json")
+        a = AU.Accounts()
+        self.assertEqual(a.sessions, {})
+        a.add_user("Rakesh", "secret-pw-1", "admin")
+        self.assertTrue(a.login("Rakesh", "secret-pw-1"))
+
+
+class OwnerActivationNeedsNoUserSignIn(unittest.TestCase):
+    def test_pro_login_is_not_stopped_by_the_user_gate(self):
+        try:
+            import NetworkDoctor as ND
+        except ImportError as e:
+            raise unittest.SkipTest(str(e))
+        asked = []
+        accounts = types.SimpleNamespace(has_users=lambda: True,
+                                         may=lambda tok, name: (asked.append(name), (False, "please sign in"))[1])
+        fake = types.SimpleNamespace(accounts=accounts, audit=None)
+        old = core.IS_PRO
+        core.IS_PRO = True
+        try:
+            r = ND.App._remote_cmd(fake, "scan", {})
+            self.assertEqual((r["ok"], r.get("login")), (False, True))        # ordinary actions still need it
+            r = ND.App._remote_cmd(fake, "pro_login", {"email": "x@example.com", "secret": "wrong"})
+            self.assertNotIn("sign in", str(r.get("message", "")).lower())   # judged by the owner secret only
+            self.assertFalse(r["ok"])
+            self.assertEqual(asked, ["scan"])
+        finally:
+            core.IS_PRO = old
+
+
+class SitesAreNamed(unittest.TestCase):
+    def test_plan_names_every_site_and_respects_always_allow(self):
+        p = T.site_plan(["social", "video"], ["example.com, MySite.in"], ["linkedin.com", "www.youtube.com"])
+        self.assertIn("facebook.com", p["all"])
+        self.assertNotIn("linkedin.com", p["all"])              # 'Always allow' wins
+        self.assertNotIn("youtube.com", p["all"])
+        self.assertNotIn("whatsapp.com", p["all"])              # group not ticked
+        self.assertEqual(p["typed"], ["example.com", "mysite.in"])
+        text = "\n".join(t for t, _ in T.site_plan_lines(p))
+        for word in ("WILL BE BLOCKED", "facebook.com", "left open by 'Always allow': linkedin.com",
+                     "NOT blocked (group not ticked)", "whatsapp.com", "Every other website stays open"):
+            self.assertIn(word, text)
+        apply, _ = T.site_block_commands(p["all"])
+        self.assertIn("name=facebook.com", apply)
+        self.assertNotIn("linkedin", apply)
+
+    def test_check_a_site(self):
+        p = T.site_plan(["social"], ["example.com"], ["linkedin.com"])
+        self.assertEqual(T.site_status("https://m.facebook.com/page?x=1", p)[0], "blocked")
+        self.assertIn("under facebook.com", T.site_status("m.facebook.com", p)[1])
+        self.assertEqual(T.site_status("WWW.Example.com", p)[0], "blocked")
+        self.assertIn("Always allow", T.site_status("in.linkedin.com", p)[1])
+        self.assertIn("not ticked", T.site_status("web.whatsapp.com", p)[1])
+        self.assertEqual(T.site_status("sap.com", p)[0], "open")
+        self.assertEqual(T.site_status("notfacebook.com", p)[0], "open")      # a look-alike name is not a subdomain
+        self.assertEqual(T.site_status("", p), ("", ""))
+        self.assertEqual(T.site_plan([], [], [])["all"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -54,13 +54,29 @@ class Accounts:
     def __init__(self):
         self.path = os.path.join(_dir(), "accounts.json")
         self.lock = threading.RLock()
-        self.sessions = {}  # token -> {"user", "role", "exp", "ip", "device"}
+        # sha256(token) -> {"user", "role", "exp", "ip", "device"}. Kept on disk (sessions.json, hashes only -
+        # a stolen file cannot be replayed) so a sign-in survives an app restart: every update restarted the
+        # app and silently signed every phone out, which then answered "please sign in" to everything while
+        # still showing the user as signed in (Rakesh, 30 Nov).
+        self.sess_path = os.path.join(_dir(), "sessions.json")
+        self.sessions = {}
+        try:
+            with open(self.sess_path, encoding="utf-8") as f:
+                now = time.time()
+                for k, v in (json.load(f) or {}).items():
+                    if isinstance(v, dict) and float(v.get("exp", 0)) > now and v.get("user") and v.get("role") in ROLE_RANK:
+                        self.sessions[str(k)] = v
+        except Exception:
+            self.sessions = {}
         try:
             with open(self.path, encoding="utf-8") as f:
                 self.data = json.load(f)
         except Exception:
             self.data = {"users": {}}
         self.data.setdefault("users", {})
+        for k in [k for k, v in self.sessions.items()            # a user removed or disabled since then
+                  if v["user"] not in self.data["users"] or self.data["users"][v["user"]].get("disabled")]:
+            del self.sessions[k]
 
     # ---- persistence
     def _save(self):
@@ -68,6 +84,27 @@ class Accounts:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=1)
         os.replace(tmp, self.path)
+
+    def _save_sessions(self):
+        try:
+            now = time.time()
+            for k in [k for k, v in self.sessions.items() if v["exp"] < now]:
+                del self.sessions[k]
+            tmp = self.sess_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.sessions, f)
+            os.replace(tmp, self.sess_path)
+        except Exception:  # noqa: BLE001 - a sign-in must never fail because the file could not be written
+            pass
+
+    def _drop_sessions(self, name):
+        for t in [t for t, v in self.sessions.items() if v["user"] == name]:
+            del self.sessions[t]
+        self._save_sessions()
+
+    @staticmethod
+    def _key(token):
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
 
     # ---- accounts
     def has_users(self):
@@ -103,6 +140,7 @@ class Accounts:
                 raise ValueError("The password must be at least 6 characters.")
             u["salt"] = secrets.token_hex(16)
             u["hash"] = _hash(password, u["salt"])
+            self._drop_sessions(name)        # a changed password signs that user out everywhere
             self._save()
 
     def set_role(self, name, role):
@@ -115,6 +153,7 @@ class Accounts:
                 if admins == [name] and role != "admin":
                     raise ValueError("This is the last admin - make another admin first.")
                 self.data["users"][name]["role"] = role
+                self._drop_sessions(name)    # the role is part of the sign-in: sign in again with the new one
                 self._save()
 
     def disable(self, name, disabled=True):
@@ -125,9 +164,7 @@ class Accounts:
                 if disabled and admins == [name]:
                     raise ValueError("This is the last admin - cannot disable it.")
                 self.data["users"][name]["disabled"] = bool(disabled)
-                for t, s in list(self.sessions.items()):
-                    if s["user"] == name:
-                        del self.sessions[t]
+                self._drop_sessions(name)
                 self._save()
 
     # ---- sign-in
@@ -139,31 +176,36 @@ class Accounts:
             if not hmac.compare_digest(_hash(password, u["salt"]), u["hash"]):
                 return None
             token = secrets.token_urlsafe(32)
-            self.sessions[token] = {"user": name, "role": u["role"], "exp": time.time() + SESSION_TTL,
-                                    "ip": ip, "device": device}
+            self.sessions[self._key(token)] = {"user": name, "role": u["role"], "exp": time.time() + SESSION_TTL,
+                                               "ip": ip, "device": device}
+            self._save_sessions()
             u["last_login"] = core.now_s()
             self._save()
             return {"token": token, "user": name, "role": u["role"]}
 
     def who(self, token):
         with self.lock:
-            s = self.sessions.get(token or "")
+            if not token:
+                return None
+            k = self._key(token)
+            s = self.sessions.get(k)
             if not s:
                 return None
             if s["exp"] < time.time():
-                del self.sessions[token]
+                del self.sessions[k]
                 return None
             return dict(s)
 
     def logout(self, token):
         with self.lock:
-            self.sessions.pop(token or "", None)
+            if self.sessions.pop(self._key(token), None) is not None:
+                self._save_sessions()
 
     def may(self, token, action):
         """Returns (ok, session_or_reason). An unknown action needs admin, to fail safe."""
         s = self.who(token)
         if not s:
-            return False, "please sign in"
+            return False, "please sign in - your sign-in on this PC has ended (menu > Sign in)"
         need = NEEDS.get(action, "admin")
         if ROLE_RANK[s["role"]] < ROLE_RANK[need]:
             return False, f"needs the {need} role (you are {s['role']})"

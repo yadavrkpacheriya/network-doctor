@@ -197,8 +197,19 @@ class ShareServer:
                 req = json.loads(h.rfile.read(min(n, 8192)).decode("utf-8") or "{}")
             except Exception:
                 return self._send(h, 400, {"error": "bad request"})
+            with self.lock:                 # reachable before any sign-in, so wrong guesses are slowed down
+                now = time.time()
+                if now < getattr(self, "_pro_lock", 0):
+                    return self._send(h, 429, {"ok": False, "message": "Too many wrong tries - wait a minute."})
             res = self.command_fn("pro_login", {"email": str(req.get("email", "")),
                                                 "secret": str(req.get("secret", "")), "_ip": client})
+            with self.lock:
+                if res.get("ok"):
+                    self._pro_fails = 0
+                else:
+                    self._pro_fails = getattr(self, "_pro_fails", 0) + 1
+                    if self._pro_fails >= 5:
+                        self._pro_lock, self._pro_fails = time.time() + 60, 0
             return self._send(h, 200 if res.get("ok") else 403, res)
         # The LAN and loopback (a tunnel such as Cloudflare / Tailscale terminates on localhost) are always fine.
         # A real public client is accepted only when the owner turned on remote access AND accounts are set up,

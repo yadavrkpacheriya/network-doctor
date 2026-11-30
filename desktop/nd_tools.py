@@ -705,6 +705,80 @@ def sites_for(groups=(), extra=()):
     return out
 
 
+def _under(domain, names):
+    """Is `domain` one of `names` or a subdomain of one (m.facebook.com is under facebook.com)?"""
+    p = domain.split(".")
+    return next((".".join(p[i:]) for i in range(len(p) - 1) if ".".join(p[i:]) in names), "")
+
+
+def site_plan(groups=(), extra=(), allowed=()):
+    """Exactly what 'Block on the router now' will and will not block, so the list can be SHOWN before it is
+    applied (Rakesh, 30 Nov: the question only said "Block 26 site(s)" - which ones?).
+    groups: ticked group keys. extra: the 'Also block' lines. allowed: the 'Always allow' lines - a site listed
+    there (or under a site listed there) is left out of the router block.
+    Returns {"groups": [{key, label, on, sites, blocked, spared}], "typed": [...], "typed_spared": [...],
+             "allowed": [...], "all": [...every domain that will be blocked, sorted...]}."""
+    allow = set(normalize_sites(allowed))
+    rows, every = [], set()
+    for key, (label, sites) in SITE_GROUPS.items():
+        on = key in groups
+        clean = normalize_sites(sites)
+        blocked = [d for d in clean if on and not _under(d, allow)]
+        rows.append({"key": key, "label": label, "on": on, "sites": clean, "blocked": blocked,
+                     "spared": [d for d in clean if on and _under(d, allow)]})
+        every.update(blocked)
+    typed = normalize_sites(sites_for((), extra))
+    t_block = [d for d in typed if not _under(d, allow)]
+    every.update(t_block)
+    return {"groups": rows, "typed": t_block, "typed_spared": [d for d in typed if _under(d, allow)],
+            "allowed": sorted(allow), "all": sorted(every)}
+
+
+def site_status(site, plan):
+    """("blocked" | "open" | "", one plain line) for one site typed into 'Check a site'. Subdomains count:
+    m.facebook.com is blocked when facebook.com is."""
+    one = normalize_sites([re.sub(r"^[a-z]+://", "", str(site or "").strip().lower()).split("/")[0].split(":")[0]])
+    if not one:
+        return "", ""
+    d = one[0]
+    hit = _under(d, set(plan["all"]))
+    if hit:
+        where = next((g["label"] for g in plan["groups"] if hit in g["blocked"]), "your 'Also block' list")
+        return "blocked", f"{d}: WILL BE BLOCKED" + (f" (it is under {hit})" if hit != d else "") + f" - {where}"
+    spared = _under(d, set(plan["allowed"]))
+    if spared:
+        return "open", f"{d}: stays open - it is in 'Always allow'" + (f" ({spared})" if spared != d else "")
+    off = next((g["label"] for g in plan["groups"] if not g["on"] and _under(d, set(g["sites"]))), "")
+    if off:
+        return "open", f"{d}: stays open - the group '{off}' is not ticked"
+    return "open", f"{d}: stays open - it is not in a ticked group or in 'Also block'"
+
+
+def site_plan_lines(plan, width=8):
+    """The plan as (text, tag) lines for the on-screen list and the confirmation: ticked groups first with every
+    site named, then what stays open."""
+    out = []
+    n = len(plan["all"])
+    out.append((f"WILL BE BLOCKED on the router: {n} site(s) and everything under them (m., www., app links)"
+                if n else "Nothing is ticked - nothing will be blocked.", "head"))
+    for g in plan["groups"]:
+        if g["on"]:
+            out.append((f"  {g['label']} ({len(g['blocked'])}): " + ", ".join(g["blocked"]), "block"))
+            if g["spared"]:
+                out.append(("      left open by 'Always allow': " + ", ".join(g["spared"]), "open"))
+    if plan["typed"]:
+        out.append((f"  Your 'Also block' list ({len(plan['typed'])}): " + ", ".join(plan["typed"]), "block"))
+    if plan["typed_spared"]:
+        out.append(("      in both lists, left open: " + ", ".join(plan["typed_spared"]), "open"))
+    off = [g for g in plan["groups"] if not g["on"]]
+    if off:
+        out.append(("NOT blocked (group not ticked):", "head2"))
+        for g in off:
+            out.append((f"  {g['label']} ({len(g['sites'])}): " + ", ".join(g["sites"]), "open"))
+    out.append(("Every other website stays open.", "note"))
+    return out
+
+
 def guard_commands(opts, rogue_macs=(), lip="", bridge="bridge", gw="", gw_mac=""):
     """opts: dhcp, dns, dns_target ("router" / "pc"), rogue, random, gw_protect. Returns (apply_text, undo_text)."""
     ts = time.strftime("%Y-%m-%d %H:%M")

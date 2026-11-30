@@ -76,7 +76,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.98"
+VERSION = "4.99"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2587,12 +2587,15 @@ class App(tk.Tk):
                                      "the commands and paste them in WinBox > New Terminal.")
         return c
 
-    def router_apply(self, script, what, done=None):
-        """Runs a RouterOS script on the router in the background; reports the result."""
+    def router_apply(self, script, what, done=None, detail=""):
+        """Runs a RouterOS script on the router in the background; reports the result. `detail` is shown only in
+        the question (e.g. the names of the sites about to be blocked), never in the status line or the log."""
         c = self.router_client()
         if not c:
             return False
-        if not messagebox.askyesno(APP, f"Apply on the router now?\n\n{what}\n\nKeep the UNDO commands at hand."):
+        if not messagebox.askyesno(APP, f"Apply on the router now?\n\n{what}\n\n"
+                                        + (detail.rstrip() + "\n\n" if detail else "")
+                                        + "Keep the UNDO commands at hand."):
             return False
         self.var_status.set(f"{what}: sending to the router...")
 
@@ -6413,7 +6416,10 @@ class App(tk.Tk):
         token = a.pop("_auth", "")
         ip = a.pop("_ip", "")
         actor = None
-        if core.IS_PRO and getattr(self, "accounts", None) and self.accounts.has_users():
+        # "pro_login" is the owner proving himself with the activation secret - it is checked against that
+        # secret on this PC, so it must NOT also need a user sign-in (it answered "please sign in" once Pro
+        # accounts existed: Rakesh, 30 Nov - "asking for sign-in for activating Pro even after signed in").
+        if name != "pro_login" and core.IS_PRO and getattr(self, "accounts", None) and self.accounts.has_users():
             ok, s = self.accounts.may(token, name)
             if not ok:
                 return {"ok": False, "message": s, "login": "sign in" in str(s)}

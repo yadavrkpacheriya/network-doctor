@@ -1,6 +1,36 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v4.98 / agent 1.5.0 / mobile 1.50.0)_
+_Last updated: 2026-11-30 (v4.99 / agent 1.5.0 / mobile 1.50.1)_
+
+## Done (v4.99 + mobile 1.50.1 — "please sign in" on Activate Pro; sign-in lost on every update; site list shown)
+- BUG: _remote_cmd ran the Pro user-role gate on "pro_login" too. Once Pro accounts existed, the owner's
+  Activate Pro (email + activation secret, meant to work BEFORE any sign-in) answered "please sign in".
+  pro_login is now exempt (still judged by the owner secret on the PC); nd_share slows wrong guesses
+  (5 wrong -> 60 s lock) since that endpoint is reachable before sign-in.
+- BUG: nd_auth sessions lived only in memory, so every app restart (3 updates on 30 Nov) silently signed every
+  phone out while the phone still showed "Sign out (Rakesh)". Sessions are now kept in pro/sessions.json as
+  sha256(token) only, 12 h TTL unchanged; dropped on password / role change, disable, logout, expiry.
+  Mobile 1.50.1: when the PC answers login:true the phone forgets the dead sign-in so the menu offers "Sign in".
+- Website firewall (Rakesh: "sites list not available"): the router block showed only "Block 26 site(s)".
+  nd_tools.site_plan / site_plan_lines / site_status: the page now lists every site that WILL be blocked per
+  ticked group, what stays open (unticked groups, 'Always allow'), live as boxes are ticked; "Check a site" box
+  answers for any address (subdomains count); the confirmation names the sites. 'Always allow' now also applies
+  to the router block (it was ignored there).
+- Tests: test_v499.py. 1194 pass with Tk; --selftest ERRORS: 0.
+
+## Findings on his PC, 30 Nov (from C:\LeakLog\webauthn.xml + tasks.csv he exported)
+- PASSKEY POPUP ROOT CAUSE (WebAuthN operational log, 300 events, 29 Nov 05:40 - 30 Nov 13:50 IST): every
+  request for a google.com passkey came from C:\Program Files\WindowsApps\Claude_6.28899.6.0_x64__pzs8sxrjxfjjc\
+  app\claude.exe (the Claude desktop app), 9 times, every ~4 h 1 min (IST 05:40, 09:41, 13:42, 17:44, 21:45,
+  01:46, 05:48, 09:49, 13:50), CredentialCount 0, each ending 0x80090035 / cancelled. Not Chrome, not Network
+  Doctor, not malware. clientData lengths 228 / 337 differ by exactly Chromium's optional 109-char field, i.e.
+  one and the same Google sign-in page inside the Claude app. No cloud scheduled task has that cadence; the
+  trigger is inside the Claude app on that PC (a local scheduled task or a session using its built-in browser
+  with an expired Google sign-in). Not fixable from Network Doctor.
+- MEMORY: 345 processes, 7.1 GB in use of 7.8 GB. claude.exe 1.2 GB (12), svchost 1.0 GB, chrome 0.68 GB,
+  Sophos ~0.55 GB, Network Doctor 0.32 GB, Lansweeper 0.24 GB, WebView2 0.22 GB, 40 conhost 0.2 GB, 16 ping.exe.
+  No single runaway program - 8 GB is too small for this set. ND's own cost: each scan starts hundreds of
+  ping.exe (+ a conhost each, each inspected by Sophos).
 
 ## Done (v4.98 + agent 1.5.0 — lists full right after a restart; a set-up PC shows even when the share refuses it)
 - LAST SCAN KEPT (nd_snapshot.py): Rakesh's 4.95 screenshots showed Cameras / Computers / Devices EMPTY and the
@@ -33,6 +63,47 @@ _Last updated: 2026-11-30 (v4.98 / agent 1.5.0 / mobile 1.50.0)_
   decode routine with cmd.exe+certutil on the Windows CI). 1188 pass with Tk; --selftest ERRORS: 0.
 - USER STEP: after 4.98 is installed, Setup > "Make 1-file setup" (or the phone download) and run that NEW file
   on each PC. The file made by 4.97 or older has no report route.
+
+
+## Done (v4.97 — pages cut off, DHCP loop, duplicate alerts, slow agent-log read, update leaving app closed)
+Rakesh (30 Nov, 6 screenshots): "all menus are not showing ... resize option not available ... dhcp pool is still
+making issues ... check line by line". Each item was reproduced first (app rendered under Xvfb with a
+credential-stripped copy of his real settings/alerts/devices), then fixed, then re-rendered.
+- ROOT CAUSE of cut-off Setup/Home (4.89-4.96, my bug): 4.89 wrapped EVERY page in a scroll area, but Setup and
+  Home already had their own -> a Canvas inside a scrolling frame collapses to Tk's default 265 px. 4.95/4.96 did
+  not fix it. Now: pages are plain frames again (SectionNav.page), ONE app-wide wheel router
+  (nd_tabs.install_wheel_router: bind_all, walks up from the widget under the pointer to the first Treeview/Text/
+  Listbox that can still scroll, else the page canvas). scroll_area(): inner height = max(content, viewport) so
+  expand=True children fill; scrollbar shown only when needed. NO_SCROLL_PAGES removed.
+- selftest now fails on nd_tabs.layout_problems(page) (a collapsed scroll canvas nested in another) -> the
+  release CI catches this class of bug before shipping.
+- Resize: ttk PanedWindow dividers were invisible (same colour as the page). Now a 7 px grey sash everywhere;
+  Live monitor graph/tables are in a vertical PanedWindow (graph resizable). Website firewall tool page scrolls.
+- DHCP (real data: pool 192.168.0.2-100 = 99 addresses for ~107 devices). Old loop: fix made leases static,
+  grow script counted only dynamic leases (88 runs, changed nothing), detector counted every row -> alert hourly.
+  New nd_dhcp.py (pure): usage() counts an in-pool address as taken if bound/offered OR statically reserved;
+  reclaimable(); plan_grow() computes the new ranges in Python (above the range first, then below, skipping the
+  router, reserved_ips incl. 192.168.0.70 and fixed-IP devices). NetworkDoctor._dhcp_heal applies it as ONE
+  literal `/ip pool set ranges=` with an undo line in Auto-fix history. Alert is marked fixed only when
+  free > 5 after healing. nd_alerts: DHCP_GROW/DHCP_CURE removed (make-static every 15 min was harmful);
+  DHCP_RECLAIM = drop unbound dynamic leases + 30m lease. nd_access.pool_health delegates to nd_dhcp.usage.
+- Alerts: the same open problem is ONE row with a count (was a new row each hour); AlertLog.collapse_open() merges
+  old duplicates on load (his 26 open -> 15; DHCP x37 in one row).
+- CPU/slow: _endpoint_check parsed the agent CSVs on the UI thread every 5 min (his conn file is 49.5 MB: 7.9 s
+  freeze). nd_endpoint._recent_rows reads only the tail (0.42 s, identical rows) and the read is on a worker
+  thread (_endpoint_apply on the UI thread).
+- Updater: if the exe swap fails the helper now reopens the OLD version with --update-failed (postpones 6 h)
+  instead of leaving the app closed (PC app was down ~16 min on 30 Nov right after 4.96 was published; phone
+  "Could not activate Pro (connection abort)" was this - the PC app was not running).
+- Also fixed: Wi-Fi password read error path used `e` after the except block (NameError).
+- Tests: test_dhcp.py, test_v497.py (+ updated access/alerts/assistant/dhcp_grow/endpoint/update). 1171 pass with
+  Tk under Xvfb; app --selftest ERRORS: 0.
+
+## Next
+1. Scan without ping.exe: Windows IcmpSendEcho through ctypes (no process per address) - the biggest CPU cost
+   of Network Doctor on his 8 GB / throttled PC. Needs a Windows CI test.
+2. Confirm on his PC: new setup file (made by 4.98+) on the other PC -> PC appears in Computers.
+3. Idea: show "agent reporting via port / share / not reporting" per PC in Computers.
 
 
 ## Done (v4.97 — pages cut off, DHCP loop, duplicate alerts, slow agent-log read, update leaving app closed)

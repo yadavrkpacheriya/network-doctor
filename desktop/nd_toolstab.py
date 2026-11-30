@@ -844,8 +844,35 @@ class ToolsTab:
         rcfg = (self.app._settings().get("blocked_sites") or {}).get("groups", [])
         for key, (label, _sites) in T.SITE_GROUPS.items():
             v = tk.BooleanVar(value=key in rcfg)
-            ttk.Checkbutton(gr, text=label, variable=v).pack(side="left", padx=(0, 10))
+            ttk.Checkbutton(gr, text=f"{label} ({len(_sites)})", variable=v,
+                            command=self._site_plan_show).pack(side="left", padx=(0, 10))
             self.fw_router[key] = v
+        # The exact sites, always visible: which will be blocked and which stay open (Rakesh, 30 Nov: "sites
+        # list not available" - the question only gave a count).
+        pl = ttk.Frame(rb)
+        pl.pack(fill="x", pady=(6, 0))
+        self.fw_plan = tk.Text(pl, height=8, wrap="word", font=("Segoe UI", 9), relief="solid", borderwidth=1,
+                               background="#fbfcfe", cursor="arrow")
+        psb = ttk.Scrollbar(pl, orient="vertical", command=self.fw_plan.yview)
+        self.fw_plan.configure(yscrollcommand=psb.set)
+        psb.pack(side="right", fill="y")
+        self.fw_plan.pack(side="left", fill="x", expand=True)
+        self.fw_plan.tag_configure("head", font=("Segoe UI", 9, "bold"), foreground="#b42318")
+        self.fw_plan.tag_configure("head2", font=("Segoe UI", 9, "bold"), foreground="#067647")
+        self.fw_plan.tag_configure("block", foreground="#7a271a")
+        self.fw_plan.tag_configure("open", foreground="#475467")
+        self.fw_plan.tag_configure("note", foreground="#667085")
+        ck = ttk.Frame(rb)
+        ck.pack(fill="x", pady=(4, 0))
+        ttk.Label(ck, text="Check a site:").pack(side="left")
+        self.fw_check = tk.StringVar()
+        ttk.Entry(ck, textvariable=self.fw_check, width=28).pack(side="left", padx=6)
+        self.fw_check_out = ttk.Label(ck, text="type any site, e.g. web.whatsapp.com", foreground="#667085")
+        self.fw_check_out.pack(side="left")
+        self.fw_check.trace_add("write", lambda *a: self._site_plan_show())
+        for t in self.fw_lists.values():
+            t.bind("<KeyRelease>", lambda e: self._site_plan_show(), add="+")
+        self._site_plan_show()
         ttk.Label(rb, text="Also uses the 'Also block' list above. Blocks these for every device that uses the "
                            "router's DNS (the normal setup) - you do NOT need to keep this PC on.",
                   foreground="#667085", wraplength=900, justify="left").pack(anchor="w", pady=(4, 4))
@@ -902,6 +929,24 @@ class ToolsTab:
         apply, _ = T.force_dns_commands()
         app.router_apply(apply, "Force all devices through the router's DNS")
 
+    def _site_plan(self):
+        return T.site_plan([k for k, v in self.fw_router.items() if v.get()],
+                           DF.parse_list(self.fw_lists["blocked"].get("1.0", "end")),
+                           DF.parse_list(self.fw_lists["allowed"].get("1.0", "end")))
+
+    def _site_plan_show(self):
+        """Refresh the visible list of sites (blocked / left open) and the 'Check a site' answer."""
+        plan = self._site_plan()
+        t = self.fw_plan
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        for text, tag in T.site_plan_lines(plan):
+            t.insert("end", text + "\n", tag)
+        t.configure(state="disabled")
+        kind, line = T.site_status(self.fw_check.get(), plan)
+        self.fw_check_out.configure(text=line or "type any site, e.g. web.whatsapp.com",
+                                    foreground={"blocked": "#b42318", "open": "#067647"}.get(kind, "#667085"))
+
     def _router_block_sites(self, remove=False):
         """Block (or unblock) the chosen site groups + 'Also block' list on the router itself, so the whole
         Wi-Fi is covered with no PC kept on."""
@@ -919,14 +964,16 @@ class ToolsTab:
             return
         groups = [k for k, v in self.fw_router.items() if v.get()]
         extra = DF.parse_list(self.fw_lists["blocked"].get("1.0", "end"))
-        sites = T.sites_for(groups, extra)
-        uniq = T.normalize_sites(sites)
+        plan = self._site_plan()                 # the same list the page shows; 'Always allow' sites are left out
+        uniq = plan["all"]
         if not uniq:
             messagebox.showinfo(APP, "Tick a group (Social media, Chat, Video, Shopping) or type sites in "
                                      "'Also block' above.")
             return
-        apply, _ = T.site_block_commands(sites)
-        app.router_apply(apply, f"Block {len(uniq)} site(s) for the whole network")
+        apply, _ = T.site_block_commands(uniq)
+        detail = "\n\n".join(text.strip() for text, tag in T.site_plan_lines(plan) if tag == "block")
+        app.router_apply(apply, f"Block {len(uniq)} site(s) for the whole network",
+                         detail=detail + "\n\nEvery other website stays open.")
         app._settings()["blocked_sites"] = {"groups": groups, "sites": list(extra)}
         app._save_settings()
 
