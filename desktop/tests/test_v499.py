@@ -105,6 +105,18 @@ class SitesAreNamed(unittest.TestCase):
         self.assertIn("name=facebook.com", apply)
         self.assertNotIn("linkedin", apply)
 
+    def test_compact_table_has_one_row_per_group_in_a_fixed_order(self):
+        p = T.site_plan(["video"], [], ["youtube.com"])
+        rows = T.site_plan_rows(p)
+        self.assertEqual([r[0] for r in rows], ["Social media", "Chat / messaging", "Video / streaming", "Shopping"])
+        self.assertEqual([r[1] for r in rows], ["open", "open", "BLOCKED", "open"])
+        video = rows[2]
+        self.assertEqual(video[2], str(len(video[5])))
+        self.assertIn("left open: youtube.com", video[3])
+        self.assertNotIn("youtube.com", video[5])
+        rows = T.site_plan_rows(T.site_plan([], ["example.com"], []))
+        self.assertEqual(rows[-1][:3], ("Your 'Also block' list", "BLOCKED", "1"))
+
     def test_check_a_site(self):
         p = T.site_plan(["social"], ["example.com"], ["linkedin.com"])
         self.assertEqual(T.site_status("https://m.facebook.com/page?x=1", p)[0], "blocked")

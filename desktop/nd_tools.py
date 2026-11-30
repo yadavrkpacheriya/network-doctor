@@ -754,6 +754,24 @@ def site_status(site, plan):
     return "open", f"{d}: stays open - it is not in a ticked group or in 'Also block'"
 
 
+def site_plan_rows(plan):
+    """The plan as one compact table row per group: (label, state, count, sites, tag, full list).
+    Fixed order (the four groups, then the typed list) so a row never jumps when a box is ticked."""
+    rows = []
+    for g in plan["groups"]:
+        if g["on"]:
+            txt = ", ".join(g["blocked"]) + ("    (left open: " + ", ".join(g["spared"]) + ")" if g["spared"] else "")
+            rows.append((g["label"], "BLOCKED", str(len(g["blocked"])), txt, "block", g["blocked"]))
+        else:
+            rows.append((g["label"], "open", str(len(g["sites"])), ", ".join(g["sites"]), "open", g["sites"]))
+    if plan["typed"] or plan["typed_spared"]:
+        txt = ", ".join(plan["typed"]) + ("    (left open: " + ", ".join(plan["typed_spared"]) + ")"
+                                          if plan["typed_spared"] else "")
+        rows.append(("Your 'Also block' list", "BLOCKED" if plan["typed"] else "open", str(len(plan["typed"])),
+                     txt, "block" if plan["typed"] else "open", plan["typed"]))
+    return rows
+
+
 def site_plan_lines(plan, width=8):
     """The plan as (text, tag) lines for the on-screen list and the confirmation: ticked groups first with every
     site named, then what stays open."""

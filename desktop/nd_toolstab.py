@@ -847,27 +847,26 @@ class ToolsTab:
             ttk.Checkbutton(gr, text=f"{label} ({len(_sites)})", variable=v,
                             command=self._site_plan_show).pack(side="left", padx=(0, 10))
             self.fw_router[key] = v
-        # The exact sites, always visible: which will be blocked and which stay open (Rakesh, 30 Nov: "sites
-        # list not available" - the question only gave a count).
-        pl = ttk.Frame(rb)
-        pl.pack(fill="x", pady=(6, 0))
-        self.fw_plan = tk.Text(pl, height=8, wrap="word", font=("Segoe UI", 9), relief="solid", borderwidth=1,
-                               background="#fbfcfe", cursor="arrow")
-        psb = ttk.Scrollbar(pl, orient="vertical", command=self.fw_plan.yview)
-        self.fw_plan.configure(yscrollcommand=psb.set)
-        psb.pack(side="right", fill="y")
-        self.fw_plan.pack(side="left", fill="x", expand=True)
-        self.fw_plan.tag_configure("head", font=("Segoe UI", 9, "bold"), foreground="#b42318")
-        self.fw_plan.tag_configure("head2", font=("Segoe UI", 9, "bold"), foreground="#067647")
-        self.fw_plan.tag_configure("block", foreground="#7a271a")
-        self.fw_plan.tag_configure("open", foreground="#475467")
-        self.fw_plan.tag_configure("note", foreground="#667085")
+        # The exact sites, always visible, ONE compact row per group: BLOCKED / open, how many, which
+        # (Rakesh, 30 Nov: "sites list not available", then "list look is not good make it more compact").
+        self.fw_sum = ttk.Label(gr, text="", foreground="#b42318", font=("Segoe UI", 9, "bold"))
+        self.fw_sum.pack(side="left", padx=(10, 0))
+        self.fw_plan = ttk.Treeview(rb, columns=("state", "n", "sites"), show="tree", height=4, selectmode="browse")
+        self.fw_plan.column("#0", width=170, stretch=False)
+        self.fw_plan.column("state", width=74, stretch=False)
+        self.fw_plan.column("n", width=34, stretch=False, anchor="e")
+        self.fw_plan.column("sites", width=700, stretch=True)
+        self.fw_plan.tag_configure("block", foreground="#b42318")
+        self.fw_plan.tag_configure("open", foreground="#667085")
+        self.fw_plan.pack(fill="x", pady=(4, 0))
+        self.fw_plan.bind("<Double-1>", lambda e: self._site_plan_full())
+        self.fw_plan_rows = {}
         ck = ttk.Frame(rb)
         ck.pack(fill="x", pady=(4, 0))
         ttk.Label(ck, text="Check a site:").pack(side="left")
         self.fw_check = tk.StringVar()
         ttk.Entry(ck, textvariable=self.fw_check, width=28).pack(side="left", padx=6)
-        self.fw_check_out = ttk.Label(ck, text="type any site, e.g. web.whatsapp.com", foreground="#667085")
+        self.fw_check_out = ttk.Label(ck, text="", foreground="#667085")
         self.fw_check_out.pack(side="left")
         self.fw_check.trace_add("write", lambda *a: self._site_plan_show())
         for t in self.fw_lists.values():
@@ -935,17 +934,33 @@ class ToolsTab:
                            DF.parse_list(self.fw_lists["allowed"].get("1.0", "end")))
 
     def _site_plan_show(self):
-        """Refresh the visible list of sites (blocked / left open) and the 'Check a site' answer."""
+        """Refresh the compact table of sites (blocked / left open) and the 'Check a site' answer."""
         plan = self._site_plan()
-        t = self.fw_plan
-        t.configure(state="normal")
-        t.delete("1.0", "end")
-        for text, tag in T.site_plan_lines(plan):
-            t.insert("end", text + "\n", tag)
-        t.configure(state="disabled")
+        tv = self.fw_plan
+        tv.delete(*tv.get_children())
+        self.fw_plan_rows = {}
+        rows = T.site_plan_rows(plan)
+        tv.configure(height=len(rows))              # exactly as tall as its rows: no empty space
+        for label, state, n, sites, tag, full in rows:
+            iid = tv.insert("", "end", text=label, values=(state, n, sites), tags=(tag,))
+            self.fw_plan_rows[iid] = (label, state, full)
+        n = len(plan["all"])
+        self.fw_sum.configure(text=f"{n} site(s) will be blocked - every other site stays open" if n else
+                              "nothing ticked - nothing will be blocked",
+                              foreground="#b42318" if n else "#667085")
         kind, line = T.site_status(self.fw_check.get(), plan)
-        self.fw_check_out.configure(text=line or "type any site, e.g. web.whatsapp.com",
+        self.fw_check_out.configure(text=line or "type any site, e.g. web.whatsapp.com   |   double-click a row "
+                                                 "above for its full list",
                                     foreground={"blocked": "#b42318", "open": "#067647"}.get(kind, "#667085"))
+
+    def _site_plan_full(self):
+        """Double-click a row: the group's complete list, one site per line."""
+        sel = self.fw_plan.selection()
+        if not sel or sel[0] not in self.fw_plan_rows:
+            return
+        label, state, full = self.fw_plan_rows[sel[0]]
+        messagebox.showinfo(APP, f"{label} - {'WILL BE BLOCKED' if state == 'BLOCKED' else 'stays open'} "
+                                 f"({len(full)}):\n\n" + "\n".join(full))
 
     def _router_block_sites(self, remove=False):
         """Block (or unblock) the chosen site groups + 'Also block' list on the router itself, so the whole

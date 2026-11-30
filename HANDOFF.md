@@ -1,6 +1,12 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v4.99 / agent 1.5.0 / mobile 1.50.1)_
+_Last updated: 2026-11-30 (v5.0 / agent 1.5.0 / mobile 1.50.1)_
+
+## Done (v5.0 — site list as a compact table)
+- Rakesh on 4.99: "list look is not good make it more compact". The 8-line text block is now a 4-5 row table
+  (nd_tools.site_plan_rows; ttk.Treeview without header, exactly as tall as its rows): group | BLOCKED/open |
+  count | sites, red = blocked, grey = open, fixed order; total next to the tick boxes; double-click a row for
+  the full list. Version after 4.99 is 5.0 (parse_version (5, 0) > (4, 99); "5.00" avoided for MSIX).
 
 ## Done (v4.99 + mobile 1.50.1 — "please sign in" on Activate Pro; sign-in lost on every update; site list shown)
 - BUG: _remote_cmd ran the Pro user-role gate on "pro_login" too. Once Pro accounts existed, the owner's
