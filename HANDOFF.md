@@ -1,6 +1,39 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v4.97 / mobile 1.50.0)_
+_Last updated: 2026-11-30 (v4.98 / agent 1.5.0 / mobile 1.50.0)_
+
+## Done (v4.98 + agent 1.5.0 — lists full right after a restart; a set-up PC shows even when the share refuses it)
+- LAST SCAN KEPT (nd_snapshot.py): Rakesh's 4.95 screenshots showed Cameras / Computers / Devices EMPTY and the
+  Inventory "online 0" after every restart or update until the first scan finished (~90 s). _finish now saves
+  devices + issues + checks (tagged JSON keeps sets/tuples; atomic write on a thread; 174 devices = 91 kB, 3.5 ms)
+  to DATA_DIR/last_scan.json; _snapshot_restore (300 ms after start) fills the tables, summary line reads
+  "Last scan (30-Nov 13:34): ...". Rules: never over live results, not for another subnet, not older than 7 days,
+  self.raw stays None (exports still need a real scan), nothing is evaluated/alerted from the old picture.
+- WHY THE NEW PC NEVER APPEARED ("i just installed the cmd in a pc but can't find it"): the agent runs as SYSTEM
+  and wrote only to \\RAKESH-IT\LeakLog. Workgroup + SYSTEM = anonymous, which Windows 10/11 refuse -> C:\LeakLog
+  stayed empty. Opening the share to anonymous would weaken the IT PC, so:
+  * agent 1.5.0 (endpoint/networkdoctor-agent.ps1, Sync-Http between the # >>> SYNC-HTTP markers) ALSO posts
+    pc-/conn-/leak-/auth- files to http://<IT PC>:8787/api/agent. Per-file ".pos" mark; the app answers the size
+    it really holds, so a cut-off upload resumes at the exact byte, never duplicates; probes at start and every
+    ~30 min in case the app lost data; backs off ~5 min when the app is off. Config: %ProgramData%\NetworkDoctor\
+    report.txt (line 1 addresses, line 2 report key), written by the setup file.
+  * nd_agentdrop.py (pure) = the receiver's rules: LAN only, report key, only those four file names, json must
+    be a report, csv only grows in order, caps per piece/file/count. nd_share: POST /api/agent. Files land in
+    DATA_DIR/agent (already read by nd_endpoint). nd_endpoint._files: one copy per file name when a PC delivers
+    by both routes. A new pc-*.json triggers the endpoint read at once.
+  * NetworkDoctor._agent_report_route: this PC's LAN IP + name, turns reports_enabled on so port 8787 listens
+    even with the phone link off. All three setup builders pass it.
+  * Setup .cmd fixes (nd_deploy.decode_routine / embed_payload): main flow no longer falls into :decode,
+    certutil -f (re-run overwrites), base64 pieces 3000 chars (were 8000, at cmd's 8191 limit), unique temp file.
+- NOT done on purpose: agent self-UPDATE over HTTP. Plain HTTP + a shared key is fine for write-only reports but
+  not for code that runs as SYSTEM. Agents still self-update only via the share; where the share is refused, a
+  new agent version needs the setup file run again.
+- Tests: test_snapshot.py, test_agentdrop.py (runs the REAL agent Sync-Http code with PowerShell against the REAL
+  server: 3-piece upload, delta, resume after loss, stale replace, dead first address, app closed; plus the
+  decode routine with cmd.exe+certutil on the Windows CI). 1188 pass with Tk; --selftest ERRORS: 0.
+- USER STEP: after 4.98 is installed, Setup > "Make 1-file setup" (or the phone download) and run that NEW file
+  on each PC. The file made by 4.97 or older has no report route.
+
 
 ## Done (v4.97 — pages cut off, DHCP loop, duplicate alerts, slow agent-log read, update leaving app closed)
 Rakesh (30 Nov, 6 screenshots): "all menus are not showing ... resize option not available ... dhcp pool is still
@@ -36,15 +69,11 @@ credential-stripped copy of his real settings/alerts/devices), then fixed, then 
 - Tests: test_dhcp.py, test_v497.py (+ updated access/alerts/assistant/dhcp_grow/endpoint/update). 1171 pass with
   Tk under Xvfb; app --selftest ERRORS: 0.
 
-## Next (batch 2, agreed with Rakesh's 30 Nov message — not started)
-1. Devices list restored at startup from the last scan (snapshot at end of _finish; sets/tuples need tagged
-   JSON; label "from last scan at ..."; keep self.raw = None).
-2. Agent PCs not appearing: his PC has endpoint_dir unset, C:\LeakLog empty, only RAKESH-IT's own files in
-   %ProgramData%\NetworkDoctor\agent -> the other PC's SYSTEM agent cannot write to \\RAKESH-IT\LeakLog.
-   Plan: agent reports over HTTP to the PC's phone-link port (write-only, keyed, validated pc-/conn-/leak-/auth-
-   file names), app also reads C:\LeakLog; fix setup .cmd (missing `exit /b` before :decode, certutil needs -f),
-   add a Windows CI decode test, regenerate the setup file.
-3. Open, need the user's PC: passkey prompt source (WebAuthN operational log), per-process CPU/RAM list.
+## Next
+1. Open, need the user's PC: passkey prompt source (WebAuthN operational log -> C:\LeakLog\webauthn.xml),
+   per-process CPU/RAM list (C:\LeakLog\tasks.csv). PC has 8 GB RAM at 97%.
+2. Confirm on his PC: 4.98 title bar, Setup page full, new setup file on the other PC -> PC appears in Computers.
+3. Idea: show "agent reporting via port / share / not reporting" per PC in Computers.
 
 
 ## Done (mobile 1.49.0 — no false "disconnected" red line after the app is minimised)

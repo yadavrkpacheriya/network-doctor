@@ -20,6 +20,8 @@ Endpoints (port 8787):
                                      check, router command...) and answers {"ok","message"} or {"job": id}
                                      (poll with action "job"; header X-ND-Token)
   POST /api/report                 -> a PC fix script reports its name / MACs (header X-ND-Report)
+  POST /api/agent?name=&offset=&replace= -> a PC agent delivers one piece of one of its report files (LAN only,
+                                     header X-ND-Report; rules in nd_agentdrop.py). Answers {"size"}.
   POST /api/telemetry {"install_id","kind","version","platform","counts","crashes"} -> an opted-in install
                                      (desktop or phone, anywhere - this is the only endpoint a remote,
                                      off-LAN caller can reach without first pairing or signing in) reports
@@ -55,7 +57,9 @@ def _lan_only(ip):
 class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
-    def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None):
+    def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None,
+                 agent_fn=None):
+        self.agent_fn = agent_fn        # (name, offset, replace, body) -> (status, answer); None = not offered
         self.app_name, self.version = app_name, version
         self.snapshot_fn, self.command_fn = snapshot_fn, command_fn
         self.auth = auth  # nd_auth.Accounts (Pro): sign-in + per-action roles. None = no accounts (old behaviour)
@@ -212,6 +216,8 @@ class ShareServer:
                 return self._pair(h, client)
             if path == "/api/report" and method == "POST":
                 return self._report(h, client)
+            if path == "/api/agent" and method == "POST":
+                return self._agent(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
             if not self._authorised(h):
@@ -335,6 +341,27 @@ class ShareServer:
             return self._send(h, 400, {"error": "bad request"})
         self.report_fn(client, data)
         return self._send(h, 200, {"result": "thanks"})
+
+    def _agent(self, h, client):
+        """A PC agent delivering a piece of a report file. LAN only, key required, body capped before reading."""
+        key = h.headers.get("X-ND-Report", "")
+        if not self.agent_fn or not _lan_only(client) or not key \
+                or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            return self._send(h, 403, {"error": "not accepted"})
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._send(h, 400, {"error": "bad request"})
+        if n < 0 or n > 512 * 1024:
+            return self._send(h, 413, {"error": "piece too large"})
+        from urllib.parse import parse_qs, urlsplit
+        q = parse_qs(urlsplit(h.path).query)
+        body = h.rfile.read(n) if n else b""
+        if len(body) != n:
+            return self._send(h, 400, {"error": "cut off"})
+        code, ans = self.agent_fn((q.get("name") or [""])[0], (q.get("offset") or ["0"])[0],
+                                  (q.get("replace") or ["0"])[0] == "1", body)
+        return self._send(h, code, ans)
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised

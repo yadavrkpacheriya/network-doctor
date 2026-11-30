@@ -26,6 +26,7 @@ import webbrowser
 from collections import Counter, deque
 
 import nd_core as core
+import nd_snapshot
 import nd_monitor as M
 import nd_update as U
 import nd_share as SH
@@ -75,7 +76,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.97"
+VERSION = "4.98"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -591,6 +592,8 @@ class App(tk.Tk):
         threading.Thread(target=self._bg_load, daemon=True).start()
         self.last_scan_t = 0
         self.after(800, self.start_monitor)
+        self.snapshot_t = 0
+        self.after(300, self._snapshot_restore)   # the last scan's lists at once; the scan below refreshes them
         self.after(2500, self.start_scan)
         U.cleanup_leftovers()
         self.share = None
@@ -2273,7 +2276,8 @@ class App(tk.Tk):
             return
         try:
             txt = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
-                                         nd_agent.FILES.get("fix-launch.cmd", ""), secret)
+                                         nd_agent.FILES.get("fix-launch.cmd", ""), secret,
+                                         *self._agent_report_route())
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write(txt)
         except Exception as e:  # noqa: BLE001
@@ -2431,7 +2435,8 @@ class App(tk.Tk):
             return
         try:
             enabler = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
-                                             nd_agent.FILES.get("fix-launch.cmd", ""), secret)
+                                             nd_agent.FILES.get("fix-launch.cmd", ""), secret,
+                                             *self._agent_report_route())
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, f"Could not build the setup file: {e}")
             return
@@ -3509,6 +3514,22 @@ class App(tk.Tk):
                 conflict_ips.add(mm.group(1))
         for d in self.devices:
             d["conflict"] = d["ip"] in conflict_ips
+        self.var_sum.set(self._summary_text())
+        self.fill_devices()
+        self.fill_problems()
+        self.fill_checks()
+        if self.mon:
+            self.mon.self_mac = self.raw.get("self_mac")
+        self.arpblock.self_mac = self.raw.get("self_mac") or self.arpblock.self_mac
+        self.arpblock.gw_ip = self.gw or self.arpblock.gw_ip
+        self._evaluate("Full scan", self.issues, dhcp_tested=True)
+        self._auto_label()
+        self._tab_changed()
+        self.snapshot_t = 0
+        self._snapshot_save()
+
+    def _summary_text(self):
+        """The one-line count under the progress bar (devices online, problems, how many of each kind)."""
         on = sum(1 for d in self.devices if d["online"])
         c = Counter(i["sev"] for i in self.issues)
         cats = Counter(d["category"] for d in self.devices if d["online"])
@@ -3522,18 +3543,51 @@ class App(tk.Tk):
                 parts.append(f"DVR / NVR: {nvr}")
             else:
                 parts.append(f"{short}: {v}")
-        self.var_sum.set(f"{on} devices online   |   {c['critical']} critical   {c['warning']} warnings   "
-                         f"{c['info']} notes   |   " + "  ".join(parts))
+        return (f"{on} devices online   |   {c['critical']} critical   {c['warning']} warnings   "
+                f"{c['info']} notes   |   " + "  ".join(parts))
+
+    # ---------------------------------------------------------------- last scan kept across restarts
+    def _snapshot_path(self):
+        return os.path.join(core.DATA_DIR, "last_scan.json")
+
+    def _snapshot_save(self):
+        """After every finished scan: keep the result so the lists are full the moment the app opens again
+        (they were empty after every restart / update until the first scan finished)."""
+        try:
+            m = self.raw["meta"]
+            text = nd_snapshot.dumps(self.devices, self.issues, self.checks,
+                                     {"finished": m.get("finished"), "duration": m.get("duration"),
+                                      "subnet": self.var_net.get().strip()})
+        except Exception:  # noqa: BLE001
+            return
+        threading.Thread(target=nd_snapshot.write, args=(self._snapshot_path(), text), daemon=True).start()
+
+    def _snapshot_restore(self):
+        """At start: show the last scan's devices, problems and checks, labelled with their time. The scan that
+        starts by itself a moment later replaces them. Nothing is evaluated or alerted from this old picture."""
+        if self.devices or self.raw:
+            return False                         # a scan already delivered live results
+        snap = nd_snapshot.load(self._snapshot_path())
+        if not snap or not snap["devices"]:
+            return False
+        was, now = (snap["meta"].get("subnet") or "").strip(), self.var_net.get().strip()
+        if was and now and was != now:
+            return False                         # a different network than the one saved (laptop moved office)
+        self.devices, self.issues, self.checks = snap["devices"], snap["issues"], snap["checks"]
+        self.snapshot_t = snap["saved"]
+        try:
+            T.apply_tags(self.devices, self.db, {})      # names / departments edited since then
+        except Exception:  # noqa: BLE001
+            pass
+        when = time.strftime("%d-%b %H:%M", time.localtime(snap["saved"]))
+        self.var_sum.set(f"Last scan ({when}):  " + self._summary_text())
+        if not getattr(self, "scanning", False):
+            self.var_status.set(f"Showing the last scan from {nd_snapshot.age_text(snap['saved'])} - updating now.")
         self.fill_devices()
         self.fill_problems()
         self.fill_checks()
-        if self.mon:
-            self.mon.self_mac = self.raw.get("self_mac")
-        self.arpblock.self_mac = self.raw.get("self_mac") or self.arpblock.self_mac
-        self.arpblock.gw_ip = self.gw or self.arpblock.gw_ip
-        self._evaluate("Full scan", self.issues, dhcp_tested=True)
-        self._auto_label()
         self._tab_changed()
+        return True
 
     # ---------------------------------------------------------------- tables
     def fill_devices(self):
@@ -6151,6 +6205,39 @@ class App(tk.Tk):
         self._ensure_share()
         return self._settings().setdefault("share", {}).get("report_key", "")
 
+    def _agent_drop(self, name, offset, replace, body):
+        """A PC agent delivered a piece of a report file over the phone-link port (server thread). Stored in the
+        app's own data folder, which _endpoint_check already reads. A new or changed pc-<NAME>.json makes the
+        next tick read the reports at once, so a freshly set-up PC shows within seconds, not after 5 minutes."""
+        import nd_agentdrop
+        code, ans = nd_agentdrop.accept(os.path.join(core.DATA_DIR, "agent"), name, offset, replace, body)
+        if code == 200 and str(name).startswith("pc-"):
+            self._endpoint_t = 0
+        return code, ans
+
+    def _agent_report_route(self):
+        """(addresses, key) the 1-file setup writes into the agent's report.txt: this PC's LAN address and its
+        name, on the phone-link port. Also makes sure that port is listening from now on (reports_enabled), even
+        with the phone link switched off. ([], "") when the port could not be opened."""
+        import socket as _socket
+        st = self._settings()
+        if not st.get("reports_enabled"):
+            st["reports_enabled"] = True
+            self._save_settings()
+        if not (self.share and self.share.running):     # (already running when the phone asked for the file)
+            try:
+                self._ensure_share()
+            except Exception:  # noqa: BLE001
+                pass
+        if not (self.share and self.share.running):
+            return [], ""
+        urls = []
+        for host in (self.lip, _socket.gethostname()):
+            u = f"http://{host}:{SH.HTTP_PORT}" if host else ""
+            if u and DP._REPORT_URL.match(u) and u not in urls:
+                urls.append(u)
+        return urls, st.setdefault("share", {}).get("report_key", "")
+
     def _ensure_share(self):
         on = self.var_share.get()
         need = on or self._settings().get("reports_enabled", False)
@@ -6158,7 +6245,7 @@ class App(tk.Tk):
             store = self._settings().setdefault("share", {})
             self.share = SH.ShareServer(APP, VERSION, self._snapshot, self._remote_cmd, store, self._save_settings,
                                         report_fn=lambda client, data: self.q.put(("pc_report", client, data)),
-                                        auth=getattr(self, "accounts", None))
+                                        auth=getattr(self, "accounts", None), agent_fn=self._agent_drop)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
             self._save_settings()
             if not self.share.start():
@@ -6379,7 +6466,8 @@ class App(tk.Tk):
             try:
                 central = self._settings().get("endpoint_dir") or r"\\RAKESH-IT\LeakLog"
                 txt = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
-                                             nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret())
+                                             nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
+                                             *self._agent_report_route())
                 return {"ok": True, "filename": "Setup-NetworkDoctor.cmd", "text": txt}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "message": f"could not build setup: {e}"}

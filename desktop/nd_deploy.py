@@ -15,6 +15,7 @@ LocalAccountTokenFilterPolicy=1 (remote admin over a local account). The sweep r
 Credentials are stored encrypted (nd_routeros.protect) in settings['admin_logins'] - the same scheme used for
 camera logins. They never leave this PC except as the /U /P of a schtasks call to the target you choose.
 """
+import re
 import subprocess
 import time
 
@@ -81,7 +82,12 @@ def _tr_escape(cmd):
     return cmd.replace('"', '\\"')
 
 
-def enabler_script(central, secret=""):
+# what may be written into report.txt by a batch `echo`: nothing a command line could misread
+_REPORT_URL = re.compile(r"^http://[A-Za-z0-9_.\-]{1,63}(:\d{1,5})?$")
+_REPORT_KEY = re.compile(r"^[A-Za-z0-9_\-]{16,64}$")
+
+
+def enabler_script(central, secret="", report_urls=(), report_key=""):
     r"""A self-contained, self-elevating one-time setup a PC runs LOCALLY (double-click, GPO startup script, or
     pushed once). It does two jobs so a workgroup PC becomes fully remote-manageable AND gets the agent:
       1. opens the doors Windows shuts by default - admin shares, Remote Registry, File & Printer Sharing +
@@ -91,8 +97,18 @@ def enabler_script(central, secret=""):
          it) pointed at the IT share, so this PC starts reporting full details immediately.
     After this runs once per PC, the agent self-updates from the share with no further per-PC visit. `central` is
     the IT share path written to central.txt. Returns the .cmd text. The agent .ps1 is expected next to this
-    script as networkdoctor-agent.ps1 (the caller writes both into the same folder)."""
+    script as networkdoctor-agent.ps1 (the caller writes both into the same folder).
+    `report_urls` + `report_key` (agent 1.5.0): the Network Doctor app's own LAN address(es) and report key,
+    written to report.txt so the agent can ALSO deliver over the app's port - the route that works when the
+    shared folder refuses this PC (workgroup + SYSTEM account = anonymous, which Windows 10/11 turn away)."""
     share = (central or "").replace("^", "^^").replace("&", "^&")
+    urls = ",".join(u for u in (report_urls or ()) if _REPORT_URL.match(u or ""))
+    report = ""
+    if urls and _REPORT_KEY.match(report_key or ""):
+        report = ('> "%ND%\\report.txt" echo ' + urls + "\r\n"
+                  '>> "%ND%\\report.txt" echo ' + report_key + "\r\n")
+    else:
+        report = 'if exist "%ND%\\report.txt" del /f /q "%ND%\\report.txt" >nul 2>&1\r\n'
     return (
         "@echo off\r\n"
         "setlocal EnableExtensions\r\n"
@@ -141,6 +157,8 @@ def enabler_script(central, secret=""):
         # line 2 = the tamper secret: the agent only uninstalls when IT writes a removal token carrying this
         # secret, so a user (even a local admin) can't forge an uninstall.
         + ('>> "%ND%\\central.txt" echo ' + secret.replace("^", "^^").replace("&", "^&") + "\r\n" if secret else "")
+        + ":: second way home (agent 1.5.0): the app's own LAN port + report key\r\n"
+        + report
         + ':: Background agent: run at logon AND at system start, so it comes up before anyone logs in.\r\n'
         'schtasks /Create /TN "' + TASK_BG + '" /TR "' + _tr_escape(agent_run_cmd("background")) + '" '
         '/RU SYSTEM /RL HIGHEST /F /SC ONLOGON >nul 2>&1\r\n'
@@ -172,14 +190,13 @@ def enabler_script(central, secret=""):
     )
 
 
-def single_file_enabler(central, agent_ps1, fix_cmd="", secret=""):
+def single_file_enabler(central, agent_ps1, fix_cmd="", secret="", report_urls=(), report_key=""):
     r"""Like enabler_script, but ONE self-contained .cmd with NO sidecar files - the agent .ps1 (and fix-launch)
     are carried INSIDE it as base64 and decoded on the PC. So the whole setup is a single file to copy per PC
     (USB, AnyDesk, e-mail, \\pc\C$) and double-click - no folder, nothing left behind to lose (Rakesh, 28 Nov:
     0 of 23 installed, wants the easiest possible way onto every PC). After one run the PC is fully remote-
     manageable and the agent self-updates from the share, so it is a one-time file."""
-    import base64
-    base = enabler_script(central, secret)
+    base = enabler_script(central, secret, report_urls, report_key)
     # Pull the two "copy from %~dp0" lines out - we decode from embedded data instead of copying sidecars.
     base = base.replace(
         'copy /y "%~dp0networkdoctor-agent.ps1" "%ND%\\networkdoctor-agent.ps1" >nul 2>&1\r\n',
@@ -187,53 +204,41 @@ def single_file_enabler(central, agent_ps1, fix_cmd="", secret=""):
     base = base.replace(
         'if exist "%~dp0fix-launch.cmd" copy /y "%~dp0fix-launch.cmd" "%ND%\\fix-launch.cmd" >nul 2>&1\r\n',
         'call :decode FIX "%ND%\\fix-launch.cmd"\r\n' if fix_cmd else '')
-    b64a = base64.b64encode(agent_ps1.encode("utf-8")).decode("ascii")
-    b64f = base64.b64encode(fix_cmd.encode("utf-8")).decode("ascii") if fix_cmd else ""
+    body = base.replace("exit /b 0\r\n", "exit /b 0\r\n" + decode_routine(), 1)
+    return body + embed_payload({"AGENT": agent_ps1, "FIX": fix_cmd})
 
-    def _chunks(s, n=8000):
-        return [s[i:i + n] for i in range(0, len(s), n)]
 
-    # decode subroutine: write the labelled base64 lines to a temp file, let certutil -decode turn it into the
-    # real file. certutil ships on every Windows, so no PowerShell dependency for the decode itself.
-    # decode subroutine: findstr pulls every line beginning "#TAG#" out of THIS file, we strip the 5-char
-    # prefix, wrap the base64 in a PEM header, and let certutil -decode (ships on every Windows) write the file.
-    lines = ["\r\n:decode\r\n",
-             'set "_tag=%~1"\r\n',
-             'set "_out=%~2"\r\n',
-             'set "_tmp=%TEMP%\\nd_%_tag%.b64"\r\n',
-             '> "%_tmp%" echo -----BEGIN CERTIFICATE-----\r\n',
-             # each payload line is "#AGENT#<b64>" - match the exact prefix, then echo the rest (after char 8).
-             'for /f "usebackq delims=" %%A in ("%~f0") do call :emit "%_tag%" "%%A"\r\n',
-             '>> "%_tmp%" echo -----END CERTIFICATE-----\r\n',
-             'certutil -decode "%_tmp%" "%_out%" >nul 2>&1\r\n',
-             'del "%_tmp%" >nul 2>&1\r\n',
-             'exit /b 0\r\n',
-             "\r\n:emit\r\n",
-             'set "_ln=%~2"\r\n',
-             'set "_pfx=#%~1#"\r\n',
-             # only act on lines that start with the tag prefix; echo the base64 that follows it.
-             'if "%_ln:~0,'
-             '"=="" exit /b 0\r\n']
-    # The variable-length prefix check is awkward in pure batch; do it with a simple substring compare per tag.
-    lines = ["\r\n:decode\r\n",
-             'set "_tag=%~1"\r\n',
-             'set "_out=%~2"\r\n',
-             'set "_tmp=%TEMP%\\nd_%_tag%.b64"\r\n',
-             '> "%_tmp%" echo -----BEGIN CERTIFICATE-----\r\n',
-             'for /f "usebackq tokens=1,* delims=#" %%A in ("%~f0") do '
-             'if "%%A"=="%_tag%" >> "%_tmp%" echo %%B\r\n',
-             '>> "%_tmp%" echo -----END CERTIFICATE-----\r\n',
-             'certutil -decode "%_tmp%" "%_out%" >nul 2>&1\r\n',
-             'del "%_tmp%" >nul 2>&1\r\n',
-             'exit /b 0\r\n']
-    # payload lines: "#AGENT#<b64chunk>" - delims=# splits into tokens %%A=AGENT %%B=<b64> (chunks have no #).
-    payload = ["\r\n"]
-    for c in _chunks(b64a):
-        payload.append("#AGENT#" + c + "\r\n")
-    for c in _chunks(b64f):
-        payload.append("#FIX#" + c + "\r\n")
-    body = base.replace("exit /b 0\r\n", "".join(lines), 1)
-    return body + "".join(payload)
+def decode_routine():
+    r"""The :decode subroutine of the 1-file setup. `call :decode TAG "out file"` collects every line of THIS
+    file that starts with #TAG#, wraps the base64 in a PEM header and lets certutil (on every Windows) write the
+    real file. It sits AFTER the script's final `exit /b`, so the main flow can never fall into it (it used to,
+    4.89-4.97), and uses `certutil -f` so a re-run overwrites a file the clean-up could not delete."""
+    return ("\r\n:decode\r\n"
+            'set "_tag=%~1"\r\n'
+            'set "_out=%~2"\r\n'
+            'set "_tmp=%TEMP%\\nd_%_tag%_%RANDOM%.b64"\r\n'
+            '> "%_tmp%" echo -----BEGIN CERTIFICATE-----\r\n'
+            'for /f "usebackq tokens=1,* delims=#" %%A in ("%~f0") do '
+            'if "%%A"=="%_tag%" >> "%_tmp%" echo %%B\r\n'
+            '>> "%_tmp%" echo -----END CERTIFICATE-----\r\n'
+            'certutil -f -decode "%_tmp%" "%_out%" >nul 2>&1\r\n'
+            'set "_rc=%errorlevel%"\r\n'
+            'del "%_tmp%" >nul 2>&1\r\n'
+            'exit /b %_rc%\r\n')
+
+
+def embed_payload(files, width=3000):
+    """Payload lines "#TAG#<base64 piece>" for decode_routine. Pieces are 3000 characters: the `echo %%B` that
+    copies a piece must fit cmd.exe's 8191-character command line with room to spare (they were 8000)."""
+    import base64
+    out = ["\r\n"]
+    for tag, text in files.items():
+        if not text:
+            continue
+        b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        for i in range(0, len(b64), width):
+            out.append("#" + tag + "#" + b64[i:i + width] + "\r\n")
+    return "".join(out)
 
 
 def qualify_user(ip, user):

@@ -3,10 +3,11 @@
 #   -Mode background  : (runs at logon) watch USB drives and, every minute, which app uses the network + CPU/RAM
 #   -Mode recorder    : (only on PCs IT made "recorders") save the router's traffic data + DNS log while the
 #                       Network Doctor PC is off, and copy it to the share when the share is back
-# It sends only to the shared folder on the IT PC. It never reads a file's contents and never uses the internet.
+# It sends only to the IT PC: its shared folder and (since 1.5.0) the Network Doctor app's own LAN port, for
+# offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.4.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "1.5.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -32,6 +33,120 @@ function Append($name, $header, $line) {
     }
 }
 function Csv($v) { '"' + ("$v" -replace '"', '""') + '"' }
+
+# ---------- second way home: the Network Doctor app's own LAN port (the one the phone app uses) ----------
+# The agent runs as SYSTEM. On a workgroup network the IT PC's shared folder treats another PC's SYSTEM account
+# as an anonymous visitor and refuses it, so the reports above never arrived and the PC never showed up in
+# Network Doctor. The same files are therefore ALSO posted to http://<IT PC>:8787/api/agent - LAN only, with
+# the report key the setup wrote into report.txt (line 1: address(es), line 2: key). Each file keeps a small
+# "how far have I sent" mark, and the app answers with the size it really holds, so an upload that was cut off
+# continues from the exact byte and never sends a line twice.
+# >>> SYNC-HTTP
+$RepUrls = @(); $RepKey = ""; $RepGood = ""; $RepWait = 0; $RepPass = 0
+try {
+    $rf = $env:ND_REPORT_FILE                                       # (set only by the automatic test)
+    if (-not $rf) { $rf = Join-Path $env:ProgramData "NetworkDoctor\report.txt" }
+    if (Test-Path -LiteralPath $rf) {
+        $rl = @(Get-Content -LiteralPath $rf -TotalCount 2)
+        if ($rl.Count -ge 2) {
+            $RepUrls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^http://[A-Za-z0-9_.\-]+(:\d+)?$' })
+            $RepKey = $rl[1].Trim()
+        }
+    }
+} catch {}
+function Http-Post($url, [byte[]]$bytes) {
+    # Answers the size the app now holds for that file (0 or more), or -1 when the app could not be reached.
+    try {
+        $rq = [System.Net.HttpWebRequest]::Create($url)
+        $rq.Method = "POST"; $rq.Timeout = 5000; $rq.ReadWriteTimeout = 8000; $rq.Proxy = $null
+        $rq.KeepAlive = $false; $rq.ContentType = "application/octet-stream"
+        $rq.Headers.Add("X-ND-Report", $RepKey)
+        $rq.ContentLength = $bytes.Length
+        $st = $rq.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
+        $rs = $null
+        try { $rs = $rq.GetResponse() }
+        catch {
+            $ex = $_.Exception
+            while ($ex -and -not ($ex -is [System.Net.WebException])) { $ex = $ex.InnerException }
+            if ($ex) { $rs = $ex.Response }
+        }
+        if (-not $rs) { return [int64]-1 }
+        $rd = New-Object IO.StreamReader($rs.GetResponseStream()); $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
+        if ($txt -match '"size"\s*:\s*(\d+)') { return [int64]$Matches[1] }
+        return [int64]-1
+    } catch { return [int64]-1 }
+}
+function Sync-Http {
+    if (-not $RepKey -or -not $RepUrls) { return }
+    if ($script:RepWait -gt 0) { $script:RepWait--; return }       # the app was off last time: do not retry every minute
+    $probe = ($script:RepPass % 30 -eq 0); $script:RepPass++        # at start and every ~30 min: verify, see below
+    $sd = Join-Path $local ".sync"
+    New-Item -ItemType Directory -Force -Path $sd | Out-Null
+    $fresh = (Get-Date).AddDays(-35)
+    $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
+        $_.Name -match '^(pc-.+\.json|(conn|leak|auth)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
+    $cands = @($RepUrls)
+    if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
+    foreach ($u in $cands) {
+        $ok = $true
+        foreach ($f in $files) {
+            $mark = Join-Path $sd ($f.Name + ".pos")
+            $name = [uri]::EscapeDataString($f.Name)
+            $old = ""; try { if (Test-Path -LiteralPath $mark) { $old = [string](Get-Content -LiteralPath $mark -TotalCount 1) } } catch {}
+            if ($f.Extension -eq ".json") {                           # small, replaced whole when it changed
+                $stamp = [string]$f.LastWriteTimeUtc.Ticks
+                if ($old -eq $stamp) { continue }
+                $n = Http-Post "$u/api/agent?name=$name&replace=1" ([IO.File]::ReadAllBytes($f.FullName))
+                if ($n -lt 0) { $ok = $false; break }
+                Set-Content -LiteralPath $mark -Value $stamp -Encoding ASCII
+                continue
+            }
+            $pos = [int64]0; try { if ($old) { $pos = [int64]$old } } catch { $pos = [int64]0 }
+            $len = [int64]$f.Length
+            for ($round = 0; $round -lt 60; $round++) {              # at most ~15 MB of one file per pass
+                $rep = ""
+                if ($pos -gt $len) { $pos = [int64]0; $rep = "&replace=1" }   # the app holds an older, longer file
+                if ($pos -eq $len -and -not $rep) {
+                    # Nothing new to send. Now and then ask the app (an empty piece) whether it still holds what
+                    # was sent - if its data folder was emptied or restored, it answers its real size and the
+                    # missing part is sent again.
+                    if (-not $probe -or $round -gt 0) { break }
+                    $n = Http-Post "$u/api/agent?name=$name&offset=$pos" (New-Object byte[] 0)
+                    if ($n -lt 0) { $ok = $false; break }
+                    if ($n -eq $pos) { break }
+                    $pos = $n
+                    Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII
+                    continue
+                }
+                $want = [int][Math]::Min([int64]262144, $len - $pos)
+                $buf = New-Object byte[] $want
+                $got = 0
+                try {
+                    $fs = [IO.File]::Open($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                    [void]$fs.Seek($pos, [IO.SeekOrigin]::Begin)
+                    $got = $fs.Read($buf, 0, $want); $fs.Close()
+                } catch { break }
+                if ($got -le 0) { break }
+                if (($pos + $got) -lt $len) {                         # more follows: end this piece on a whole line
+                    $cut = [Array]::LastIndexOf($buf, [byte]10, $got - 1)
+                    if ($cut -gt 0) { $got = $cut + 1 }
+                }
+                $piece = New-Object byte[] $got
+                [Array]::Copy($buf, $piece, $got)
+                $n = Http-Post "$u/api/agent?name=$name&offset=$pos$rep" $piece
+                if ($n -lt 0) { $ok = $false; break }
+                $stuck = ($n -eq $pos)                                # refused without moving (file full): leave it
+                $pos = $n                                             # the app's size is the truth to continue from
+                Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII
+                if ($stuck) { break }
+            }
+            if (-not $ok) { break }
+        }
+        if ($ok) { $script:RepGood = $u; return }
+    }
+    $script:RepWait = 4                                              # nothing answered: try again in ~5 minutes
+}
+# <<< SYNC-HTTP
 
 # ---------- PC details + resources (JSON that Network Doctor reads straight into its inventory) ----------
 function Send-Details {
@@ -206,7 +321,7 @@ if ($Mode -eq "fix") {
         Lock-Gateway                                                               # router-drop shield (needs rights)
         Write-Host "   - Recycle Bin"; Set-Status "RUNNING|Emptying Recycle Bin"; Clear-RecycleBin -Force -ErrorAction SilentlyContinue
         Write-Host "   - Flushing DNS"; Set-Status "RUNNING|Flushing DNS"; ipconfig /flushdns | Out-Null
-        Write-Host "   - Updating details"; Set-Status "RUNNING|Updating details"; Send-Details; Send-Connections
+        Write-Host "   - Updating details"; Set-Status "RUNNING|Updating details"; Send-Details; Send-Connections; Sync-Http
         if (-not $asSystem) {                                                      # restarting Explorer only makes
             Write-Host "   - Restarting Explorer"                                  # sense in the user's own session
             Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep 2
@@ -522,6 +637,7 @@ Log-Usb "AGENT_START" "PC agent v$AgentVersion started" "" 0
 Send-Details
 Lock-Gateway        # shield the router's address at every logon (background runs as SYSTEM, so it has the rights)
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
+Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
 $watchers = @{}
 function Watch($drive) {
@@ -552,7 +668,7 @@ while ($true) {
         if (Uninstall-Allowed) { Do-Uninstall }          # IT turned it off from Network Doctor -> remove cleanly
         else { Self-Heal }                               # otherwise make sure nothing was removed by a user
     }
-    if ($tick % 20 -eq 0) { Send-Connections }           # every ~60s: which app is using the network
+    if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
     if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it
         if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }
     }

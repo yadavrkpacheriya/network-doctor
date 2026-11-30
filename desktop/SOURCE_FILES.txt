@@ -73,3 +73,5 @@ nd_pwreset.py
 nd_owner.py
 nd_threatnews.py
 nd_dhcp.py
+nd_snapshot.py
+nd_agentdrop.py

@@ -50,6 +50,23 @@ def _dirs(folder):
     return [folder] if folder else []
 
 
+def _files(folder, pattern):
+    """Every matching file in the folder(s), ONE per file name. The same PC can deliver the same file twice -
+    into the shared folder and over the app's own port (nd_agentdrop) - and reading both would count every
+    line twice."""
+    best = {}
+    for d in _dirs(folder):
+        for p in glob.glob(os.path.join(d, pattern)):
+            key = os.path.basename(p).lower()
+            try:                    # a .json is replaced whole (newest wins); a .csv only grows (largest wins)
+                size = os.path.getmtime(p) if key.endswith(".json") else os.path.getsize(p)
+            except OSError:
+                continue
+            if key not in best or size > best[key][0]:
+                best[key] = (size, p)
+    return [p for _, p in best.values()]
+
+
 def _recent_rows(path, cut):
     """Rows of an append-only agent CSV whose first column (time, 'YYYY-MM-DD HH:MM:SS') is >= cut, WITHOUT
     parsing the whole file. The agent appends in time order, so only the tail can be recent: step back from the
@@ -87,7 +104,7 @@ def read_events(folder, since_days=7, now=None):
     now = now or time.time()
     cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
     out = []
-    for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "leak-*.csv"))]:
+    for path in _files(folder, "leak-*.csv"):
         try:
             for r in _recent_rows(path, cut):
                 if True:
@@ -188,7 +205,7 @@ def read_reports(folder):
     """The pc-<NAME>.json files the agent wrote (one per PC): the report dicts Network Doctor's _apply_report
     takes, each with the PC's first LAN IPv4 added as 'ip'. Newest file first."""
     out = []
-    for path in sorted([p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "pc-*.json"))],
+    for path in sorted(_files(folder, "pc-*.json"),
                        key=lambda p: os.path.getmtime(p), reverse=True):
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
@@ -221,7 +238,7 @@ def recent_agent_ips(folder, hours=48, now=None):
     import time as _t
     cutoff = (now or _t.time()) - hours * 3600
     ips = set()
-    for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "pc-*.json"))]:
+    for path in _files(folder, "pc-*.json"):
         try:
             if os.path.getmtime(path) < cutoff:
                 continue
@@ -242,7 +259,7 @@ def read_conns(folder, since_days=1, now=None):
     now = now or time.time()
     cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
     out = []
-    for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "conn-*.csv"))]:
+    for path in _files(folder, "conn-*.csv"):
         try:
             for r in _recent_rows(path, cut):
                 if True:
@@ -278,7 +295,7 @@ def read_auth(folder, since_days=1, now=None):
     now = now or time.time()
     cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
     out = []
-    for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "auth-*.csv"))]:
+    for path in _files(folder, "auth-*.csv"):
         try:
             for r in _recent_rows(path, cut):
                 if True:

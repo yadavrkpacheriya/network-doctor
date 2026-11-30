@@ -220,7 +220,7 @@ def test_single_file_enabler_is_self_contained_and_roundtrips():
     # it must NOT copy sidecars from %~dp0 any more - everything is embedded/decoded
     assert "%~dp0networkdoctor-agent.ps1" not in txt
     assert "call :decode AGENT" in txt
-    assert "certutil -decode" in txt
+    assert "certutil -f -decode" in txt
     assert central in txt and "topsecret42" in txt
     # simulate the batch decode: lines "#AGENT#<b64>" / "#FIX#<b64>", strip prefix, concat, base64-decode
     for tag, orig in (("AGENT", agent), ("FIX", fix)):
