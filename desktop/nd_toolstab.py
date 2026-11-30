@@ -863,6 +863,15 @@ class ToolsTab:
         self.fw_plan_rows = {}
         ck = ttk.Frame(rb)
         ck.pack(fill="x", pady=(4, 0))
+        # Facebook/Instagram/Messenger/Threads off, WhatsApp still working (Rakesh, 30 Nov). WhatsApp is a Meta
+        # app: some of its servers sit under facebook.com and fbcdn.net, so a plain whole-domain block of
+        # facebook.com takes WhatsApp down too. With this on, Facebook is blocked page by page instead.
+        self.fw_keep_wa = tk.BooleanVar(value=(self.app._settings().get("blocked_sites") or {})
+                                        .get("keep_whatsapp", True))
+        ttk.Checkbutton(ck, text="Keep WhatsApp working", variable=self.fw_keep_wa,
+                        command=self._site_plan_show).pack(side="left", padx=(0, 10))
+        ttk.Button(ck, text="Block Facebook, Instagram, Messenger, Threads",
+                   command=self._meta_preset).pack(side="left", padx=(0, 12))
         ttk.Label(ck, text="Check a site:").pack(side="left")
         self.fw_check = tk.StringVar()
         ttk.Entry(ck, textvariable=self.fw_check, width=28).pack(side="left", padx=6)
@@ -931,7 +940,26 @@ class ToolsTab:
     def _site_plan(self):
         return T.site_plan([k for k, v in self.fw_router.items() if v.get()],
                            DF.parse_list(self.fw_lists["blocked"].get("1.0", "end")),
-                           DF.parse_list(self.fw_lists["allowed"].get("1.0", "end")))
+                           DF.parse_list(self.fw_lists["allowed"].get("1.0", "end")),
+                           keep_whatsapp=self.fw_keep_wa.get())
+
+    def _meta_preset(self):
+        """One click: every Facebook / Instagram / Messenger / Threads address into 'Also block', WhatsApp kept
+        working. Nothing is sent to the router until 'Block on the router now' is pressed."""
+        t = self.fw_lists["blocked"]
+        have = {d.lower() for d in DF.parse_list(t.get("1.0", "end"))}
+        add = [d for d in T.META_SITES if d not in have]
+        if add:
+            cur = t.get("1.0", "end").strip()
+            t.delete("1.0", "end")
+            t.insert("1.0", (cur + "\n" if cur else "") + "\n".join(add) + "\n")
+        self.fw_keep_wa.set(True)
+        self._site_plan_show()
+        messagebox.showinfo(APP, "Added to 'Also block': " + ", ".join(T.META_SITES) + ".\n\n"
+                                 "WhatsApp keeps working: Facebook is blocked page by page (facebook.com, "
+                                 "m.facebook.com, web.facebook.com...), so WhatsApp's own servers under "
+                                 "facebook.com and the shared media CDN fbcdn.net stay reachable.\n\n"
+                                 "Press 'Block on the router now' to apply.")
 
     def _site_plan_show(self):
         """Refresh the compact table of sites (blocked / left open) and the 'Check a site' answer."""
@@ -985,11 +1013,15 @@ class ToolsTab:
             messagebox.showinfo(APP, "Tick a group (Social media, Chat, Video, Shopping) or type sites in "
                                      "'Also block' above.")
             return
-        apply, _ = T.site_block_commands(uniq)
-        detail = "\n\n".join(text.strip() for text, tag in T.site_plan_lines(plan) if tag == "block")
+        apply, _ = T.site_block_commands(uniq, plan["exact"])
+        detail = "\n\n".join(f"{label} ({n}): {sites}" for label, state, n, sites, tag, _f in
+                               T.site_plan_rows(plan) if state == "BLOCKED")
+        if plan["kept_for_whatsapp"]:
+            detail += "\n\nWhatsApp keeps working: " + ", ".join(plan["kept_for_whatsapp"]) + " stay open."
         app.router_apply(apply, f"Block {len(uniq)} site(s) for the whole network",
                          detail=detail + "\n\nEvery other website stays open.")
-        app._settings()["blocked_sites"] = {"groups": groups, "sites": list(extra)}
+        app._settings()["blocked_sites"] = {"groups": groups, "sites": list(extra),
+                                            "keep_whatsapp": bool(self.fw_keep_wa.get())}
         app._save_settings()
 
     def _website(self, out, stop):

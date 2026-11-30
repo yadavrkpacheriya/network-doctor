@@ -120,14 +120,73 @@ class SitesAreNamed(unittest.TestCase):
     def test_check_a_site(self):
         p = T.site_plan(["social"], ["example.com"], ["linkedin.com"])
         self.assertEqual(T.site_status("https://m.facebook.com/page?x=1", p)[0], "blocked")
-        self.assertIn("under facebook.com", T.site_status("m.facebook.com", p)[1])
+        self.assertIn("under instagram.com", T.site_status("i.instagram.com", p)[1])
         self.assertEqual(T.site_status("WWW.Example.com", p)[0], "blocked")
         self.assertIn("Always allow", T.site_status("in.linkedin.com", p)[1])
-        self.assertIn("not ticked", T.site_status("web.whatsapp.com", p)[1])
+        self.assertIn("not ticked", T.site_status("discord.com", p)[1])
         self.assertEqual(T.site_status("sap.com", p)[0], "open")
         self.assertEqual(T.site_status("notfacebook.com", p)[0], "open")      # a look-alike name is not a subdomain
         self.assertEqual(T.site_status("", p), ("", ""))
         self.assertEqual(T.site_plan([], [], [])["all"], [])
+
+
+
+class BlockFacebookKeepWhatsApp(unittest.TestCase):
+    """Rakesh, 30 Nov: "block all fb apps like fb, messenger, instagram, thread but whatsapp will run properly".
+    WhatsApp is a Meta app: its servers sit under facebook.com and fbcdn.net, so a whole-domain block of
+    facebook.com kills WhatsApp too."""
+    def _meta(self, keep=True):
+        return T.site_plan([], T.META_SITES, keep_whatsapp=keep)
+
+    def test_facebook_instagram_messenger_threads_are_blocked(self):
+        p = self._meta()
+        every = set(p["all"])
+        for d in ("facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "instagram.com",
+                  "cdninstagram.com", "messenger.com", "m.me", "threads.net", "fb.com", "fb.watch"):
+            self.assertIn(d, every, d)
+        for d in ("www.instagram.com", "i.instagram.com", "www.messenger.com", "www.threads.net"):
+            self.assertEqual(T.site_status(d, p)[0], "blocked", d)     # subdomains go with them
+
+    def test_whatsapp_keeps_working(self):
+        p = self._meta()
+        for d in ("whatsapp.com", "web.whatsapp.com", "whatsapp.net", "mmg.whatsapp.net", "wa.me",
+                  "fbcdn.net", "whatsapp-cdn-shv-01-bom1.fbcdn.net",          # WhatsApp media
+                  "graph.facebook.com", "whatsapp-chatd-edge-shv-01.facebook.com"):   # WhatsApp on Meta infra
+            kind, why = T.site_status(d, p)
+            self.assertEqual(kind, "open", f"{d}: {why}")
+            self.assertNotIn(d, p["all"])
+        self.assertNotIn("fbcdn.net", p["all"])
+        apply, _ = T.site_block_commands(p["all"], p["exact"])
+        self.assertNotIn("whatsapp", apply)
+        self.assertNotIn("fbcdn", apply)
+
+    def test_facebook_is_blocked_page_by_page_never_as_a_whole_domain(self):
+        p = self._meta()
+        apply, _ = T.site_block_commands(p["all"], p["exact"])
+        fb = [ln for ln in apply.splitlines() if "facebook.com" in ln]
+        self.assertTrue(fb)
+        for ln in fb:
+            self.assertNotIn("match-subdomain", ln)        # a whole-domain block would take WhatsApp with it
+            self.assertIn('regexp="^', ln)                 # the RouterOS 6 fallback is anchored at both ends
+        for ln in apply.splitlines():
+            if "instagram.com" in ln and "name=" in ln:
+                self.assertIn("match-subdomain=yes", ln)   # Instagram has nothing WhatsApp needs
+
+    def test_turning_the_option_off_blocks_whatsapp_as_well(self):
+        p = self._meta(keep=False)
+        self.assertEqual(p["exact"], [])
+        self.assertEqual(T.site_status("web.whatsapp.com", T.site_plan(["chat"], [], [], keep_whatsapp=False))[0],
+                         "blocked")
+        apply, _ = T.site_block_commands(p["all"], p["exact"])
+        self.assertIn("match-subdomain=yes", [ln for ln in apply.splitlines() if "name=facebook.com " in ln][0])
+
+    def test_the_table_tells_the_user_whatsapp_stays_open(self):
+        rows = T.site_plan_rows(T.site_plan(["social", "chat"], [], []))
+        wa = [r for r in rows if r[0] == "WhatsApp"]
+        self.assertTrue(wa)
+        self.assertEqual(wa[0][1], "open")
+        self.assertIn("whatsapp.com", wa[0][3])
+        self.assertNotIn("WhatsApp", [r[0] for r in T.site_plan_rows(T.site_plan([], [], []))])
 
 
 if __name__ == "__main__":

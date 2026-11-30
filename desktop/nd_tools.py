@@ -608,12 +608,12 @@ def normalize_sites(sites):
     return sorted({d for d in clean if "." in d and " " not in d})
 
 
-def site_block_commands(sites):
+def site_block_commands(sites, exact=()):
     """RouterOS script (apply, undo) that blackholes the given sites AND their subdomains for every device
     that uses the router's DNS - i.e. the whole Wi-Fi, no PC needed. Uses match-subdomain on RouterOS 7 and
     falls back to a regexp on RouterOS 6. Replaces any previous 'ND site-block' entries, then flushes the
     DNS cache so it takes effect at once."""
-    clean = normalize_sites(sites)
+    clean = [d for d in normalize_sites(sites) if d not in set(normalize_sites(exact))]
     rm = ':do {/ip dns static remove [find where comment~"^ND site-block"]} on-error={}'
     apply = [rm]
     for d in clean:
@@ -622,6 +622,15 @@ def site_block_commands(sites):
             f':do {{/ip dns static add name={d} match-subdomain=yes address=0.0.0.0 '
             f'comment="ND site-block {d}"}} '
             f'on-error={{/ip dns static add regexp="(^|\\\\.){rx}\\$" address=0.0.0.0 '
+            f'comment="ND site-block {d}"}}')
+    # Exact names only: used where a whole-domain block would also take down something that must keep working
+    # (facebook.com carries WhatsApp's own servers). No match-subdomain, and the RouterOS 6 fallback regexp is
+    # anchored at both ends so it cannot catch a subdomain.
+    for d in normalize_sites(exact):
+        rx = _rx_domain(d)
+        apply.append(
+            f':do {{/ip dns static add name={d} address=0.0.0.0 comment="ND site-block {d}"}} '
+            f'on-error={{/ip dns static add regexp="^{rx}\\$" address=0.0.0.0 '
             f'comment="ND site-block {d}"}}')
     apply.append("/ip dns cache flush")
     undo = [rm, "/ip dns cache flush"]
@@ -705,13 +714,49 @@ def sites_for(groups=(), extra=()):
     return out
 
 
+# ---- "block Facebook, Instagram, Messenger, Threads but keep WhatsApp working" ------------------------------
+# WhatsApp is a Meta app and some of its servers live UNDER facebook.com and fbcdn.net
+# (graph.facebook.com, whatsapp-chatd-edge-*.facebook.com, whatsapp-cdn-shv-*.fbcdn.net). A normal block of
+# facebook.com "and everything under it" therefore takes WhatsApp down with it, and RouterOS does not promise
+# which entry wins when an exact name and a match-subdomain entry overlap
+# (https://manual.mikrotik.com/docs/cli-reference/ip/dns/static/). So, when "keep WhatsApp working" is on:
+#   * facebook.com is blocked as EXACT names only (the pages people open), never "everything under it";
+#   * the shared CDN fbcdn.net is not blocked at all - photos in Facebook come from pages that are blocked
+#     anyway, while WhatsApp media would otherwise stop;
+#   * WhatsApp's own domains are always left open.
+WA_KEEP = ("whatsapp.com", "whatsapp.net", "wa.me", "fbcdn.net")       # never blocked while the option is on
+WA_SHARED_EXACT = {                      # parent -> the exact names to block instead of the whole domain
+    "facebook.com": ["facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com",
+                     "mbasic.facebook.com", "touch.facebook.com", "mobile.facebook.com", "free.facebook.com",
+                     "business.facebook.com", "l.facebook.com", "lm.facebook.com", "apps.facebook.com",
+                     "gaming.facebook.com", "marketplace.facebook.com", "d.facebook.com"],
+}
+META_SITES = ["facebook.com", "fb.com", "fb.watch", "fb.gg", "facebook.net", "fbsbx.com", "messenger.com",
+              "m.me", "instagram.com", "cdninstagram.com", "threads.net", "threads.com"]
+
+
 def _under(domain, names):
     """Is `domain` one of `names` or a subdomain of one (m.facebook.com is under facebook.com)?"""
     p = domain.split(".")
     return next((".".join(p[i:]) for i in range(len(p) - 1) if ".".join(p[i:]) in names), "")
 
 
-def site_plan(groups=(), extra=(), allowed=()):
+def wa_safe(sites, keep=True):
+    """(sites to block with their subdomains, sites to block as EXACT names only) for the chosen domains.
+    With keep=False nothing is held back - a plain subdomain block of everything given."""
+    clean = normalize_sites(sites)
+    if not keep:
+        return clean, []
+    sub, exact = [], []
+    for d in clean:
+        if d in WA_SHARED_EXACT:
+            exact += WA_SHARED_EXACT[d]
+        elif not _under(d, set(WA_KEEP)):
+            sub.append(d)
+    return sorted(set(sub)), sorted(set(exact))
+
+
+def site_plan(groups=(), extra=(), allowed=(), keep_whatsapp=True):
     """Exactly what 'Block on the router now' will and will not block, so the list can be SHOWN before it is
     applied (Rakesh, 30 Nov: the question only said "Block 26 site(s)" - which ones?).
     groups: ticked group keys. extra: the 'Also block' lines. allowed: the 'Always allow' lines - a site listed
@@ -719,19 +764,28 @@ def site_plan(groups=(), extra=(), allowed=()):
     Returns {"groups": [{key, label, on, sites, blocked, spared}], "typed": [...], "typed_spared": [...],
              "allowed": [...], "all": [...every domain that will be blocked, sorted...]}."""
     allow = set(normalize_sites(allowed))
-    rows, every = [], set()
+    rows, every, exact, kept = [], set(), set(), set()
+
+    def take(domains):
+        """What is really blocked for these domains, honouring 'Always allow' and the WhatsApp rule."""
+        want = [d for d in domains if not _under(d, allow)]
+        sub, ex = wa_safe(want, keep_whatsapp)
+        every.update(sub)
+        exact.update(ex)
+        kept.update(d for d in want if d not in sub and d not in WA_SHARED_EXACT)
+        return sorted(set(sub) | set(ex))
+
     for key, (label, sites) in SITE_GROUPS.items():
         on = key in groups
         clean = normalize_sites(sites)
-        blocked = [d for d in clean if on and not _under(d, allow)]
+        blocked = take(clean) if on else []
         rows.append({"key": key, "label": label, "on": on, "sites": clean, "blocked": blocked,
                      "spared": [d for d in clean if on and _under(d, allow)]})
-        every.update(blocked)
     typed = normalize_sites(sites_for((), extra))
-    t_block = [d for d in typed if not _under(d, allow)]
-    every.update(t_block)
+    t_block = take(typed)
     return {"groups": rows, "typed": t_block, "typed_spared": [d for d in typed if _under(d, allow)],
-            "allowed": sorted(allow), "all": sorted(every)}
+            "allowed": sorted(allow), "exact": sorted(exact), "kept_for_whatsapp": sorted(kept),
+            "keep_whatsapp": bool(keep_whatsapp), "all": sorted(every | exact)}
 
 
 def site_status(site, plan):
@@ -741,10 +795,17 @@ def site_status(site, plan):
     if not one:
         return "", ""
     d = one[0]
-    hit = _under(d, set(plan["all"]))
+    exact = set(plan.get("exact") or ())
+    hit = d if d in exact else _under(d, set(plan["all"]) - exact)   # an exact entry blocks that name only
     if hit:
         where = next((g["label"] for g in plan["groups"] if hit in g["blocked"]), "your 'Also block' list")
         return "blocked", f"{d}: WILL BE BLOCKED" + (f" (it is under {hit})" if hit != d else "") + f" - {where}"
+    if plan.get("keep_whatsapp") and _under(d, set(WA_KEEP)):
+        return "open", f"{d}: stays open - WhatsApp needs it ('Keep WhatsApp working' is on)"
+    parent = _under(d, set(WA_SHARED_EXACT))
+    if plan.get("keep_whatsapp") and parent and any(x in plan["all"] for x in WA_SHARED_EXACT[parent]):
+        return "open", (f"{d}: stays open - only the {parent} pages themselves are blocked, so WhatsApp's own "
+                        f"servers under {parent} keep working")
     spared = _under(d, set(plan["allowed"]))
     if spared:
         return "open", f"{d}: stays open - it is in 'Always allow'" + (f" ({spared})" if spared != d else "")
@@ -764,6 +825,12 @@ def site_plan_rows(plan):
             rows.append((g["label"], "BLOCKED", str(len(g["blocked"])), txt, "block", g["blocked"]))
         else:
             rows.append((g["label"], "open", str(len(g["sites"])), ", ".join(g["sites"]), "open", g["sites"]))
+    if plan.get("keep_whatsapp") and (plan["kept_for_whatsapp"] or any(d in plan["all"] for d in
+                                                                      WA_SHARED_EXACT["facebook.com"])):
+        keep = sorted(set(plan["kept_for_whatsapp"]) | {"whatsapp.com", "whatsapp.net"})
+        rows.append(("WhatsApp", "open", str(len(keep)),
+                     ", ".join(keep) + "    (Facebook is blocked page by page so these keep working)",
+                     "open", keep))
     if plan["typed"] or plan["typed_spared"]:
         txt = ", ".join(plan["typed"]) + ("    (left open: " + ", ".join(plan["typed_spared"]) + ")"
                                           if plan["typed_spared"] else "")

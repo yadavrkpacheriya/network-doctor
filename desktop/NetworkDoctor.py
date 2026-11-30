@@ -76,7 +76,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.0"
+VERSION = "5.1"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6730,12 +6730,15 @@ class App(tk.Tk):
             groups = a.get("groups") or []
             if isinstance(groups, str):
                 groups = [g for g in re.split(r"[\s,]+", groups) if g]
-            sites = T.sites_for(groups, [a.get("sites", "")])
-            uniq = T.normalize_sites(sites)
+            keep_wa = a.get("keep_whatsapp")
+            keep_wa = bool((self._settings().get("blocked_sites") or {}).get("keep_whatsapp", True)
+                           if keep_wa is None else keep_wa)
+            plan = T.site_plan(groups, [a.get("sites", "")], keep_whatsapp=keep_wa)
+            uniq = plan["all"]
             if not uniq:
                 return {"ok": False, "message": "no sites chosen"}
-            apply, _ = T.site_block_commands(sites)
-            self._settings()["blocked_sites"] = {"groups": list(groups),
+            apply, _ = T.site_block_commands(uniq, plan["exact"])
+            self._settings()["blocked_sites"] = {"groups": list(groups), "keep_whatsapp": keep_wa,
                                                  "sites": [x for x in re.split(r"[\s,]+", str(a.get("sites", ""))) if x]}
             self._save_settings()
             return self._router_job(f"Block {len(uniq)} site(s) for the whole network", apply)

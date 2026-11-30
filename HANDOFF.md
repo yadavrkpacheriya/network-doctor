@@ -1,6 +1,24 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v5.0 / agent 1.5.0 / mobile 1.50.1)_
+_Last updated: 2026-11-30 (v5.1 / agent 1.5.0 / mobile 1.50.1)_
+
+## Done (v5.1 — block Facebook / Instagram / Messenger / Threads with WhatsApp still working)
+- Rakesh: "block all fb apps ... but whatsapp will run properly". WhatsApp is a Meta app and some of its
+  servers are UNDER facebook.com and fbcdn.net (graph.facebook.com, whatsapp-chatd-edge-*.facebook.com,
+  whatsapp-cdn-shv-*.fbcdn.net), so the old whole-domain block of facebook.com would have killed WhatsApp.
+  RouterOS also does not promise which entry wins when an exact name and a match-subdomain entry overlap
+  (manual.mikrotik.com/docs/cli-reference/ip/dns/static), so overlapping entries are avoided entirely.
+- nd_tools: WA_KEEP, WA_SHARED_EXACT, META_SITES, wa_safe(); site_plan(keep_whatsapp=True) returns an extra
+  "exact" list; site_block_commands(sites, exact) adds exact-name entries (no match-subdomain, RouterOS 6
+  fallback regexp anchored ^...$). With the option on: facebook.com is blocked page by page (facebook.com,
+  www/m/web/mbasic/touch/mobile/free/business/l/lm/apps/gaming/marketplace/d), fbcdn.net is not blocked at
+  all, whatsapp.com/.net/wa.me stay open. Instagram, Messenger (+m.me), Threads, fb.com/fb.watch/fb.gg,
+  facebook.net, fbsbx.com, cdninstagram.com are blocked whole.
+- UI: "Keep WhatsApp working" tick (on by default, saved in settings) + one-click "Block Facebook, Instagram,
+  Messenger, Threads" which fills 'Also block'; a "WhatsApp / open" row in the table names what stays open;
+  "Check a site" explains each verdict. Same rule in the phone action block_sites and in the Assistant.
+- Tests: BlockFacebookKeepWhatsApp in test_v499.py (fb/ig/messenger/threads blocked; 9 WhatsApp hosts open;
+  facebook.com never match-subdomain; option off = WhatsApp blocked too). 1200 pass; --selftest ERRORS: 0.
 
 ## Done (v5.0 — site list as a compact table)
 - Rakesh on 4.99: "list look is not good make it more compact". The 8-line text block is now a 4-5 row table

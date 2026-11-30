@@ -69,17 +69,19 @@ def plan(text, net="", lip="", gw=""):
         if groups or extra:
             sites = T.sites_for(groups, extra)
             if T.normalize_sites(sites):
-                apply_s, undo_s = T.site_block_commands(sites)
+                # Blocking Facebook must not take WhatsApp down with it (they share servers) - see nd_tools.
+                plan = T.site_plan(groups, extra, keep_whatsapp=True)
+                apply_s, undo_s = T.site_block_commands(plan["all"], plan["exact"])
                 named = ", ".join(groups + extra) or "those sites"
                 if unblocking and not blocking:
                     return {"kind": "sites", "understood": True,
                             "title": f"Unblock {named} for everyone on the Wi-Fi",
                             "detail": "Removes the router block so these open again for all devices.",
-                            "router_script": undo_s, "undo_script": apply_s, "sites": T.normalize_sites(sites)}
+                            "router_script": undo_s, "undo_script": apply_s, "sites": plan["all"]}
                 return {"kind": "sites", "understood": True,
                         "title": f"Block {named} for everyone on the Wi-Fi",
                         "detail": "Blocks these on the router for every device on the network. Undo anytime.",
-                        "router_script": apply_s, "undo_script": undo_s, "sites": T.normalize_sites(sites)}
+                        "router_script": apply_s, "undo_script": undo_s, "sites": plan["all"]}
 
     # 2) A device open to the internet (camera / NVR / DVR). Needs the specific device, so if the user named an
     #    IP hand it to the troubleshoot engine; otherwise scan and let the real exposed-device alerts carry the fix.
