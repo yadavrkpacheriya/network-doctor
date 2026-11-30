@@ -18,76 +18,141 @@ import nd_tools as T
 UI = {}
 
 
+SCROLL_NATIVE = ("Treeview", "Text", "Listbox")    # widgets whose own class binding already scrolls them
+
+
+def _can_scroll(w):
+    """True when widget w currently has more content than it shows (so a wheel turn would move it)."""
+    try:
+        first, last = w.yview()
+    except Exception:  # noqa: BLE001
+        return False
+    return (last - first) < 0.999
+
+
+def wheel_target(w):
+    """Which widget a mouse-wheel turn over `w` should scroll: walk up from the widget under the pointer to the
+    first thing that can actually move. Returns ("native", widget) when a tree / text / list scrolls itself,
+    ("canvas", canvas) for a scrolling page, or (None, None). A tree or inner area that already shows everything
+    passes the wheel on to the page around it, so the page never feels stuck."""
+    seen = 0
+    while w is not None and seen < 60:
+        seen += 1
+        try:
+            cls = w.winfo_class()
+        except Exception:  # noqa: BLE001
+            return None, None
+        if cls in SCROLL_NATIVE and _can_scroll(w):
+            return "native", w
+        if cls == "Canvas" and str(w.cget("yscrollcommand")) and _can_scroll(w):
+            return "canvas", w
+        if cls in ("Toplevel", "Tk"):
+            return None, None
+        w = getattr(w, "master", None)
+    return None, None
+
+
+def install_wheel_router(root):
+    """ONE mouse-wheel handler for the whole app (Rakesh, 28 + 30 Nov: wheel scrolling must work on every tab).
+    Earlier each scroll area bound the wheel on itself / its children, which either lost the wheel when the
+    pointer moved onto a button, or needed every page wrapped in another scroll area (which cut pages off at
+    265 px when a page already had its own). Now: wherever the pointer is, find the nearest scrollable thing
+    above it and scroll that. Trees, text boxes and lists keep their own built-in wheel handling."""
+    def on_wheel(e):
+        try:
+            w = root.winfo_containing(e.x_root, e.y_root)
+        except Exception:  # noqa: BLE001 - pointer over a window that is being destroyed
+            return
+        kind, target = wheel_target(w)
+        if kind != "canvas":
+            return                      # nothing to scroll, or a native widget is already handling it
+        num, delta = getattr(e, "num", 0), getattr(e, "delta", 0)
+        if num == 4 or (isinstance(delta, int) and delta > 0):
+            step = -1
+        elif num == 5 or (isinstance(delta, int) and delta < 0):
+            step = 1
+        else:
+            return
+        notches = max(1, abs(int(delta / 120))) if isinstance(delta, int) and delta else 1
+        target.yview_scroll(step * 2 * notches, "units")
+
+    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        try:
+            root.bind_all(seq, on_wheel, add="+")
+        except tk.TclError:
+            pass
+
+
 def scroll_area(parent):
     """A vertical scrolling column inside parent. Returns the inner frame to pack content into - so a long page of
-    cards (Setup) scrolls instead of cramming everything into one screen. Mouse-wheel works while the pointer is
-    over it."""
-    import tkinter as _tk
-    from tkinter import ttk as _ttk
-    cv = _tk.Canvas(parent, highlightthickness=0)
-    sb = _ttk.Scrollbar(parent, orient="vertical", command=cv.yview)
-    inner = _ttk.Frame(cv, padding=(4, 4))
+    cards (Setup) scrolls instead of cramming everything into one screen. The mouse wheel is handled app-wide by
+    install_wheel_router, so nothing is bound here. The inner frame is always at least as tall as the visible
+    area, so content packed with expand=True still fills the page, and the scrollbar only shows when needed."""
+    cv = tk.Canvas(parent, highlightthickness=0)
+    sb = ttk.Scrollbar(parent, orient="vertical", command=cv.yview)
+    inner = ttk.Frame(cv, padding=(4, 4))
     win = cv.create_window((0, 0), window=inner, anchor="nw")
+    state = {"sb": False, "busy": False}
 
     def _resize(_e=None):
-        # Recompute the scrollable height from the REAL laid-out size. requested height (bbox) can read 1px
-        # while a slow page is still building its sections, which left the lower half blank/unscrollable until
-        # something nudged a <Configure> (Rakesh, 30 Nov: Setup tab rendered blank below the fold). Fall back to
-        # winfo_reqheight so the region is right even before the first paint settles.
-        cv.update_idletasks()
-        bb = cv.bbox("all")
-        h = bb[3] if bb else inner.winfo_reqheight()
-        w = inner.winfo_reqwidth()
-        cv.configure(scrollregion=(0, 0, max(w, cv.winfo_width()), h))
+        if state["busy"]:
+            return
+        state["busy"] = True
+        try:
+            need, have = inner.winfo_reqheight(), cv.winfo_height()
+            if have <= 1:                      # not laid out yet
+                return
+            # never shorter than the visible area: children that expand keep filling the page
+            cv.itemconfigure(win, height=max(need, have))
+            cv.configure(scrollregion=(0, 0, max(inner.winfo_reqwidth(), cv.winfo_width()), max(need, have)))
+            want = need > have + 2
+            if want != state["sb"]:            # show the scrollbar only when there is something to scroll
+                state["sb"] = want
+                if want:
+                    sb.pack(side="right", fill="y", before=cv)
+                else:
+                    sb.pack_forget()
+                    cv.yview_moveto(0)
+        finally:
+            state["busy"] = False
 
-    inner.bind("<Configure>", lambda _e: _resize())
+    inner.bind("<Configure>", _resize)
     cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), _resize()))
-    # keep remeasuring for a short while after build so late-added sections extend the scroll region
-    for _d in (50, 200, 500, 1000):
-        cv.after(_d, _resize)
     cv.configure(yscrollcommand=sb.set)
     cv.pack(side="left", fill="both", expand=True)
-    sb.pack(side="right", fill="y")
-
-    # Mouse-wheel scrolling that actually works everywhere on the page. The old code bound the wheel on
-    # inner.<Enter>/<Leave>, but child widgets (cards, buttons, labels) cover `inner`, so moving onto a child
-    # fired <Leave> and unbound the wheel - scrolling only worked on bare gaps (Rakesh, 28 Nov). Fix: bind the
-    # wheel directly on the canvas AND on every child widget (now and as children are added), and handle Linux's
-    # Button-4/5 too. No bind_all, so it can't be stolen or left dangling.
-    def _wheel(e):
-        if getattr(e, "num", 0) == 4:
-            cv.yview_scroll(-3, "units")
-        elif getattr(e, "num", 0) == 5:
-            cv.yview_scroll(3, "units")
-        else:
-            cv.yview_scroll(int(-1 * (e.delta / 120)), "units")
-        return "break"
-
-    def _bind_wheel(w):
-        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            try:
-                w.bind(seq, _wheel, add="+")
-            except _tk.TclError:
-                pass
-
-    _bind_wheel(cv)
-    _bind_wheel(inner)
-    # bind children as they appear: whenever the inner frame re-lays-out, wheel-bind any new descendants
-    def _bind_all_children(_e=None):
-        stack = list(inner.winfo_children())
-        while stack:
-            c = stack.pop()
-            if not getattr(c, "_nd_wheel", False):
-                _bind_wheel(c)
-                try:
-                    c._nd_wheel = True
-                except Exception:  # noqa: BLE001
-                    pass
-            stack.extend(c.winfo_children())
-    inner.bind("<Configure>", lambda _e: (cv.configure(scrollregion=cv.bbox("all")), _bind_all_children()),
-               add="+")
-    inner.after(300, _bind_all_children)
+    for _d in (50, 300, 1000):               # late-built sections extend the scroll region
+        cv.after(_d, _resize)
     return inner
+
+
+def layout_problems(page):
+    """Structural layout faults of one page, for the release self-test. Catches the bug that cut Home and Setup
+    off at 265 px in 4.89-4.96: a vertical scroll area placed INSIDE another one (the inner canvas gets no height
+    from the outer scrolling frame and collapses to Tk's default). Returns a list of plain sentences (empty = ok)."""
+    out = []
+    if page is None:
+        return out
+
+    def is_scroller(w):
+        try:
+            return w.winfo_class() == "Canvas" and bool(str(w.cget("yscrollcommand")))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def walk(w, inside):
+        here = is_scroller(w)
+        if here and inside:
+            try:
+                short = w.winfo_ismapped() and w.winfo_height() < 300 and w.winfo_reqheight() <= 300
+            except Exception:  # noqa: BLE001
+                short = True
+            if short:
+                out.append("a scrolling area sits inside another scrolling area and has collapsed "
+                           f"({w.winfo_height()} px high)")
+        for c in w.winfo_children():
+            walk(c, inside or here)
+    walk(page, False)
+    return out
 
 
 def section_card(parent, title, color="#475569", pady=(0, 10)):
@@ -261,9 +326,6 @@ class MapTab:
         self._cw = 0
         self.cv.bind("<Configure>", self._resized)
         self.cv.bind("<Double-1>", self.dclick)
-        self.cv.bind("<MouseWheel>", lambda ev: self.cv.yview_scroll(int(-ev.delta / 120), "units"))
-        self.cv.bind("<Button-4>", lambda ev: self.cv.yview_scroll(-3, "units"))
-        self.cv.bind("<Button-5>", lambda ev: self.cv.yview_scroll(3, "units"))
         self.var_info = tk.StringVar(value="Click a device on the map.")
         ttk.Label(right, textvariable=self.var_info, justify="left", wraplength=260).pack(anchor="w", fill="x")
         self.btns = ttk.Frame(right)
@@ -2973,13 +3035,6 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
 # file scanner, usage, fixes, firewall, SNMP, ports, Wake-on-LAN, backups, setup) works offline and stays.
 ONLINE_PAGES = {"t_speed", "t_web", "t_dns", "t_remote", "expose", "slow"}
 
-# Pages that fill the window with their OWN big tree / canvas and manage their own scrolling (the tree
-# already has its own scrollbar). Wrapping them in the page scroll-column would double-scroll and fight the
-# tree, so they opt out and stay a plain frame. Everything else is a column of cards/controls and gets the
-# page scroll-column so tall content below the window edge is reachable (Rakesh, 28 Nov).
-NO_SCROLL_PAGES = {"devices", "map", "inventory", "binding", "cameras", "computers", "alerts",
-                   "monitor", "usage", "commands", "history", "capture", "t_ports", "t_login"}
-
 # Offline mode keeps the menu to a handful of sections - the ones you actually use with the internet down:
 # find devices, cameras, PCs, and the offline tools/fixes (incl. "What is missing" to install Npcap). Every
 # other section is hidden to keep it simple; switch back to Online/Auto to see them all again.
@@ -3059,18 +3114,11 @@ class SectionNav:
         return next(s for s in SECTIONS if s[0] == key)
 
     def page(self, key):
-        """The frame for one page (created once). Each page is wrapped in a scrollable canvas so a tall page can
-        be scrolled with the mouse wheel / scrollbar - before, pages were a plain fixed frame and anything below
-        the window edge was unreachable (Rakesh, 28 Nov: scroll not working in any tab). Some pages manage their
-        own scrolling (they fill the window with their own tree/canvas), so those opt out via NO_SCROLL_PAGES."""
+        """The frame for one page (created once). A PLAIN frame: a long page wraps its own content in
+        scroll_area() (Setup, Home ...). Wrapping every page here as well put a scroll area inside a scroll area,
+        and the inner one collapsed to Tk's default 265 px - Home and Setup were cut off (4.89 - 4.96)."""
         if key not in self.pages:
-            if key in NO_SCROLL_PAGES:
-                self.pages[key] = ttk.Frame(self.body)
-                self.pages[key]._nd_outer = self.pages[key]   # outer == inner for plain pages
-            else:
-                outer = ttk.Frame(self.body)
-                self.pages[key] = scroll_area(outer)          # returns the inner frame to pack content into
-                self.pages[key]._nd_outer = outer             # pack/pack_forget must target the outer frame
+            self.pages[key] = ttk.Frame(self.body)
         return self.pages[key]
 
     def current(self):
@@ -3156,8 +3204,8 @@ class SectionNav:
             b.configure(bg="white" if on else light, fg=col if on else "#1f2937",
                         font=("Segoe UI", 10, "bold" if on else "normal"))
         if self.cur and self.cur in self.pages:
-            self.pages[self.cur]._nd_outer.pack_forget()
-        self.page(key)._nd_outer.pack(fill="both", expand=True)
+            self.pages[self.cur].pack_forget()
+        self.page(key).pack(fill="both", expand=True)
         self.cur = key
         self.last[sec] = key
         if self.on_change:

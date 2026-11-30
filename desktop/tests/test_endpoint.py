@@ -164,3 +164,34 @@ def test_auth_history_internal_external_order_and_naming():
     scopes = {g["account"]: g["scope"] for g in h}
     assert scopes["hitesh"] == "internal" and scopes["admin"] == "local"
     assert next(g for g in h if g["account"] == "hitesh")["who"] == "SALES-PC"
+
+
+def test_big_log_reads_only_the_recent_tail_and_matches_a_full_parse(tmp_path):
+    """A month of connection rows is ~50 MB; the reader must not parse all of it every 5 minutes (30 Nov: the
+    window froze and one CPU core was pegged). Only the tail can be recent - and the result must be identical."""
+    import csv
+    import time
+    import nd_endpoint as EP
+    now = time.time()
+    p = tmp_path / "conn-PC1-202611.csv"
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("time,pc,user,process,local_ip,remote_ip,remote_port\n")
+        for i in range(40000):                       # ~3 MB, 28 days, oldest first
+            t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 28 * 86400 + i * 60.48))
+            f.write(f'{t},PC1,IT,"chrome",192.168.0.70,142.250.{i % 250}.{i % 200 + 1},443\n')
+    cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 86400))
+    with open(p, encoding="utf-8-sig", newline="") as fh:
+        want = [r["time"] for r in csv.DictReader(fh) if r["time"] >= cut]
+    got = EP.read_conns(str(tmp_path), since_days=1, now=now)
+    assert [r["time"] for r in got] == sorted(want, reverse=True) and len(got) > 1000
+    assert got[0]["process"] == "chrome" and got[0]["pc"] == "PC1"
+    parsed = sum(1 for _ in EP._recent_rows(str(p), cut))
+    assert parsed < 12000                             # the first ~3 weeks were never parsed
+    assert len(EP.read_conns(str(tmp_path), since_days=40, now=now)) == 40000   # asking for all still works
+
+
+def test_small_and_header_only_logs_still_read(tmp_path):
+    import nd_endpoint as EP
+    (tmp_path / "conn-A-202611.csv").write_text("time,pc,user,process,local_ip,remote_ip,remote_port\n", "utf-8")
+    (tmp_path / "conn-B-202611.csv").write_text("", "utf-8")
+    assert EP.read_conns(str(tmp_path), since_days=1) == []

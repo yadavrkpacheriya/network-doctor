@@ -16,12 +16,27 @@ def test_find_blockers_only_lan_reply_only():
     assert "bridge" in names and "pppoe-out1" not in names and "wlan1" not in names
 
 
-def test_pool_health_flags_tight_and_waiting():
-    leases = [{"dynamic": "true", "status": "bound"}] * 48 + [{"dynamic": "false"}] * 2
-    pool = A.pool_health(leases, [{"ranges": "192.168.0.100-192.168.0.149"}])  # 50 addresses, 50 used
-    assert pool["static"] == 2 and pool["dynamic"] == 48 and pool["tight"] is True
-    ok = A.pool_health([{"dynamic": "true", "status": "bound"}], [{"ranges": "192.168.0.100-192.168.0.200"}])
+def test_pool_health_counts_only_addresses_inside_the_pool():
+    """Measured like the router behaves (30 Nov): bound leases + reservations INSIDE the pool range."""
+    pool = [{"name": "p", "ranges": "192.168.0.100-192.168.0.149"}]                    # 50 addresses
+    leases = [{"address": f"192.168.0.{100 + i}", "dynamic": "true", "status": "bound"} for i in range(46)] + \
+             [{"address": "192.168.0.146", "dynamic": "false", "status": "waiting"},     # reserved, PC is off
+              {"address": "192.168.0.147", "dynamic": "false", "status": "bound"}]
+    h = A.pool_health(leases, pool)
+    assert h["static"] == 2 and h["dynamic"] == 46 and h["free"] == 2 and h["tight"] is True
+    ok = A.pool_health([{"address": "192.168.0.100", "dynamic": "true", "status": "bound"}],
+                       [{"name": "p", "ranges": "192.168.0.100-192.168.0.200"}])
     assert ok["tight"] is False
+
+
+def test_pool_health_offline_reservations_outside_the_pool_are_not_trouble():
+    """The false alarm that fired every hour: cameras reserved OUTSIDE the pool and switched-off reserved PCs
+    (status 'waiting') were counted as used / as 'devices waiting for an address'."""
+    pool = [{"name": "p", "ranges": "192.168.0.102-192.168.0.251"}]                    # 150 addresses
+    cams = [{"address": f"192.168.0.{26 + i}", "dynamic": "false", "status": "waiting"} for i in range(60)]
+    phones = [{"address": f"192.168.0.{102 + i}", "dynamic": "true", "status": "bound"} for i in range(40)]
+    h = A.pool_health(cams + phones, pool)
+    assert h["used"] == 40 and h["free"] == 110 and h["tight"] is False
 
 
 def test_assess_prefers_arp_block_then_pool():

@@ -52,9 +52,12 @@ class Log(unittest.TestCase):
         t = list(REAL)[1]
         log.add("warning", t, "Live monitor", now=1000)
         log.add("warning", t, "Live monitor", now=1300)   # within an hour: counted
-        log.add("warning", t, "Live monitor", now=6000)   # later: new line
+        log.add("warning", t, "Live monitor", now=6000)   # later but still open: same line (4.97), not a 2nd row
+        self.assertEqual(len(log.items), 1)
+        self.assertEqual(log.items[0]["count"], 3)
+        log.set_status({log.items[0]["id"]}, "fixed", "test")
+        log.add("warning", t, "Live monitor", now=20000)  # fixed long ago and back again: a new line
         self.assertEqual(len(log.items), 2)
-        self.assertEqual(log.items[0]["count"], 2)
         log.add("critical", "IP conflict on 192.168.0.41 - x", "Quick check", now=6100)
         self.assertEqual(log.resolve("IP conflict on 192.168.0.41"), 1)
         log.save()

@@ -119,6 +119,11 @@ TOOLS = [
 ]
 
 
+# Tool pages that are a long form of settings (taller than a normal window): they get a scrolling page. The
+# other tool pages end in an output box that simply shrinks to fit, so they need none.
+SCROLL_TOOLS = {"website"}
+
+
 class ToolsTab:
     def __init__(self, app, parent=None):
         """Every tool is its own page in the section it belongs to (app.nav pages 't_<key>'), built the first
@@ -144,6 +149,8 @@ class ToolsTab:
             return
         if key not in self.frames:
             page = self.app.nav.page("t_" + key)
+            if key in SCROLL_TOOLS:      # a long form: scroll it instead of cutting its lower half off
+                page = nd_tabs.scroll_area(page)
             f = ttk.Frame(page, padding=(4, 4, 0, 0))
             f.pack(fill="both", expand=True)
             self.frames[key] = f

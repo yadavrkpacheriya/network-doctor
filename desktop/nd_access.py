@@ -35,25 +35,23 @@ def find_blockers(interfaces):
     return out
 
 
-def pool_health(leases, pools=None):
-    """Rough DHCP headroom from /ip/dhcp-server/lease/print (and optional /ip/pool/print rows). Returns
-    {used, static, dynamic, waiting, tight}. 'tight' means new devices may get no address."""
-    used = len(leases or [])
-    static = sum(1 for l in leases or [] if str(l.get("dynamic", "")).lower() != "true")
-    dynamic = used - static
+def pool_health(leases, pools=None, servers=None):
+    """DHCP headroom from the router's lease / pool rows. Returns {used, static, dynamic, waiting, free, total,
+    tight}. 'tight' means new devices may get no address.
+    Counted the way the router behaves (nd_dhcp.usage): only addresses INSIDE the pool range, taken by a bound
+    lease or a reservation. Before, every lease row was counted - reservations of cameras outside the pool too -
+    and any switched-off reserved device (status 'waiting') alone raised the alarm, so it fired every hour for
+    days (Rakesh, 30 Nov)."""
+    import nd_dhcp as DH
     waiting = sum(1 for l in leases or [] if str(l.get("status", "")).lower() == "waiting")
-    total = 0
-    for p in pools or []:
-        for part in str(p.get("ranges", "")).split(","):
-            lo, _, hi = part.partition("-")
-            try:
-                total += int(hi.strip().split(".")[-1]) - int(lo.strip().split(".")[-1]) + 1
-            except (ValueError, IndexError):
-                pass
-    free = (total - used) if total else None
-    tight = bool(waiting) or (free is not None and free <= POOL_WARN_FREE)
-    return {"used": used, "static": static, "dynamic": dynamic, "waiting": waiting,
-            "free": free, "tight": tight}
+    u = DH.usage(pools or [], leases or [], servers)
+    if not u:
+        n = len(leases or [])
+        static = sum(1 for l in leases or [] if str(l.get("dynamic", "")).lower() != "true")
+        return {"used": n, "static": static, "dynamic": n - static, "waiting": waiting, "free": None,
+                "total": 0, "tight": False}
+    return {"used": u["used"], "static": u["static"], "dynamic": u["dynamic"], "waiting": waiting,
+            "free": u["free"], "total": u["total"], "ranges": u["ranges"], "tight": u["free"] <= POOL_WARN_FREE}
 
 
 def assess(blockers, pool):
@@ -81,7 +79,8 @@ def read(client):
     blockers = find_blockers(ifaces)
     pool = {}
     try:
-        pool = pool_health(client.cmd("/ip/dhcp-server/lease/print"), _try(client, "/ip/pool/print"))
+        pool = pool_health(client.cmd("/ip/dhcp-server/lease/print"), _try(client, "/ip/pool/print"),
+                           _try(client, "/ip/dhcp-server/print"))
     except Exception:  # noqa: BLE001
         pass
     info = {"blockers": blockers, "pool": pool}

@@ -92,54 +92,14 @@ SMB_FIX = (
 )
 SMB_UNDO = ':do { /ip firewall filter remove [find where comment="ND: block SMB to internet"] } on-error={}\n'
 
-# ---- DHCP pool auto-GROW (the permanent cure Rakesh asked for: if more IPs are needed, add 20 more, itself) ----
-# Runs on the router. RECLAIM FIRST, GROW ONLY IF STILL LOW (Rakesh, 27 Nov): a rotating-MAC phone that got a new
-# IP leaves its OLD lease as a ghost. So first drop every dynamic lease that is NOT currently bound (expired /
-# waiting / offered) - that frees the old IPs the moment the phone moved to a new one - THEN recount free, and
-# only if fewer than 20 are still free, push the pool's last address up by 20 (capped at .254, never .255).
-# Reserved fixed gear below .102 is untouched. So the pool can never stay full: old IPs are released, and the pool
-# only widens when genuinely needed. If it hits .254 and is still full, that's a real subnet-size limit (needs /23).
-DHCP_GROW = (
-    # 1) RECLAIM: release every dynamic lease that isn't actively bound (ghosts of moved/rotated-MAC phones).
+# What the one-click / automatic DHCP fix sends to the router: only two plain, safe commands - drop dynamic leases
+# that are not bound (left-overs of phones that changed their private MAC) and keep the lease short so new
+# left-overs clear in 30 minutes. WIDENING the pool is no longer done by a router script: the app measures the pool
+# and sets the new range itself (nd_dhcp + NetworkDoctor._dhcp_heal), because the old script counted only dynamic
+# leases, never saw the reserved ones, and so never widened anything in 88 runs (Rakesh, 30 Nov).
+DHCP_RECLAIM = (
     ':do {/ip dhcp-server lease remove [find where dynamic=yes and status!=bound]} on-error={}\n'
-    ':local pool [/ip pool find where name~"ND" ]\n'
-    ':if ([:len $pool]=0) do={ :set pool [/ip pool find] }\n'
-    ':if ([:len $pool]>0) do={\n'
-    '  :local rng [/ip pool get [:pick $pool 0] ranges]\n'
-    # 2) recount free AFTER reclaiming (only still-bound leases count as used now)
-    '  :local used [:len [/ip dhcp-server lease find where dynamic=yes status=bound]]\n'
-    '  :local last [:pick $rng ([:find $rng "-" -1]+1) [:len $rng]]\n'
-    '  :local first [:pick $rng 0 [:find $rng "-" -1]]\n'
-    '  :local lo [:tonum [:pick $first ([:find $first "." -1]+1) [:len $first]]]\n'
-    '  :local hi [:tonum [:pick $last ([:find $last "." -1]+1) [:len $last]]]\n'
-    '  :local free (($hi - $lo + 1) - $used)\n'
-    '  :if ($free < 20) do={\n'
-    '    :local newhi ($hi + 20)\n'
-    '    :if ($newhi > 254) do={ :set newhi 254 }\n'
-    '    :if ($newhi > $hi) do={\n'
-    '      :local pfx [:pick $last 0 ([:find $last "." -1]+1)]\n'
-    '      /ip pool set [:pick $pool 0] ranges=($first . "-" . $pfx . $newhi)\n'
-    '      :log info ("ND: grew DHCP pool to ." . $newhi . " - was low on free IPs")\n'
-    '    }\n'
-    '  }\n'
-    '}\n'
-)
-
-# The FULL permanent DHCP cure (not just grow). On a full /24 the pool can't grow past .254, so growing alone
-# never cures it - the real fix is to stop the pool being eaten: reserve every FIXED device (cameras, NVR, PCs,
-# printers - a non-randomized MAC) out of the dynamic pool, drop ghost leases, and set a short 30m lease so
-# rotating-phone-MAC junk self-clears fast. Then still try to grow as a last resort. This is what the automatic
-# self-heal now runs, so the recurring "DHCP filling up" actually gets cured, not just reported (Rakesh, 30 Nov:
-# still recurring - the auto tick was using grow-only, which does nothing on a maxed /24).
-DHCP_CURE = (
-    ':foreach L in=[/ip dhcp-server lease find where dynamic=yes status=bound] do={'
-    ':local m [/ip dhcp-server lease get $L mac-address]; '
-    ':local n [:pick $m 1 2]; '
-    ':if ($n!="2" and $n!="6" and $n!="a" and $n!="e" and $n!="A" and $n!="E") do={'
-    ':do {/ip dhcp-server lease make-static $L} on-error={}; '
-    ':do {/ip dhcp-server lease set $L comment="ND: reserved fixed device"} on-error={}}}; '
-    ':do {/ip dhcp-server lease remove [find where dynamic=yes and status!=bound]} on-error={}; '
-    '/ip dhcp-server set [find] lease-time=30m\n' + DHCP_GROW
+    '/ip dhcp-server set [find] lease-time=30m\n'
 )
 
 # placed at the top of the forward chain (above FastTrack) - works on RouterOS 6 and 7
@@ -312,26 +272,9 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "is always headroom (check your current range first; keep reserved IPs outside it).",
                      "If phones keep churning, give them a separate SSID with its own larger pool.",
                      "On managed office phones, turn off 'Private Wi-Fi address' for the office network."],
-                    auto=[("Fix DHCP-full permanently (reserve fixed gear + short lease for phones)", "router",
-                           # PERMANENT fix, root cause (Rakesh, 23 Nov: still recurred after the 30m-lease patch).
-                           # Shortening the lease alone never worked, because the pool was ALSO being eaten by
-                           # fixed gear (cameras/NVR/PCs/printers) that sits on a dynamic lease forever. So this
-                           # one script does all three real cures at once:
-                           #  1) make-static every CURRENT lease whose MAC is a real (not randomized) device -
-                           #     a locally-administered MAC (2nd nibble 2/6/A/E) is a rotating phone, skip those;
-                           #     everything else is fixed gear and gets reserved OUT of the dynamic pool for good.
-                           #  2) drop ghost/expired dynamic leases so rotated-MAC junk frees immediately.
-                           #  3) set a short 30m lease on the dynamic pool so future phone-MAC churn self-clears.
-                           ':foreach L in=[/ip dhcp-server lease find where dynamic=yes status=bound] do={'
-                           ':local m [/ip dhcp-server lease get $L mac-address]; '
-                           ':local n [:pick $m 1 2]; '
-                           ':if ($n!="2" and $n!="6" and $n!="a" and $n!="e" and $n!="A" and $n!="E") do={'
-                           ':do {/ip dhcp-server lease make-static $L} on-error={}; '
-                           ':do {/ip dhcp-server lease set $L comment="ND: reserved fixed device"} on-error={}}}; '
-                           + DHCP_CURE,
-                           # undo: give reserved fixed leases back to dynamic and restore the day lease
-                           ':do {/ip dhcp-server lease remove [find where comment="ND: reserved fixed device"]} '
-                           'on-error={}; /ip dhcp-server set [find] lease-time=1d')])
+                    auto=[("Free unused leases + 30-minute lease (the app then widens the pool itself)", "router",
+                           DHCP_RECLAIM,
+                           "/ip dhcp-server set [find] lease-time=1d")])
 
     if "ip conflict" in low or "conflict on" in low or "used by another device" in low:
         return _fix(1, "ip_conflict", f"Two devices use the same IP {ip}",
@@ -687,6 +630,29 @@ class AlertLog:
                 self.items = [x for x in json.load(f) if isinstance(x, dict)][-keep:]
         except Exception:
             self.items = []
+        self.collapse_open()
+
+    def collapse_open(self):
+        """One row per problem that is still open. The same alert coming back hours later used to add a NEW open
+        row each time (13 identical 'DHCP pool almost full' rows - Rakesh, 30 Nov), so the list looked like many
+        problems. Identical open alerts are merged into the newest one: counts added up, first / last time kept.
+        Returns how many rows were merged away."""
+        with self.lock:
+            newest, drop = {}, set()
+            for x in reversed(self.items):
+                if x.get("status") != "open" or not x.get("text"):
+                    continue
+                keep = newest.get(x["text"])
+                if keep is None:
+                    newest[x["text"]] = x
+                    continue
+                keep["count"] = keep.get("count", 1) + x.get("count", 1)
+                keep["t"] = min(keep.get("t", 0) or x.get("t", 0), x.get("t", 0) or keep.get("t", 0))
+                keep["last"] = max(keep.get("last", 0), x.get("last", 0))
+                drop.add(id(x))
+            if drop:
+                self.items = [x for x in self.items if id(x) not in drop]
+        return len(drop)
 
     def clear(self):
         """Remove every alert at once (the 'reset all alerts' action)."""
@@ -709,12 +675,15 @@ class AlertLog:
             pass
 
     def add(self, sev, text, source="", lip="", gw="", now=None):
-        """Adds an alert (the same text within an hour only counts up). Returns the entry."""
+        """Adds an alert. The same text while its row is still open (or within an hour) only counts up, so a
+        recurring problem is ONE row with a count, not a new row every hour. Returns the entry."""
         now = time.time() if now is None else now
         r = explain(text, sev, lip, gw)
         with self.lock:
-            for x in reversed(self.items[-60:]):
-                if x["text"] == text and now - x["last"] < 3600:
+            for x in reversed(self.items[-400:]):
+                # the same problem again: count it on the existing row while that row is still OPEN (however
+                # long ago it started), or when it came back within the hour after being marked fixed
+                if x["text"] == text and (x.get("status") == "open" or now - x["last"] < 3600):
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     if x.get("status") == "fixed":
                         x["status"] = "open"

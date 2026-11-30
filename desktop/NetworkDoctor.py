@@ -75,7 +75,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.96"
+VERSION = "4.97"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -534,6 +534,14 @@ class App(tk.Tk):
         except Exception:
             line = 16
         st.configure("Treeview", rowheight=max(22, line + 8))
+        # Make the divider between two panes VISIBLE and easy to grab. On Windows a ttk sash is an unmarked 4-px
+        # gap, so nobody could tell that the tables / event list / details can be resized by dragging
+        # (Rakesh, 30 Nov: "resize option not available"). A coloured 7-px bar shows where to drag.
+        try:
+            st.configure("TPanedwindow", background="#94a3b8")
+            st.configure("Sash", sashthickness=7)
+        except Exception:  # noqa: BLE001
+            pass
         st.configure("Big.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 4))
         self.q = queue.Queue()
         self.stop_ev = threading.Event()
@@ -659,6 +667,7 @@ class App(tk.Tk):
 
         self.nav = nd_tabs.SectionNav(self, on_change=self._tab_changed,
                                       mode=self._settings().get("net_mode", "auto"), on_mode=self._net_mode_changed)
+        nd_tabs.install_wheel_router(self)      # one mouse-wheel handler for every scrolling page in the app
         self._tab_home()
         self._tab_assist()
         self._tab_devices()
@@ -941,11 +950,16 @@ class App(tk.Tk):
             v = tk.StringVar(value="-")
             ttk.Label(g, textvariable=v, width=48).grid(row=i // 2, column=(i % 2) * 2 + 1, sticky="w")
             self.mon_labels[k] = v
-        self.cv = tk.Canvas(f, bg="white", height=130, highlightthickness=1, highlightbackground="#d0d5dd")
-        self.cv.pack(fill="x", pady=(2, 6))
+        # graph on top, the two tables below - every divider can be dragged (graph height, and table widths)
+        pv = ttk.PanedWindow(f, orient="vertical")
+        pv.pack(fill="both", expand=True)
+        gf = ttk.Frame(pv)
+        pv.add(gf, weight=1)
+        self.cv = tk.Canvas(gf, bg="white", height=130, highlightthickness=1, highlightbackground="#d0d5dd")
+        self.cv.pack(fill="both", expand=True, pady=(2, 2))
         self.cv.bind("<Configure>", lambda e: self.mon and self._graph())
-        pw = ttk.PanedWindow(f, orient="horizontal")
-        pw.pack(fill="both", expand=True)
+        pw = ttk.PanedWindow(pv, orient="horizontal")
+        pv.add(pw, weight=4)
         a, b = ttk.Frame(pw), ttk.Frame(pw)
         pw.add(a, weight=1)
         pw.add(b, weight=1)
@@ -2530,7 +2544,7 @@ class App(tk.Tk):
                 with c:
                     wifi = c.wifi_passwords()
             except Exception as e:  # noqa: BLE001
-                self.q.put(("call", lambda: self.var_ro_info.set("Couldn't read it: " + str(e))))
+                self.q.put(("call", lambda m=str(e): self.var_ro_info.set("Couldn't read it: " + m)))
                 return
 
             def done():
@@ -4328,7 +4342,9 @@ class App(tk.Tk):
 
     def _endpoint_check(self):
         """New USB-drive copies reported by the LeakWatch agent on the office PCs (nd_endpoint) become alerts -
-        the one leak the office network can never see. Each PC+user group is raised once per its latest event."""
+        the one leak the office network can never see. Each PC+user group is raised once per its latest event.
+        The agent logs are READ ON A BACKGROUND THREAD (they grow to tens of MB) and only the results are applied
+        on the window thread, so this check can never freeze the window (Rakesh, 30 Nov: app slow, CPU 100%)."""
         share = self._settings().get("endpoint_dir") or ""
         # Publish the newest PC agent to the share so every office PC self-updates (no per-PC reinstall).
         # Once per distinct share per run, off-thread - a slow network share must never block the tick/UI.
@@ -4339,23 +4355,52 @@ class App(tk.Tk):
                 threading.Thread(target=lambda s=share: nd_agent.publish(s), daemon=True).start()
             except Exception:  # noqa: BLE001 - publishing is best-effort
                 pass
+        if getattr(self, "_endpoint_busy", False):
+            return                                  # the previous read is still running (slow share)
+        self._endpoint_busy = True
         folder = EP.default_dirs(share)
-        try:
-            events = EP.read_events(folder, since_days=7)
-        except Exception:  # noqa: BLE001 - a bad share should never stop the tick
+        want_procs = bool(self.usage)
+
+        def work():
+            data = {"events": None, "reports": [], "procs": None, "auth": []}
+            try:
+                data["events"] = EP.read_events(folder, since_days=7)
+                try:
+                    data["reports"] = list(EP.read_reports(folder))
+                except Exception:  # noqa: BLE001
+                    pass
+                if want_procs:
+                    try:
+                        data["procs"] = EP.proc_name_map(EP.read_conns(folder, since_days=1))
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    data["auth"] = EP.read_auth(folder, since_days=1)
+                except Exception:  # noqa: BLE001
+                    pass
+            except Exception:  # noqa: BLE001 - a bad share should never stop the tick
+                data["events"] = None
+            self.q.put(("call", lambda: self._endpoint_apply(data)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _endpoint_apply(self, data):
+        """Window thread: turn what the background read found into inventory details and alerts."""
+        self._endpoint_busy = False
+        events = data.get("events")
+        if events is None:
             return
         self._endpoint_events = events
         # PC details the agents wrote -> straight into the inventory (no per-PC script run by hand)
         try:
-            for data in EP.read_reports(folder):
-                if data.get("ip") or data.get("hostname"):
-                    self._apply_report(data.get("ip") or data.get("hostname"), data, quiet=True)
+            for rep in data.get("reports") or []:
+                if rep.get("ip") or rep.get("hostname"):
+                    self._apply_report(rep.get("ip") or rep.get("hostname"), rep, quiet=True)
         except Exception:  # noqa: BLE001
             pass
         # which app opened each connection -> names site/app usage exactly for native apps
-        if self.usage:
+        if self.usage and data.get("procs") is not None:
             try:
-                self.usage.set_proc_app(EP.proc_name_map(EP.read_conns(folder, since_days=1)))
+                self.usage.set_proc_app(data["procs"])
             except Exception:  # noqa: BLE001
                 pass
 
@@ -4365,7 +4410,7 @@ class App(tk.Tk):
             return f"{user or '?'} on {pc or '?'}" + (f" - {dept}" if dept else "")
         # password-guessing (brute force): Windows failed logons the agents reported
         try:
-            for sev, title, text in EP.auth_alerts(EP.read_auth(folder, since_days=1)):
+            for sev, title, text in EP.auth_alerts(data.get("auth") or []):
                 key = "bruteforce:" + title
                 if key in self.alerts_active:
                     continue
@@ -4382,34 +4427,155 @@ class App(tk.Tk):
                                        "source": "LeakWatch (USB)"}
             self._raise_alert(sev, title, [text, "Ask the person what was copied and why."], "LeakWatch (USB)")
 
-    def _dhcp_headroom_check(self):
-        """Keep the DHCP pool from ever filling, proactively. Every 15 min the router runs the self-guarding
-        grow script: it does nothing unless fewer than 20 addresses are free, and then widens the pool by 20
-        (capped at .254). This is the permanent cure Rakesh asked for - the pool grows itself before anyone
-        gets 'no address', so 'DHCP full' can't come back (until a real /24 subnet-size limit, which is logged).
-        Runs off the UI thread; never raises; guarded by the dhcp_auto_grow setting (default on)."""
-        if not self._settings().get("dhcp_auto_grow", True):
+    def _dhcp_headroom_check(self, force=False):
+        """Keep the DHCP pool from running out, by itself (every 15 min, off the window thread, never raises).
+        The pool is MEASURED from the router's own lease / pool rows (nd_dhcp.usage: bound leases + reservations
+        inside the pool range). When fewer than 20 addresses are free it first clears what holds nothing (unbound
+        left-over leases, the app's own reservations for devices gone 14+ days) and, only if that is not enough,
+        widens the pool by 20 with one plain `/ip pool set` - recorded in Auto-fixes with an Undo. Guarded by the
+        dhcp_auto_grow setting (default on); `force` is the manual button."""
+        if not force and not self._settings().get("dhcp_auto_grow", True):
             return
         c = self.router_client(ask=False)
         if not c:
             return
         try:
             with c:
-                before = c.cmd("/ip/pool/print")
-                # Use the FULL cure, not grow-only: on a maxed /24 growing does nothing, so the real self-heal
-                # is reserving fixed gear + a short 30m lease so rotating-phone-MAC leases free up fast, then
-                # grow if there's still room (Rakesh, 30 Nov: DHCP kept recurring because the tick only grew).
-                c.run_script(AL.DHCP_CURE, name="nd-dhcp-cure")
-                after = c.cmd("/ip/pool/print")
-            # if the pool range actually changed, note it once so IT can see the auto-grow happened
-            if before and after:
-                b0 = (before[0] or {}).get("ranges", "")
-                a0 = (after[0] or {}).get("ranges", "")
-                if a0 and a0 != b0:
-                    self.q.put(("call", lambda: self._health_log(
-                        "DHCP pool", "info", f"Auto-grew the DHCP pool ({b0} -> {a0}) - it was low on free IPs")))
+                u = self._dhcp_heal(c)
         except Exception:  # noqa: BLE001 - a router read must never break the tick
             return
+        self._dhcp_after(u)
+
+    def _dhcp_avoid(self, leases):
+        """Addresses the pool must never grow onto: the router, the reserved ones (Setup), and every device that
+        is online on a fixed address without any lease (recorders, cameras set by hand)."""
+        leased = {l.get("address") for l in leases or []}
+        out = {self.gw} | set(self._settings().get("reserved_ips") or [])
+        for d in list(self.devices):
+            ip = d.get("ip")
+            if ip and d.get("online") and ip not in leased:
+                out.add(ip)
+        return {x for x in out if x}
+
+    def _dhcp_heal(self, c, change=True):
+        """Background thread, router client already open: measure the pool and, when it is short, reclaim then
+        widen. Returns the usage dict AFTER healing (plus 'reclaimed' / 'grew' / 'exhausted'), or None when the
+        router has no pool. Raises RosError on a router failure (callers swallow it)."""
+        import nd_dhcp as DH
+        pools = c.cmd("/ip/pool/print")
+        leases = c.cmd("/ip/dhcp-server/lease/print")
+        try:
+            servers = c.cmd("/ip/dhcp-server/print")
+        except RO.RosError:
+            servers = []
+        u = DH.usage(pools, leases, servers)
+        if not u or not change or u["free"] >= DH.MIN_FREE:
+            return u
+        gone = 0
+        for lid in DH.reclaimable(leases):
+            try:
+                c.talk(["/ip/dhcp-server/lease/remove", "=.id=" + lid])
+                gone += 1
+            except RO.RosError:
+                pass
+        if gone:
+            leases = c.cmd("/ip/dhcp-server/lease/print")
+            u = DH.usage(pools, leases, servers) or u
+            u["reclaimed"] = gone
+            if u["free"] >= DH.MIN_FREE:
+                return u
+        plan = DH.plan_grow(u, self._lan_subnet(), avoid=self._dhcp_avoid(leases))
+        if plan and plan.get("ranges") and u.get("id"):
+            before = dict(u)
+            c.talk(["/ip/pool/set", "=.id=" + u["id"], "=ranges=" + plan["ranges"]])
+            u = DH.usage(c.cmd("/ip/pool/print"), leases, servers) or u
+            u["grew"] = plan
+            after = dict(u)
+            self.q.put(("call", lambda: self._dhcp_grew(before, after, plan)))
+        elif plan and plan.get("exhausted"):
+            u["exhausted"] = True
+        return u
+
+    def _dhcp_grew(self, before, after, plan):
+        """Window thread: record the widening in Auto-fixes (with its Undo) and in the logs."""
+        name = plan.get("pool", "")
+        try:
+            fx = AF.new_fix(self._fix_history(), "dhcp_full", f"Widened the DHCP pool by {plan['added']} addresses",
+                            cmd=f'/ip pool set [find name="{name}"] ranges={plan["ranges"]}',
+                            undo_cmd=f'/ip pool set [find name="{name}"] ranges={plan["old"]}', alert_id="")
+            AF.record_try(self._fix_stats(), "dhcp_full")
+            AF.mark_result(self._fix_history(), fx["id"], True, "")
+            AF.mark_ok(self._fix_history(), self._fix_stats(), fx["id"])
+        except Exception:  # noqa: BLE001 - the pool is already widened; bookkeeping must not raise
+            pass
+        msg = (f"DHCP pool widened: {plan['old']} -> {plan['ranges']} "
+               f"({before['free']} free -> {after['free']} free of {after['total']})")
+        self._health_log("DHCP pool", "info", msg)
+        self._log_event("info", "Auto-fix - " + msg, "Auto-fix")
+        self._save_settings()
+
+    def _dhcp_after(self, u):
+        """Any thread: remember the latest pool measurement and close DHCP alerts once there is room again."""
+        import nd_dhcp as DH
+        self.dhcp_usage = u
+        if u and u["free"] > DH.WARN_FREE:
+            self.q.put(("call", lambda: self._dhcp_resolved(u)))
+
+    def _dhcp_resolved(self, u):
+        """Window thread: the pool has room - the open 'DHCP pool almost full' alerts are no longer true."""
+        n = self.alert_log.resolve("The DHCP pool is almost full")
+        if n:
+            self.alert_log.save()
+            self._refresh_alerts()
+            self._log_event("info", f"DHCP pool has room again ({u['free']} free of {u['total']}) - "
+                                    f"closed {n} DHCP alert(s).", "Auto check")
+
+    def _auto_fix_dhcp(self, e):
+        """The brain's fix for 'DHCP pool almost full': measure, reclaim, widen (_dhcp_heal) - and call the alert
+        fixed ONLY when the pool really has room afterwards. Before, the fix counted as 'done' as soon as the
+        router accepted a script, so it was applied 88 times while nothing changed (Rakesh, 30 Nov)."""
+        import nd_dhcp as DH
+        if getattr(self, "_dhcp_fixing", False):
+            return
+        c = self.router_client(ask=False)
+        if not c:
+            if not e.get("auto_note"):
+                e["auto_note"] = ("Auto-fix is ready but no router login is saved - add it in "
+                                  "Setup > Router login and this fixes itself.")
+                self._alerts_touched()
+            return
+        self._dhcp_fixing = True
+        allow = self._settings().get("dhcp_auto_grow", True)
+        e["autofix"] = "trying"
+
+        def work():
+            u, err = None, ""
+            try:
+                with c:
+                    u = self._dhcp_heal(c, change=allow)
+            except Exception as ex:  # noqa: BLE001
+                err = str(ex)
+            self.q.put(("call", lambda: done(u, err)))
+
+        def done(u, err):
+            self._dhcp_fixing = False
+            self.dhcp_usage = u or getattr(self, "dhcp_usage", None)
+            if err or not u:
+                e["autofix"] = "failed: " + (err or "no DHCP pool on the router")[:120]
+                e["auto_note"] = "Could not check the DHCP pool on the router: " + (err or "no pool found")[:160]
+            elif u["free"] > DH.WARN_FREE:
+                e["autofix"] = "done"
+                e.pop("auto_note", None)
+                self._dhcp_resolved(u)
+            else:
+                e["autofix"] = ""
+                e["auto_note"] = DH.describe(u) + (
+                    " Every address of this network is already in the pool - free some reservations or give "
+                    "phones their own network." if u.get("exhausted") else
+                    " Automatic widening is switched off." if not allow else "")
+            self.alert_log.save()
+            self._refresh_alerts()
+        threading.Thread(target=work, daemon=True).start()
 
     def _lan_health_check(self):
         """Every ~10 min, read the router's layer-2 health (broadcast storms, switching loops, slow/half-duplex
@@ -4585,6 +4751,9 @@ class App(tk.Tk):
             return
         if r["kind"] == "dns":
             self._auto_fix_dns(e, r)
+            return
+        if r["kind"] == "dhcp_full":
+            self._auto_fix_dhcp(e)
             return
         fix = next((a for a in r["auto"] if a["where"] == "router"), None) if r["kind"] in AL.AUTO_SAFE else None
         if fix:
@@ -5090,6 +5259,16 @@ class App(tk.Tk):
                 return
             with c:
                 info, alert = AC.read(c)
+                u = None
+                if (info.get("pool") or {}).get("free") is not None:
+                    # heal BEFORE alerting: reclaim / widen now, and only warn if it is still tight afterwards
+                    u = self._dhcp_heal(c, change=self._settings().get("dhcp_auto_grow", True))
+            if u:
+                info["pool"] = dict(info.get("pool") or {}, used=u["used"], static=u["static"],
+                                    dynamic=u["dynamic"], free=u["free"], total=u["total"], ranges=u["ranges"],
+                                    tight=u["free"] <= AC.POOL_WARN_FREE, exhausted=bool(u.get("exhausted")))
+                alert = AC.assess(info["blockers"], info["pool"])
+                self._dhcp_after(u)
             self.access_info = info
             if alert:
                 BR.recurrence(self._brain(), f"{alert['kind']}|")   # track so a recurring block escalates
@@ -6633,7 +6812,10 @@ class App(tk.Tk):
             c = self.router_client(ask=False)
             if not c:
                 return {"ok": False, "message": "No router login is saved on the PC (Setup > Router)."}
-            return self._router_job("Reclaim + grow the DHCP pool", AL.DHCP_GROW)
+            threading.Thread(target=lambda: self._dhcp_headroom_check(force=True), daemon=True).start()
+            return {"ok": True, "message": "Checking the DHCP pool on the router now. If fewer than 20 addresses "
+                                           "are free it clears unused leases and then widens the pool by 20 "
+                                           "(see Alerts > Auto-fixes)."}
         if name == "pwreset":
             import nd_pwreset as PR
             blob = str(a.get("brand") or a.get("text") or "")
@@ -7175,6 +7357,17 @@ class App(tk.Tk):
 
     def _after_update_note(self):
         """Started by the updater: say so, once."""
+        if "--update-failed" in sys.argv:
+            # The updater could not replace the program file and reopened THIS (old) version instead of leaving
+            # the app closed (Rakesh, 30 Nov: the app was gone from 13:42 until it was started by hand, so the
+            # phone could not reach the PC). Say so, and do not try again for a few hours.
+            self._settings()["upd_postpone_until"] = time.time() + 6 * 3600
+            self._save_settings()
+            self.var_status.set("The update could not be installed (the program file was still in use). "
+                                "This version keeps running; it will try again later.")
+            self._health_log("Update", "warning", "update could not replace the program file - still on "
+                             f"{VERSION}, retry in 6 hours")
+            return
         if "--updated-from" not in sys.argv:
             return
         try:
@@ -7257,6 +7450,12 @@ def selftest(app, out_dir):
             pump(1.5)
             for w in [w for w in app.winfo_children() if isinstance(w, tk.Toplevel)]:
                 w.destroy()
+            try:
+                bad = nd_tabs.layout_problems(app.nav.pages.get(page))
+                if bad:
+                    errors.append(f"layout: {sec[1]} > {title}: " + "; ".join(bad))
+            except Exception:
+                errors.append(traceback.format_exc())
             shot(f"{n:02d}-{sec[1].replace(' & ', '-').replace(' ', '-')}-{title.replace(' ', '-').replace('/', '-').replace('?', '')}")
             lines.append(f"{'FAIL' if len(errors) > before else 'ok  '}  {sec[1]} > {title}")
     # the phone link answers (state + an action)

@@ -47,8 +47,10 @@ class UpdateTests(unittest.TestCase):
         finally:
             os.remove(bat)
         start = [ln for ln in txt.splitlines() if ln.startswith("start ")]
-        self.assertEqual(len(start), 1)
-        self.assertTrue(start[0].endswith("--updated-from 3.9.0 --minimized"), start[0])
+        # two restarts: the old version when the swap fails (4.97), else the new one with the caller's args
+        self.assertEqual(len(start), 2)
+        self.assertTrue(start[0].endswith("--update-failed"), start[0])
+        self.assertTrue(start[-1].endswith("--updated-from 3.9.0 --minimized"), start[-1])
 
     def test_mac_helper_restarts_with_args(self):
         old = U.mac_bundle

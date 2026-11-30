@@ -71,8 +71,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(r["kind"], "dhcp_full")
         self.assertTrue(r["auto"])                      # offers the permanent fix
         cmd = r["auto"][0]["cmd"]
-        # permanent fix must do all three: reserve fixed gear, drop ghosts, short lease
-        self.assertIn("make-static", cmd)               # reserve fixed devices out of the pool
+        # router side = drop left-over leases + short lease. It no longer pins every device as a reservation
+        # (that hid the real usage from the grow logic); the app widens the pool itself - see test_dhcp.py.
+        self.assertNotIn("make-static", cmd)
         self.assertIn("lease-time=30m", cmd)            # short lease for the dynamic (phone) pool
         self.assertIn("dynamic=yes", cmd)               # only touches dynamic leases, never static reservations
         self.assertIn("lease-time=1d", r["auto"][0]["undo"])  # reversible

@@ -1,6 +1,51 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-29 (v4.93 / mobile 1.49.0)_
+_Last updated: 2026-11-30 (v4.97 / mobile 1.50.0)_
+
+## Done (v4.97 — pages cut off, DHCP loop, duplicate alerts, slow agent-log read, update leaving app closed)
+Rakesh (30 Nov, 6 screenshots): "all menus are not showing ... resize option not available ... dhcp pool is still
+making issues ... check line by line". Each item was reproduced first (app rendered under Xvfb with a
+credential-stripped copy of his real settings/alerts/devices), then fixed, then re-rendered.
+- ROOT CAUSE of cut-off Setup/Home (4.89-4.96, my bug): 4.89 wrapped EVERY page in a scroll area, but Setup and
+  Home already had their own -> a Canvas inside a scrolling frame collapses to Tk's default 265 px. 4.95/4.96 did
+  not fix it. Now: pages are plain frames again (SectionNav.page), ONE app-wide wheel router
+  (nd_tabs.install_wheel_router: bind_all, walks up from the widget under the pointer to the first Treeview/Text/
+  Listbox that can still scroll, else the page canvas). scroll_area(): inner height = max(content, viewport) so
+  expand=True children fill; scrollbar shown only when needed. NO_SCROLL_PAGES removed.
+- selftest now fails on nd_tabs.layout_problems(page) (a collapsed scroll canvas nested in another) -> the
+  release CI catches this class of bug before shipping.
+- Resize: ttk PanedWindow dividers were invisible (same colour as the page). Now a 7 px grey sash everywhere;
+  Live monitor graph/tables are in a vertical PanedWindow (graph resizable). Website firewall tool page scrolls.
+- DHCP (real data: pool 192.168.0.2-100 = 99 addresses for ~107 devices). Old loop: fix made leases static,
+  grow script counted only dynamic leases (88 runs, changed nothing), detector counted every row -> alert hourly.
+  New nd_dhcp.py (pure): usage() counts an in-pool address as taken if bound/offered OR statically reserved;
+  reclaimable(); plan_grow() computes the new ranges in Python (above the range first, then below, skipping the
+  router, reserved_ips incl. 192.168.0.70 and fixed-IP devices). NetworkDoctor._dhcp_heal applies it as ONE
+  literal `/ip pool set ranges=` with an undo line in Auto-fix history. Alert is marked fixed only when
+  free > 5 after healing. nd_alerts: DHCP_GROW/DHCP_CURE removed (make-static every 15 min was harmful);
+  DHCP_RECLAIM = drop unbound dynamic leases + 30m lease. nd_access.pool_health delegates to nd_dhcp.usage.
+- Alerts: the same open problem is ONE row with a count (was a new row each hour); AlertLog.collapse_open() merges
+  old duplicates on load (his 26 open -> 15; DHCP x37 in one row).
+- CPU/slow: _endpoint_check parsed the agent CSVs on the UI thread every 5 min (his conn file is 49.5 MB: 7.9 s
+  freeze). nd_endpoint._recent_rows reads only the tail (0.42 s, identical rows) and the read is on a worker
+  thread (_endpoint_apply on the UI thread).
+- Updater: if the exe swap fails the helper now reopens the OLD version with --update-failed (postpones 6 h)
+  instead of leaving the app closed (PC app was down ~16 min on 30 Nov right after 4.96 was published; phone
+  "Could not activate Pro (connection abort)" was this - the PC app was not running).
+- Also fixed: Wi-Fi password read error path used `e` after the except block (NameError).
+- Tests: test_dhcp.py, test_v497.py (+ updated access/alerts/assistant/dhcp_grow/endpoint/update). 1171 pass with
+  Tk under Xvfb; app --selftest ERRORS: 0.
+
+## Next (batch 2, agreed with Rakesh's 30 Nov message — not started)
+1. Devices list restored at startup from the last scan (snapshot at end of _finish; sets/tuples need tagged
+   JSON; label "from last scan at ..."; keep self.raw = None).
+2. Agent PCs not appearing: his PC has endpoint_dir unset, C:\LeakLog empty, only RAKESH-IT's own files in
+   %ProgramData%\NetworkDoctor\agent -> the other PC's SYSTEM agent cannot write to \\RAKESH-IT\LeakLog.
+   Plan: agent reports over HTTP to the PC's phone-link port (write-only, keyed, validated pc-/conn-/leak-/auth-
+   file names), app also reads C:\LeakLog; fix setup .cmd (missing `exit /b` before :decode, certutil needs -f),
+   add a Windows CI decode test, regenerate the setup file.
+3. Open, need the user's PC: passkey prompt source (WebAuthN operational log), per-process CPU/RAM list.
+
 
 ## Done (mobile 1.49.0 — no false "disconnected" red line after the app is minimised)
 - Rakesh (29 Nov): the router-ping chart on "This network" filled with a red loss line (lost 53%) after

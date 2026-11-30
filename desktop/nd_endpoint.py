@@ -7,6 +7,7 @@ The agent writes, per PC per month, a file leak-<PC>-<YYYYMM>.csv with the heade
 into a shared folder on the IT PC. This module only reads that folder. It never runs the agent and holds no
 state of its own - everything comes from the files, so it is safe to call again any time."""
 import csv
+import io
 import glob
 import os
 import time
@@ -49,6 +50,37 @@ def _dirs(folder):
     return [folder] if folder else []
 
 
+def _recent_rows(path, cut):
+    """Rows of an append-only agent CSV whose first column (time, 'YYYY-MM-DD HH:MM:SS') is >= cut, WITHOUT
+    parsing the whole file. The agent appends in time order, so only the tail can be recent: step back from the
+    end in growing chunks until a line older than `cut` is found, then parse from there. A month of connection
+    rows is ~50 MB; parsing all of it every 5 minutes took 8-20 s of CPU and froze the window (Rakesh, 30 Nov:
+    CPU 100%). Yields dict rows like csv.DictReader. Raises OSError when the file cannot be read."""
+    with open(path, "rb") as fb:
+        head = fb.readline()
+        if not head:
+            return
+        names = next(csv.reader([head.decode("utf-8-sig", "replace").strip()]), [])
+        start, size = fb.tell(), os.fstat(fb.fileno()).st_size
+        pos, step = size, 256 * 1024
+        while size - start > step:
+            pos = max(start, pos - step)
+            if pos == start:
+                break
+            fb.seek(pos)
+            fb.readline()                                   # drop the partial line we landed in
+            here = fb.tell()
+            first = fb.readline().decode("utf-8", "replace").lstrip('"')[:19]
+            if len(first) == 19 and first < cut:            # this line is already too old: start here
+                start = here
+                break
+            step *= 2
+        fb.seek(start)
+        text = io.TextIOWrapper(fb, encoding="utf-8", errors="replace", newline="")
+        for r in csv.DictReader(text, fieldnames=names):
+            yield r
+
+
 def read_events(folder, since_days=7, now=None):
     """Every event in the folder's CSV files from the last `since_days`, newest first. Rows that cannot be
     parsed are skipped, so a half-written line (the agent appending at the same moment) never breaks reading."""
@@ -57,8 +89,8 @@ def read_events(folder, since_days=7, now=None):
     out = []
     for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "leak-*.csv"))]:
         try:
-            with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
-                for r in csv.DictReader(fh):
+            for r in _recent_rows(path, cut):
+                if True:
                     t = (r.get("time") or "").strip()
                     if len(t) != 19 or t < cut:
                         continue
@@ -212,8 +244,8 @@ def read_conns(folder, since_days=1, now=None):
     out = []
     for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "conn-*.csv"))]:
         try:
-            with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
-                for r in csv.DictReader(fh):
+            for r in _recent_rows(path, cut):
+                if True:
                     t = (r.get("time") or "").strip()
                     if len(t) != 19 or t < cut:
                         continue
@@ -248,8 +280,8 @@ def read_auth(folder, since_days=1, now=None):
     out = []
     for path in [p for d in _dirs(folder) for p in glob.glob(os.path.join(d, "auth-*.csv"))]:
         try:
-            with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
-                for r in csv.DictReader(fh):
+            for r in _recent_rows(path, cut):
+                if True:
                     t = (r.get("time") or "").strip()
                     if len(t) != 19 or t < cut:
                         continue
