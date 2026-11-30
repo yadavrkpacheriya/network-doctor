@@ -20,8 +20,7 @@ class PcScreen extends StatefulWidget {
   State<PcScreen> createState() => _PcScreenState();
 }
 
-class _PcScreenState extends State<PcScreen>
-    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
+class _PcScreenState extends State<PcScreen> with AutomaticKeepAliveClientMixin {
   List<PairedPc> _pcs = [];
   PairedPc? _pc;
   bool _loaded = false;
@@ -258,7 +257,7 @@ class PcDashboard extends StatefulWidget {
   State<PcDashboard> createState() => _PcDashboardState();
 }
 
-class _PcDashboardState extends State<PcDashboard> {
+class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
   Map<String, dynamic>? _s;
   String _err = '';
   bool _loading = false;
@@ -488,7 +487,7 @@ class _PcDashboardState extends State<PcDashboard> {
       }
       await _load();
     } on PcError catch (e) {
-      if (mounted) setState(() => _msg = e.message);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     }
   }
 
@@ -514,7 +513,7 @@ class _PcDashboardState extends State<PcDashboard> {
       }
       await _load();
     } on PcError catch (e) {
-      if (mounted) setState(() => _msg = e.message);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     }
   }
 
