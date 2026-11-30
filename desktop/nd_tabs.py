@@ -28,8 +28,23 @@ def scroll_area(parent):
     sb = _ttk.Scrollbar(parent, orient="vertical", command=cv.yview)
     inner = _ttk.Frame(cv, padding=(4, 4))
     win = cv.create_window((0, 0), window=inner, anchor="nw")
-    inner.bind("<Configure>", lambda _e: cv.configure(scrollregion=cv.bbox("all")))
-    cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+
+    def _resize(_e=None):
+        # Recompute the scrollable height from the REAL laid-out size. requested height (bbox) can read 1px
+        # while a slow page is still building its sections, which left the lower half blank/unscrollable until
+        # something nudged a <Configure> (Rakesh, 30 Nov: Setup tab rendered blank below the fold). Fall back to
+        # winfo_reqheight so the region is right even before the first paint settles.
+        cv.update_idletasks()
+        bb = cv.bbox("all")
+        h = bb[3] if bb else inner.winfo_reqheight()
+        w = inner.winfo_reqwidth()
+        cv.configure(scrollregion=(0, 0, max(w, cv.winfo_width()), h))
+
+    inner.bind("<Configure>", lambda _e: _resize())
+    cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), _resize()))
+    # keep remeasuring for a short while after build so late-added sections extend the scroll region
+    for _d in (50, 200, 500, 1000):
+        cv.after(_d, _resize)
     cv.configure(yscrollcommand=sb.set)
     cv.pack(side="left", fill="both", expand=True)
     sb.pack(side="right", fill="y")
