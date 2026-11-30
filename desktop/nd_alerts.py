@@ -125,6 +125,23 @@ DHCP_GROW = (
     '}\n'
 )
 
+# The FULL permanent DHCP cure (not just grow). On a full /24 the pool can't grow past .254, so growing alone
+# never cures it - the real fix is to stop the pool being eaten: reserve every FIXED device (cameras, NVR, PCs,
+# printers - a non-randomized MAC) out of the dynamic pool, drop ghost leases, and set a short 30m lease so
+# rotating-phone-MAC junk self-clears fast. Then still try to grow as a last resort. This is what the automatic
+# self-heal now runs, so the recurring "DHCP filling up" actually gets cured, not just reported (Rakesh, 30 Nov:
+# still recurring - the auto tick was using grow-only, which does nothing on a maxed /24).
+DHCP_CURE = (
+    ':foreach L in=[/ip dhcp-server lease find where dynamic=yes status=bound] do={'
+    ':local m [/ip dhcp-server lease get $L mac-address]; '
+    ':local n [:pick $m 1 2]; '
+    ':if ($n!="2" and $n!="6" and $n!="a" and $n!="e" and $n!="A" and $n!="E") do={'
+    ':do {/ip dhcp-server lease make-static $L} on-error={}; '
+    ':do {/ip dhcp-server lease set $L comment="ND: reserved fixed device"} on-error={}}}; '
+    ':do {/ip dhcp-server lease remove [find where dynamic=yes and status!=bound]} on-error={}; '
+    '/ip dhcp-server set [find] lease-time=30m\n' + DHCP_GROW
+)
+
 # placed at the top of the forward chain (above FastTrack) - works on RouterOS 6 and 7
 TOP = 'place-before=([/ip firewall filter find]->0)'
 
@@ -311,8 +328,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                            ':if ($n!="2" and $n!="6" and $n!="a" and $n!="e" and $n!="A" and $n!="E") do={'
                            ':do {/ip dhcp-server lease make-static $L} on-error={}; '
                            ':do {/ip dhcp-server lease set $L comment="ND: reserved fixed device"} on-error={}}}; '
-                           ':do {/ip dhcp-server lease remove [find where dynamic=yes and status!=bound]} on-error={}; '
-                           '/ip dhcp-server set [find] lease-time=30m\n' + DHCP_GROW,
+                           + DHCP_CURE,
                            # undo: give reserved fixed leases back to dynamic and restore the day lease
                            ':do {/ip dhcp-server lease remove [find where comment="ND: reserved fixed device"]} '
                            'on-error={}; /ip dhcp-server set [find] lease-time=1d')])

@@ -75,7 +75,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "4.95"
+VERSION = "4.96"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4396,7 +4396,10 @@ class App(tk.Tk):
         try:
             with c:
                 before = c.cmd("/ip/pool/print")
-                c.run_script(AL.DHCP_GROW, name="nd-dhcp-grow")
+                # Use the FULL cure, not grow-only: on a maxed /24 growing does nothing, so the real self-heal
+                # is reserving fixed gear + a short 30m lease so rotating-phone-MAC leases free up fast, then
+                # grow if there's still room (Rakesh, 30 Nov: DHCP kept recurring because the tick only grew).
+                c.run_script(AL.DHCP_CURE, name="nd-dhcp-cure")
                 after = c.cmd("/ip/pool/print")
             # if the pool range actually changed, note it once so IT can see the auto-grow happened
             if before and after:
