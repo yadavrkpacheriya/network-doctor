@@ -15,7 +15,7 @@ ENDPOINT = os.path.join(ROOT, "endpoint")
 OUT = os.path.join(ROOT, "desktop", "nd_agent.py")
 
 # Files the PC pulls on a self-update (must match Update-Self in networkdoctor-agent.ps1).
-FILES = ["networkdoctor-agent.ps1", "fix-launch.cmd"]
+FILES = ["networkdoctor-agent.ps1", "fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd"]
 
 
 def agent_version(ps1_text):

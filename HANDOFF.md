@@ -1,3 +1,17 @@
+## v6.2 + agent 2.0.1 + mobile 1.51.0 - everything updates itself (1 Dec)
+
+Rakesh: "update the agent and windows and mobile app with fix and auto update everything on every pc".
+Three chains, all now carrying today's fixes:
+  * Windows app  - GitHub release v6.2; the running app sees it and prompts.
+  * PC agent     - the app publishes the embedded agent to <share>\agent-dist\ on start; every PC's agent
+                   checks that folder every ~2 min and relaunches itself. Update-Self now also copies
+                   disk-rescue.ps1/.cmd, so the disk tool reaches every PC the same way (gen_agent FILES is
+                   4 files).
+  * Mobile       - the Android workflow only cuts a release when pubspec's version changes, so 1.50.1+62 ->
+                   1.51.0+63; without that bump the new "PC health & disks" tab would never have left CI.
+A PC pinned by the 1.9.0 bug heals itself as soon as its current tidy-up run ends (then self-updates within
+~2 min); only a PC stuck for hours needs the pen drive.
+
 ## v6.1 + agent 2.0.0 - the agent was eating the PCs (1 Dec)
 
 Rakesh: "previous agent is making systems too slow memory and cpu usage are reaching around 100".

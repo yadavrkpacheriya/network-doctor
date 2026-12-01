@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.0.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.0.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -780,8 +780,13 @@ function Update-Self {
         $src = Join-Path $dist "networkdoctor-agent.ps1"
         if (-not (Test-Path $src)) { return $false }
         Copy-Item -LiteralPath $src -Destination (Join-Path $DST "networkdoctor-agent.ps1") -Force
-        $fl = Join-Path $dist "fix-launch.cmd"
-        if (Test-Path $fl) { Copy-Item -LiteralPath $fl -Destination (Join-Path $DST "fix-launch.cmd") -Force }
+        # Everything else Network Doctor published - fix-launch.cmd, the disk tool, whatever is added later.
+        # Named one by one on purpose: only files this agent is meant to run, never anything that happens to
+        # be sitting in the share.
+        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd")) {
+            $f = Join-Path $dist $extra
+            if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
+        }
         return $true
     } catch { return $false }
 }

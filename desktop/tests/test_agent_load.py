@@ -85,6 +85,12 @@ class LongRun(unittest.TestCase):
     def test_only_one_background_agent_can_run(self):
         self.assertIn('Global\\NetworkDoctorAgentBG', self.s)
 
+    def test_a_self_update_also_brings_the_disk_tool(self):
+        fn = self.s[self.s.index("function Update-Self"):self.s.index("# ================================ TAMPER")]
+        self.assertIn("disk-rescue.ps1", fn)
+        self.assertIn("disk-rescue.cmd", fn)
+        self.assertIn("fix-launch.cmd", fn)
+
     def test_version_moved_on(self):
         v = re.search(r'\$AgentVersion = "([\d.]+)"', self.s).group(1)
         self.assertGreaterEqual(tuple(int(x) for x in v.split(".")), (2, 0, 0))
