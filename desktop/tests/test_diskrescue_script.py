@@ -328,9 +328,50 @@ class OutDir(unittest.TestCase):
             self.assertIn('if (-not $OutDir) { $OutDir = $PSScriptRoot }', s, name)
 
 
+
+
+class ProtectedFromItself(unittest.TestCase):
+    """1 Dec, RAHUL-ACCOUNTS: the fix removed WinDefend, WdNisSvc and MDCoreSvc, because Defender's platform
+    binaries live under C:\\ProgramData\\Microsoft\\Windows Defender\\ and the only exclusions were C:\\Windows
+    and C:\\Program Files. "Not in C:\\Windows" is not the same as "not part of Windows". It also removed
+    Opera's own updater because the task rule matched anything under AppData."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-breach-fix.ps1"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_defender_sophos_and_our_own_folders_are_refused_by_path(self):
+        prot = self.s[self.s.index("$PROTECTED = @("):self.s.index("$PROTECTED_NAMES")]
+        for place in ("ProgramData\\\\Microsoft", "ProgramData\\\\Sophos", "Package Cache",
+                      "ProgramData\\\\NetworkDoctor", "Opera"):
+            self.assertIn(place, prot)
+
+    def test_security_services_are_refused_by_name_too(self):
+        names = self.s[self.s.index("$PROTECTED_NAMES = @("):self.s.index("function Never-Touch")]
+        for n in ("windefend", "wdnissvc", "mdcoresvc", "sophos", "securityhealthservice",
+                  "trustedinstaller"):
+            self.assertIn(n, names)
+
+    def test_a_service_must_live_in_a_guid_folder_to_qualify(self):
+        svc = self.s[self.s.index("$svcs = @("):self.s.index("foreach ($s in $svcs)")]
+        self.assertIn("Protected-Name", svc)
+        self.assertIn("[0-9a-f]{8}", svc)       # only a service in a GUID folder is ever a candidate
+
+    def test_a_task_must_point_at_a_guid_folder_too(self):
+        task = self.s[self.s.index("$tasks = @("):self.s.index("foreach ($t in $tasks)")]
+        self.assertIn("[0-9a-f]{8}", task)
+        self.assertIn("Protected-Name", task)
+        self.assertNotIn("\\\\AppData\\\\|", task)   # the rule that caught Opera's updater is gone
+
+    def test_an_empty_path_is_refused_rather_than_allowed(self):
+        self.assertIn("if (-not $path) { return $true }", self.s)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir):
+    for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
+              ProtectedFromItself):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

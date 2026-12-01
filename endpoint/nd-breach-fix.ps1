@@ -62,8 +62,34 @@ function In-Scope($path) {
     foreach ($s in $SAFE) { if ($path -like ($s + "\*")) { return $true } }
     return ($path -match '^[A-Za-z]:\\[^\\]+\.(exe|dll|ps1|bat|vbs|js)$')   # dropped at a drive root
 }
+# 1 Dec, learnt the hard way on RAHUL-ACCOUNTS: this script removed WinDefend, WdNisSvc and MDCoreSvc,
+# because Windows Defender's own platform binaries live under C:\ProgramData\Microsoft\Windows Defender\.
+# "Not in C:\Windows" is NOT the same as "not part of Windows". Anything security or OS related is refused
+# by name now, wherever it lives, and the rule is tested.
+$PROTECTED = @(
+    '\\ProgramData\\Microsoft\\',          # Defender's platform folder, Windows' own data
+    '\\ProgramData\\Sophos\\',             # the anti-virus that is actually guarding these PCs
+    '\\ProgramData\\Package Cache\\',      # Microsoft installer cache
+    '\\ProgramData\\NetworkDoctor\\',      # ours
+    '\\AppData\\Local\\Microsoft\\(Edge|OneDrive|Teams|WindowsApps)\\',
+    '\\AppData\\Local\\(Google|Mozilla|Opera Software|Programs\\Opera)\\'
+)
+# Services and tasks belonging to these never qualify, whatever folder they run from.
+$PROTECTED_NAMES = @('windefend', 'wdnissvc', 'mdcoresvc', 'wdfilter', 'wdboot', 'wdnisdrv', 'sense',
+                     'securityhealthservice', 'sophos', 'savservice', 'hitmanpro', 'sntpservice',
+                     'networkdoctor', 'msiexec', 'trustedinstaller', 'wuauserv', 'bits')
+
 function Never-Touch($path) {
-    return ($path -match '^[A-Za-z]:\\Windows\\' -or $path -match '^[A-Za-z]:\\Program Files')
+    if (-not $path) { return $true }
+    if ($path -match '^[A-Za-z]:\\Windows\\' -or $path -match '^[A-Za-z]:\\Program Files') { return $true }
+    foreach ($p in $PROTECTED) { if ($path -match $p) { return $true } }
+    foreach ($n in $PROTECTED_NAMES) { if ($path -match [regex]::Escape($n)) { return $true } }
+    return $false
+}
+function Protected-Name($name) {
+    $n = "$name".ToLower()
+    foreach ($p in $PROTECTED_NAMES) { if ($n -like "*$p*") { return $true } }
+    return $false
 }
 
 W "Network Doctor - breach fix"
@@ -101,10 +127,17 @@ foreach ($b in $bad) {
 
 H "2 of 6 - what would start it again"
 $tasks = @(Get-ScheduledTask | Where-Object {
-    ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -match
-    'ProgramData\\[^\\]*-[0-9a-f]{8}|VirtuContainer|\\AppData\\|\\Temp\\' })
+    $line = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
+    # A GUID folder is the signal. "anything under AppData" caught Opera's own updater on 1 Dec and
+    # removed it for nothing - a real program's updater is not evidence of anything.
+    ($line -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-') -and
+    -not (Never-Touch $line) -and -not (Protected-Name $_.TaskName) })
 foreach ($t in $tasks) { W ("  task    : {0}{1}  ->  {2}" -f $t.TaskPath, $t.TaskName, ($t.Actions[0].Execute)) "Yellow" }
-$svcs = @(Get-CimInstance Win32_Service | Where-Object { (In-Scope ($_.PathName -replace '^"|".*$','')) })
+$svcs = @(Get-CimInstance Win32_Service | Where-Object {
+    $bin = ($_.PathName -replace '^"|".*$','')
+    (In-Scope $bin) -and -not (Never-Touch $bin) -and -not (Protected-Name $_.Name) -and
+    ($bin -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-')   # only a service in a GUID folder
+})
 foreach ($s in $svcs) { W ("  service : {0}  ->  {1}" -f $s.Name, $s.PathName) "Yellow" }
 $runHits = @()
 foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
@@ -122,7 +155,8 @@ foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
     }
 }
 $folders = @(Get-ChildItem "$env:ProgramData" -Directory -Force |
-             Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match 'VirtuContainer' })
+             Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -and -not (Never-Touch $_.FullName) -and
+                            -not (Protected-Name $_.Name) })
 foreach ($f in $folders) { W ("  folder  : " + $f.FullName) "Yellow" }
 if (-not ($tasks -or $svcs -or $runHits -or $folders)) { W "  nothing found" "Green" }
 

@@ -1,3 +1,24 @@
+## The fix removed Windows Defender (1 Dec) - scope bug, fixed
+
+On RAHUL-ACCOUNTS nd-breach-fix removed services WinDefend, WdNisSvc and MDCoreSvc. Defender's platform
+binaries live under C:\ProgramData\Microsoft\Windows Defender\Platform\, In-Scope matched ProgramData, and
+Never-Touch only excluded C:\Windows and C:\Program Files. "Not in C:\Windows" is not the same as "not part
+of Windows". It also removed Opera's own updater tasks, because the task rule matched anything under AppData.
+(Defender was already disabled on that PC - Sophos Intercept X is the active AV and was untouched and
+running - so the PC was not left unprotected. Restore with DISM /RestoreHealth + sfc, not the undo file's
+sc.exe lines, which also have a doubled-quote bug in binPath.)
+
+Fixed: $PROTECTED (paths: ProgramData\Microsoft, ProgramData\Sophos, Package Cache, ProgramData\NetworkDoctor,
+Opera/Google/Mozilla/Edge/OneDrive/Teams under AppData) and $PROTECTED_NAMES (windefend, wdnissvc, mdcoresvc,
+wdfilter, sense, securityhealthservice, sophos, savservice, hitmanpro, networkdoctor, msiexec,
+trustedinstaller, wuauserv, bits). A service now qualifies ONLY if its binary sits in a GUID folder and
+neither its name nor path is protected; a task likewise. An empty path returns "never touch" instead of
+falling through. 14-case scope test + 6 unit tests; 1227 pass.
+
+FOUND on that PC: six sibling GUID folders in ProgramData - DriveRenovator, OptimalTuner, QuickEditStudio,
+VirtuContainer (the one with 46.8.127.244), VisualFusion, WebDesignMaster. A bundled-installer family, all
+quarantined. Sophos Intercept X installed and running throughout; Defender already off because of it.
+
 ## The report that went nowhere (1 Dec)
 
 Rakesh ran NetworkDoctor-Rescue.cmd from a folder on the PC and no incident-*.txt appeared. Two bugs, both
