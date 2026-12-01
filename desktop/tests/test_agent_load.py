@@ -110,9 +110,40 @@ class Installer(unittest.TestCase):
         self.assertIn("Disk Rescue.lnk", self.s)
 
 
+
+
+class SetupFileSaysWhatItCarries(unittest.TestCase):
+    """Rakesh, 1 Dec: "new agent I download from app setup menu is not fixing the pc". The setup carries the
+    agent of the app that BUILT it - an app not yet updated hands out the old agent, and the PC looks
+    unfixed. The file now names its agent version, in its name and on screen."""
+
+    def test_the_builder_stamps_the_version(self):
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import nd_deploy as DP
+        txt = DP.single_file_enabler(r"\\PC\Share", "# agent", "@echo off", "s3cret",
+                                     agent_version="9.9.9")
+        self.assertIn("REM Network Doctor PC agent 9.9.9", txt)
+        self.assertIn("echo Installing Network Doctor agent 9.9.9", txt)
+
+    def test_without_a_version_nothing_changes(self):
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import nd_deploy as DP
+        txt = DP.single_file_enabler(r"\\PC\Share", "# agent", "@echo off", "s3cret")
+        self.assertNotIn("Network Doctor PC agent", txt)
+
+    def test_every_call_site_passes_it(self):
+        app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "NetworkDoctor.py")
+        with open(app, encoding="utf-8") as f:
+            s = f.read()
+        self.assertEqual(s.count("single_file_enabler("), s.count("agent_version=nd_agent.AGENT_VERSION"))
+        self.assertIn('f"Setup-NetworkDoctor-agent-{nd_agent.AGENT_VERSION}.cmd"', s)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (AutoCare, Idle, LongRun, Installer):
+    for c in (AutoCare, Idle, LongRun, Installer, SetupFileSaysWhatItCarries):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

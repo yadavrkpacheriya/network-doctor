@@ -1,3 +1,15 @@
+## v6.3 - the 1-file setup says which agent it carries (1 Dec)
+
+Rakesh: "new agent I download from app setup menu is not fixing the pc" (app confirmed on 6.2, so it did
+carry agent 2.0.1 - cause still open, waiting on top-processes output from that PC). Regardless, the setup
+file is built from the agent embedded in the app that BUILDS it, so an app one version behind silently hands
+out the old agent. It now names its version: file name Setup-NetworkDoctor-agent-<ver>.cmd, a REM line at the
+top and an echo while it installs. All three call sites pass agent_version; a test asserts that.
+
+OPEN: the affected PC is still slow after installing 2.0.1. Most likely a dism.exe / TiWorker.exe / defrag.exe
+that the OLD agent started and that outlived it - killing PowerShell does not kill what it spawned. Waiting on
+Get-Process output before changing anything else.
+
 ## v6.2 + agent 2.0.1 + mobile 1.51.0 - everything updates itself (1 Dec)
 
 Rakesh: "update the agent and windows and mobile app with fix and auto update everything on every pc".

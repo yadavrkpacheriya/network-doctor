@@ -190,7 +190,8 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
     )
 
 
-def single_file_enabler(central, agent_ps1, fix_cmd="", secret="", report_urls=(), report_key=""):
+def single_file_enabler(central, agent_ps1, fix_cmd="", secret="", report_urls=(), report_key="",
+                        agent_version=""):
     r"""Like enabler_script, but ONE self-contained .cmd with NO sidecar files - the agent .ps1 (and fix-launch)
     are carried INSIDE it as base64 and decoded on the PC. So the whole setup is a single file to copy per PC
     (USB, AnyDesk, e-mail, \\pc\C$) and double-click - no folder, nothing left behind to lose (Rakesh, 28 Nov:
@@ -204,6 +205,13 @@ def single_file_enabler(central, agent_ps1, fix_cmd="", secret="", report_urls=(
     base = base.replace(
         'if exist "%~dp0fix-launch.cmd" copy /y "%~dp0fix-launch.cmd" "%ND%\\fix-launch.cmd" >nul 2>&1\r\n',
         'call :decode FIX "%ND%\\fix-launch.cmd"\r\n' if fix_cmd else '')
+    if agent_version:
+        # Rakesh, 1 Dec: a setup downloaded before the app itself updated carried the OLD agent, and the PC
+        # looked unfixed. The file now says which agent it installs, so that is visible before it is run.
+        base = base.replace("@echo off\r\n",
+                            "@echo off\r\nREM Network Doctor PC agent " + agent_version + "\r\n", 1)
+        base = base.replace('call :decode AGENT',
+                            'echo Installing Network Doctor agent ' + agent_version + '\r\ncall :decode AGENT', 1)
     body = base.replace("exit /b 0\r\n", "exit /b 0\r\n" + decode_routine(), 1)
     return body + embed_payload({"AGENT": agent_ps1, "FIX": fix_cmd})
 

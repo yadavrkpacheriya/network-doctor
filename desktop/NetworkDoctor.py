@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.2"
+VERSION = "6.3"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2422,14 +2422,16 @@ class App(tk.Tk):
         secret = self._agent_secret()          # the tamper-off secret, created once and kept on the IT PC
         path = filedialog.asksaveasfilename(
             title="Save the 1-file setup (e.g. to a USB drive or your IT share)",
-            defaultextension=".cmd", initialfile="Setup-NetworkDoctor.cmd",
+            defaultextension=".cmd",
+            initialfile=f"Setup-NetworkDoctor-agent-{nd_agent.AGENT_VERSION}.cmd",
             filetypes=[("Setup command", "*.cmd")])
         if not path:
             return
         try:
             txt = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
                                          nd_agent.FILES.get("fix-launch.cmd", ""), secret,
-                                         *self._agent_report_route())
+                                         *self._agent_report_route(),
+                                         agent_version=nd_agent.AGENT_VERSION)
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write(txt)
         except Exception as e:  # noqa: BLE001
@@ -2588,7 +2590,8 @@ class App(tk.Tk):
         try:
             enabler = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
                                              nd_agent.FILES.get("fix-launch.cmd", ""), secret,
-                                             *self._agent_report_route())
+                                             *self._agent_report_route(),
+                                             agent_version=nd_agent.AGENT_VERSION)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, f"Could not build the setup file: {e}")
             return
@@ -6678,8 +6681,10 @@ class App(tk.Tk):
                 central = self._settings().get("endpoint_dir") or r"\\RAKESH-IT\LeakLog"
                 txt = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
                                              nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
-                                             *self._agent_report_route())
-                return {"ok": True, "filename": "Setup-NetworkDoctor.cmd", "text": txt}
+                                             *self._agent_report_route(),
+                                             agent_version=nd_agent.AGENT_VERSION)
+                return {"ok": True,
+                        "filename": f"Setup-NetworkDoctor-agent-{nd_agent.AGENT_VERSION}.cmd", "text": txt}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "message": f"could not build setup: {e}"}
         if name in ("ping", "trace"):
