@@ -24,6 +24,9 @@ built; what is not possible was NOT pretended:
 - App: nd_pchealth gained the advice for every new kind + JOBS/job_path/job_state; five more alert recipes
   (memory errors P1, disk wearing out P1, file-system errors P2, no restore points P3, repeated crashes P2);
   three buttons on Computers > PC health.
+- The six-hourly health pass must stay quick: the file-system scan (Repair-Volume -Scan reads a lot of
+  metadata and can take minutes) moved into the weekly idle tidy-up as Scan-FileSystem. The Windows CI run of
+  1dd2492 timed out on exactly that - an office PC would have felt the same stall every 6 hours.
 - Tests: 15 in test_pchealth.py. 1256 pass; --selftest ERRORS: 0.
 
 ## Done (v5.7 + agent 1.8.0 — every PC checks and tidies itself)

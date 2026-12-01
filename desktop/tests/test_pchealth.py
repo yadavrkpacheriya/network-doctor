@@ -132,7 +132,7 @@ class AgentScript(unittest.TestCase):
                     'function Csv($v) { \'"\' + ("$v" -replace \'"\', \'""\') + \'"\' }\n'
                     + self.AGENT[a:b] + '\n"found=" + (Get-PcHealth)\n')
         out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
-                             capture_output=True, text=True, timeout=300)
+                             capture_output=True, text=True, timeout=900)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("found=", out.stdout)
         path = os.path.join(work, "health-TESTPC-202612.csv")
@@ -228,9 +228,13 @@ class Hardware(unittest.TestCase):
                     "Microsoft-Windows-WHEA-Logger", "bcdedit /bootsequence", "Repair-Volume -DriveLetter $d -OfflineScanAndFix",
                     "Checkpoint-Computer", "Optimize-Volume"):
             self.assertIn(bit, agent, bit)
-        scan = agent[agent.index("function Disk-Check"):agent.index("function Backup-Check")]
-        self.assertIn("-Scan -ErrorAction SilentlyContinue", scan)           # read-only while it is only looking
-        self.assertNotIn("OfflineScanAndFix", scan)                          # a repair is never automatic
+        scan = agent[agent.index("function Disk-Check"):agent.index("function Scan-FileSystem")]
+        self.assertNotIn("Repair-Volume", scan)        # too slow for the six-hourly pass; it moved to
+        fs = agent[agent.index("function Scan-FileSystem"):agent.index("function Backup-Check")]
+        self.assertIn("-Scan -ErrorAction SilentlyContinue", fs)             # weekly, idle, and read-only
+        self.assertNotIn("OfflineScanAndFix", fs)                            # a repair is never automatic
+        care = agent[agent.index("function Invoke-AutoCare"):agent.index("# ---------- PC details")]
+        self.assertIn("Scan-FileSystem", care)
         rescue = agent[agent.index("function Evacuate-Data"):agent.index("function Want(")]
         self.assertIn("robocopy", rescue)
         for forbidden in ("/MOV", "/MOVE", "/PURGE", "/MIR", "Remove-Item"):

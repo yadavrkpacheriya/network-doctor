@@ -363,15 +363,21 @@ function Disk-Check {
         Health-Row "disk_errors" "warning" "Disk" "$($se.Count) read/write retry errors in the system log this week"
         $found++
     }
+    return $found
+}
+
+function Scan-FileSystem {
+    # A file-system scan reads a lot of metadata: on a big or busy disk it takes MINUTES. It therefore runs
+    # with the weekly tidy-up, while the PC is idle - never in the six-hourly health pass, which must stay
+    # quick enough to be invisible (the 300 s CI timeout on 1 Dec was this scan, and an office PC would have
+    # felt it the same way).
     foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })) {
         $r = Repair-Volume -DriveLetter $v.DriveLetter -Scan -ErrorAction SilentlyContinue   # read-only scan
         if ($r -and "$r" -ne 'NoErrorsFound') {
             Health-Row "filesystem" "warning" "$($v.DriveLetter):" `
                 "the file system scan reported: $r (a repair needs a restart)"
-            $found++
         }
     }
-    return $found
 }
 
 function Backup-Check {
@@ -498,6 +504,7 @@ function Invoke-AutoCare {
         try { Optimize-Volume -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue | Out-Null } catch {}
     }
     $did += "disk optimise"
+    Scan-FileSystem                                              # slow, so once a week while nobody is here
     Protect-Data                                                 # restore points on + a fresh one this week
     # Repair Windows only when Windows itself says it is damaged.
     try {
