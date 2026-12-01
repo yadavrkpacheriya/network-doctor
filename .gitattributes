@@ -2,3 +2,7 @@
 # matches the checked-out files, and the agent is never delivered as bloated CRLF.
 endpoint/*.ps1 text eol=lf
 endpoint/*.cmd text eol=lf
+# Windows batch files must keep CRLF: cmd.exe mis-parses some constructs with bare LF, and the 1-file
+# rescue/setup scripts carry base64 payloads that are read line by line.
+*.cmd -text
+*.ps1 text eol=crlf
