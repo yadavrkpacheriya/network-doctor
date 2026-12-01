@@ -79,3 +79,5 @@ nd_theme.py
 nd_view.py
 nd_passkey.py
 nd_pchealth.py
+nd_rescue.py
+nd_carve.py

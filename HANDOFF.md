@@ -1,3 +1,31 @@
+## v5.9 - Disk rescue (1 Dec)
+
+Goal: Rakesh's three SanDisk SSDs stopped mid-format; one holds photos and documents. "make a tool which can
+run all cmds and fixes and make them usable again", then "can the tool directly format the drive ... without
+any data restoration". Windows 11 Setup does not list the drive at all, which proves it is not answering on
+the bus - so the tool does everything software can, in order, and says honestly where software ends.
+
+Done:
+- `desktop/nd_rescue.py` - verdict per disk (readable / no_table / raw / locked), read-only look commands,
+  the revive ladder (rescan -> controller reset -> power steps -> Linux/ddrescue/hdparm plan) with
+  `next_stage()`, `read_image()` (ddrescue-lite: 1 MiB reads, 64 KiB retry, unreadable pieces filled so
+  later offsets never shift), and `make_usable_commands()` - which returns [] unless the disk's own serial
+  is echoed back and never for the boot/system disk; `deep=True` is diskpart `clean all`.
+- `desktop/nd_carve.py` - carves JPEG/PNG/GIF/PDF/MP4 and ZIP-container Office files (docx/xlsx/pptx) out of
+  the IMAGE FILE, never the disk. Chunked with overlap so a header on a boundary is not missed.
+- Tools page "Disk rescue": look (read-only) -> image -> recover -> make usable, with "I do not need the
+  files" skipping the middle two and "Deep clean" on by default.
+- `tests/test_rescue.py` - 19 tests incl. bad-block offsets preserved, serial guard, boot-disk guard,
+  look-commands-only-read, carved .docx really opens, empty image explains TRIM.
+
+Key decisions:
+- Destructive step is gated on the serial even when the user says the data does not matter - a wrong disk
+  number is the one mistake that cannot be undone.
+- No pretending: a disk with no size is stated as unreachable by any software, with the lab/warranty route.
+
+Next: nothing pending in the app. Waiting on Rakesh: whether the drive appears after the power-only rebuild
+on a different SATA port.
+
 # Network Doctor — HANDOFF
 
 _Last updated: 2026-12-01 (v5.8 / agent 1.9.0 / mobile 1.50.1)_

@@ -21,6 +21,8 @@ import nd_plugins
 import nd_snmp
 import nd_passkey as PK
 import nd_pchealth as PH
+import nd_rescue as RES
+import nd_carve as CRV
 import nd_tabs
 import nd_theme
 import nd_theme as TH
@@ -82,6 +84,12 @@ TOOLS = [
      "Google (or bank, or Microsoft) passkey is not - approving one hands over that account. This page lists "
      "every request on this PC and on every PC running the agent: which program, which website, when, how "
      "often and how it ended. Anything that is not an ordinary browser raises an alert by itself."),
+    ("rescue", "Disk rescue (a drive that stopped working)",
+     "A disk that died mid-format, shows as RAW, or vanished from Windows. Works in the only order that "
+     "keeps your files: look (read-only) - copy the whole disk to an image, skipping bad spots - pull the "
+     "photos and documents out of that image - and only then, on purpose, make the disk usable again. If "
+     "the disk is not answering at all it runs every revive software can try, in order, and tells you "
+     "honestly when the problem has stopped being a software one."),
     ("watch", "Critical devices (alert if down)",
      "Ping the devices the office cannot work without (router, server, ERP PC, DVR, switches) every 30 seconds. "
      "If one stops answering for about 1.5 minutes you get a pop-up, a sound and a line in the health log."),
@@ -2486,3 +2494,310 @@ class ToolsTab:
             for text, _ in good:
                 out(f"  [x] {text}", "ok")
 
+
+    # ------------------------------------------------------------------ disk rescue
+    # A disk that died mid-format, shows as RAW, or has vanished. The page keeps one order on purpose:
+    # look (read-only) -> image -> recover from the image -> make usable. The last one destroys everything,
+    # so it stays locked until the disk's own serial number is typed back, and it is never offered for the
+    # disk Windows is running from. When the data is not wanted, the switch at the top says so and the
+    # image/recover steps are simply skipped - nothing else changes.
+    def _build_rescue(self, f):
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=4)
+        ttk.Button(row, text="Look at the disks", style="Big.TButton",
+                   command=self._rescue_look).pack(side="left")
+        ttk.Button(row, text="Try to revive it", command=self._rescue_revive).pack(side="left", padx=6)
+        ttk.Button(row, text="Save an image of this disk...",
+                   command=self._rescue_image).pack(side="left", padx=3)
+        ttk.Button(row, text="Recover files from an image...",
+                   command=self._rescue_recover).pack(side="left", padx=3)
+        ttk.Button(row, text="Make the disk usable again",
+                   command=self._rescue_usable).pack(side="left", padx=3)
+        row2 = ttk.Frame(f)
+        row2.pack(fill="x")
+        self.var_nodata = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row2, text="I do not need the files on this disk (skip the image and recovery steps)",
+                        variable=self.var_nodata).pack(side="left")
+        self.var_deep = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row2, text="Deep clean (write zeros over the whole disk - slower, revives a disk a "
+                                   "quick format cannot)", variable=self.var_deep).pack(side="left", padx=12)
+        cols = ("state", "size", "bus", "style", "health", "serial")
+        heads = ("State", "Size", "Connected by", "Partitions", "Health", "Serial")
+        self.rsc_tv = nd_tabs.UI["make_tree"](f, cols, heads, (110, 90, 110, 90, 90, 160),
+                                              first=("Disk", 300))
+        self.rsc_tv.tag_configure("bad", foreground=TH.BAD)
+        self.rsc_tv.tag_configure("warn", foreground=TH.WARN)
+        self.rsc_tv.tag_configure("ok", foreground=TH.MUTED)
+        self.rsc_tv.bind("<<TreeviewSelect>>", lambda e: self._rescue_explain())
+        self.rsc_disks = {}
+        self.rsc_done = set()
+        self._out_box(f, "rescue")
+        self._rescue_say(
+            "Press 'Look at the disks'. Nothing is written to any disk by that - it only reads what "
+            "Windows knows.\n\nIf a disk is missing from this list it is not answering at all, and no "
+            "software (this tool or any other) can read or format it until it comes back. 'Try to revive "
+            "it' runs everything software can try, in order, and tells you plainly when the problem has "
+            "stopped being a software one.", "")
+
+    def _rescue_say(self, text, tag="", clear=False):
+        t = self.texts["rescue"]
+        t.configure(state="normal")
+        if clear:
+            t.delete("1.0", "end")
+        t.insert("end", text + "\n", tag or ())
+        t.see("end")
+        t.configure(state="disabled")
+
+    def _rescue_ps(self, script, timeout=180):
+        import subprocess
+        if os.name != "nt":
+            raise RuntimeError("This page works on Windows, where the disks are.")
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "-"],
+                           input=script, capture_output=True, text=True, timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return (r.stdout or "") + (r.stderr or "")
+
+    _DISKS_PS = (
+        "Get-Disk | ForEach-Object { $d=$_; "
+        "$v=@(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | "
+        "Get-Volume -ErrorAction SilentlyContinue | Select-Object FileSystem,Size); "
+        "[pscustomobject]@{Number=$d.Number;FriendlyName=\"$($d.FriendlyName)\";"
+        "SerialNumber=\"$($d.SerialNumber)\".Trim();Size=$d.Size;PartitionStyle=\"$($d.PartitionStyle)\";"
+        "OperationalStatus=\"$($d.OperationalStatus)\";HealthStatus=\"$($d.HealthStatus)\";"
+        "BusType=\"$($d.BusType)\";IsBoot=$d.IsBoot;IsSystem=$d.IsSystem;volumes=$v} } | "
+        "ConvertTo-Json -Depth 4 -Compress")
+
+    def _rescue_disks(self):
+        out = self._rescue_ps(self._DISKS_PS, 90)
+        i = out.find("[")
+        j = out.find("{") if i < 0 else i
+        if j < 0:
+            return []
+        try:
+            data = json.loads(out[j:].strip())
+        except ValueError:
+            return []
+        return data if isinstance(data, list) else [data]
+
+    def _rescue_look(self):
+        self.status["rescue"].set("reading...")
+        try:
+            disks = self._rescue_disks()
+        except Exception as e:  # noqa: BLE001
+            self._rescue_say(f"Could not read the disks: {e}", "crit", clear=True)
+            self.status["rescue"].set("failed")
+            return
+        tv = self.rsc_tv
+        tv.delete(*tv.get_children())
+        self.rsc_disks = {}
+        for d in disks:
+            state, _, _ = RES.verdict(d)
+            size = int(d.get("Size") or 0)
+            tag = {"locked": "bad", "no_table": "warn", "raw": "warn"}.get(state, "ok")
+            name = f"Disk {d.get('Number')}  {d.get('FriendlyName') or ''}".strip()
+            if d.get("IsBoot") or d.get("IsSystem"):
+                name += "   (Windows runs from this one)"
+            iid = tv.insert("", "end", text=name,
+                            values=(state.replace("_", " "),
+                                    f"{size / (1 << 30):.0f} GB" if size else "-",
+                                    d.get("BusType") or "", d.get("PartitionStyle") or "",
+                                    d.get("HealthStatus") or "", d.get("SerialNumber") or ""),
+                            tags=(tag,))
+            self.rsc_disks[iid] = d
+        self.status["rescue"].set(f"{len(disks)} disk(s) - {time.strftime('%H:%M:%S')}")
+        missing = ("\n\nIf the disk you are looking for is NOT in this list, it is not answering on the "
+                   "bus. Windows Setup, Disk Management and every recovery tool see exactly the same "
+                   "nothing - press 'Try to revive it'.")
+        self._rescue_say("Read-only: nothing was written to any disk." + missing, "", clear=True)
+
+    def _rescue_sel(self):
+        sel = self.rsc_tv.selection()
+        if not sel or sel[0] not in self.rsc_disks:
+            messagebox.showinfo(APP, "Select a disk in the list first.")
+            return None
+        return self.rsc_disks[sel[0]]
+
+    def _rescue_explain(self):
+        sel = self.rsc_tv.selection()
+        if not sel or sel[0] not in self.rsc_disks:
+            return
+        d = self.rsc_disks[sel[0]]
+        state, meaning, can = RES.verdict(d)
+        self._rescue_say(f"Disk {d.get('Number')}  {d.get('FriendlyName') or ''}\n\n{meaning}\n\n{can}",
+                         "crit" if state == "locked" else "", clear=True)
+        if state == "locked":
+            for title, text in RES.revive_steps(d):
+                self._rescue_say(f"\n{title}\n  " + text.replace("\n", "\n  "))
+
+    def _rescue_revive(self):
+        """Everything software can try, in order, re-checking after each step. It stops the moment the disk
+        appears with a real size - and says so plainly when it has run out of things to try."""
+        def work(out, stop):
+            done = set(self.rsc_done)
+            while True:
+                stage = RES.next_stage(done, False)
+                if stage is None:
+                    break
+                if stage == "rescan":
+                    out("\nStep 1 - asking Windows to look again", "h")
+                    for cmd, what in RES.rescan_commands():
+                        out(f"  {what}")
+                        self._rescue_ps(cmd, 120)
+                elif stage == "controller":
+                    out("\nStep 2 - resetting the disk controller (the link is dropped and brought back; "
+                        "nothing on any disk is changed)", "h")
+                    script = "\n".join(c for c, _ in RES.controller_reset_commands())
+                    self._rescue_ps(script, 180)
+                    out("  done")
+                elif stage == "power":
+                    out("\nStep 3 - this part needs you; software cannot cut power to a SATA port", "h")
+                    for s in RES.power_steps():
+                        out("  * " + s, "warn")
+                    done.add(stage)
+                    self.rsc_done = done
+                    out("\nDo those, then press 'Look at the disks' again. If it appears, press "
+                        "'Try to revive it' once more and it will go on to the last step.", "warn")
+                    return
+                elif stage == "linux":
+                    out("\nStep 4 - the last thing software can do, and it is not Windows", "h")
+                    for title, text in RES.linux_plan():
+                        out(f"\n  {title}\n    " + text.replace("\n", "\n    "))
+                    out("\nThat is the end of what any software can do from here.", "crit")
+                    done.add(stage)
+                    self.rsc_done = done
+                    return
+                done.add(stage)
+                if stop.is_set():
+                    return
+                try:
+                    now = self._rescue_disks()
+                except Exception:  # noqa: BLE001
+                    now = []
+                live = [d for d in now if int(d.get("Size") or 0) > 0]
+                out(f"  -> {len(now)} disk(s) seen, {len(live)} reporting a real size")
+                self.q.put(("rescue", self._rescue_look, "call"))
+                if len(live) > len(
+                        [d for d in self.rsc_disks.values() if int(d.get("Size") or 0) > 0]):
+                    out("\nA disk has come back. Image it BEFORE anything else touches it.", "ok")
+                    return
+            self.rsc_done = done
+        self.start("rescue", work)
+
+    def _rescue_image(self):
+        d = self._rescue_sel()
+        if not d:
+            return
+        size = int(d.get("Size") or 0)
+        if not size:
+            messagebox.showinfo(APP, "This disk reports no size, so there is nothing to read. Use "
+                                     "'Try to revive it' first.")
+            return
+        dst = filedialog.asksaveasfilename(
+            title="Save the image on a DIFFERENT, healthy drive", defaultextension=".img",
+            initialfile=f"disk{d.get('Number')}.img", filetypes=[("Disk image", "*.img")])
+        if not dst:
+            return
+        free = 0
+        try:
+            free = __import__("shutil").disk_usage(os.path.dirname(dst) or ".").free
+        except OSError:
+            pass
+        if free and free < size:
+            messagebox.showerror(APP, f"That drive has {free / (1 << 30):.0f} GB free; the image needs "
+                                      f"{size / (1 << 30):.0f} GB. Choose somewhere else.")
+            return
+
+        def work(out, stop):
+            out(f"Copying disk {d.get('Number')} ({size / (1 << 30):.0f} GB) to {dst}", "h")
+            out("Read-only on the source. A spot that cannot be read is retried in small pieces and then "
+                "left blank, so everything after it stays at its correct place in the image.\n")
+            last = [0.0]
+
+            def prog(done, total, bad):
+                if time.time() - last[0] < 2:
+                    return
+                last[0] = time.time()
+                pct = 100.0 * done / max(1, total)
+                self.q.put(("rescue", f"{pct:.1f}%  -  {done >> 20} MB of {total >> 20} MB"
+                                      f"{'  (' + str(bad >> 10) + ' KB unreadable)' if bad else ''}",
+                            "status"))
+            with open(rf"\\.\PHYSICALDRIVE{int(d['Number'])}", "rb") as src, open(dst, "wb") as out_f:
+                res = RES.read_image(src, out_f, size, on_progress=prog, should_stop=stop.is_set)
+            out("\n" + RES.summary(res, size), "ok" if not res["bad_bytes"] else "warn")
+            out("\nNow press 'Recover files from an image...' and choose this file. The disk itself is not "
+                "needed any more.", "ok")
+        self.start("rescue", work)
+
+    def _rescue_recover(self):
+        img = filedialog.askopenfilename(title="The image file", filetypes=[("Disk image", "*.img *.dd *.raw"),
+                                                                            ("All files", "*.*")])
+        if not img:
+            return
+        out_dir = filedialog.askdirectory(title="Where to put the recovered files (on a healthy drive)")
+        if not out_dir:
+            return
+
+        def work(out, stop):
+            out(f"Scanning {os.path.basename(img)} for photos and documents", "h")
+            out("Names and folders are gone - files come out as 000001.jpg, 000002.pdf and so on. Open them "
+                "to see what is what.\n")
+            last = [0.0]
+
+            def prog(done, total, n):
+                if time.time() - last[0] < 2:
+                    return
+                last[0] = time.time()
+                self.q.put(("rescue", f"{100.0 * done / max(1, total):.1f}%  -  {n} files so far", "status"))
+            res = CRV.carve(img, out_dir, on_progress=prog, should_stop=stop.is_set)
+            out("\n" + CRV.summary(res), "ok" if res["found"] else "warn")
+            if res["found"]:
+                out(f"\nThey are in: {out_dir}")
+        self.start("rescue", work)
+
+    def _rescue_usable(self):
+        """The destructive step. Locked behind the disk's own serial number, never offered for the disk
+        Windows runs from, and - unless the files have been given up on - only after an image exists."""
+        d = self._rescue_sel()
+        if not d:
+            return
+        if RES.is_protected(d):
+            messagebox.showerror(APP, "That is the disk Windows is running from. This tool will not touch it.")
+            return
+        serial = (d.get("SerialNumber") or "").strip()
+        if not serial:
+            messagebox.showerror(APP, "This disk does not report a serial number, so there is no safe way "
+                                      "to be sure which disk you mean. Not continuing.")
+            return
+        if not int(d.get("Size") or 0):
+            messagebox.showinfo(APP, "This disk reports no size. Windows cannot format what it cannot "
+                                     "address - use 'Try to revive it' first; for a locked SSD the step "
+                                     "that works is the Linux secure erase it shows you.")
+            return
+        if not self.var_nodata.get():
+            if not messagebox.askyesno(APP, "Everything on this disk will be destroyed, and nothing here "
+                                            "can bring it back.\n\nIf there are files you want, press No, "
+                                            "save an image first and recover from it.\n\nContinue anyway?"):
+                return
+        typed = simpledialog.askstring(
+            APP, f"Disk {d.get('Number')}  {d.get('FriendlyName') or ''}\n\nType this disk's serial number "
+                 f"exactly to confirm:\n\n{serial}", parent=self.app)
+        cmds = RES.make_usable_commands(d, typed or "", deep=bool(self.var_deep.get()))
+        if not cmds:
+            self._rescue_say("The serial did not match, so nothing was done.", "warn", clear=True)
+            return
+
+        def work(out, stop):
+            out(f"Disk {d.get('Number')} - {d.get('FriendlyName') or ''}", "h")
+            if self.var_deep.get():
+                out("Deep clean: zeros are written over the whole disk. Roughly a minute per 10 GB - a "
+                    "500 GB disk takes about an hour. Leave it running.\n", "warn")
+            for c in cmds:
+                out("  " + c)
+                res = self._rescue_ps(c, 60 * 180)
+                if res.strip():
+                    out("    " + res.strip().replace("\n", "\n    "))
+                if stop.is_set():
+                    return
+            out("\nDone. Press 'Look at the disks' - it should now show a partition and a drive letter.", "ok")
+            self.q.put(("rescue", self._rescue_look, "call"))
+        self.start("rescue", work)
