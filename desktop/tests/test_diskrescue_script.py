@@ -717,12 +717,68 @@ class BrijeshFalsePositives(unittest.TestCase):
         self.assertIn("PowerToys", prot)
 
 
+
+
+class TrulyOneFile(unittest.TestCase):
+    """Rakesh asked four times. NetworkDoctor.cmd is a batch/PowerShell hybrid: cmd reads the first lines,
+    PowerShell sees them as a comment, and every line of every script is plain readable text - so there is
+    one file, and an endpoint product can still scan all of it. No base64, no certutil."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "NetworkDoctor.cmd"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_nothing_is_encoded_or_unpacked(self):
+        # "certutil" appears once as a STRING the check looks for in suspicious scheduled tasks; what must
+        # not appear is this file calling it to unpack itself.
+        self.assertNotIn("certutil -f -decode", self.s)
+        self.assertNotIn("certutil -decode", self.s)
+        self.assertNotIn("FromBase64String", self.s)
+        self.assertNotIn("-EncodedCommand", self.s)
+        self.assertNotIn(":decode", self.s)
+
+    def test_the_hybrid_header_works_for_both_interpreters(self):
+        self.assertTrue(self.s.startswith("<# : "))      # cmd sees a label, PowerShell a comment block
+        head = self.s[:self.s.index("#>")]
+        self.assertIn("@echo off", head)
+        self.assertIn("RunAs", head)
+        self.assertIn("ScriptBlock]::Create", head)
+
+    def test_it_carries_all_three_scripts_verbatim(self):
+        for var, name in (("NdEvidence", "nd-evidence.ps1"), ("NdCheck", "nd-incident-check.ps1"),
+                          ("NdFix", "nd-breach-fix.ps1")):
+            with open(os.path.join(self.d, name), encoding="utf-8") as f:
+                body = f.read()
+            self.assertIn("$%s = @'" % var, self.s)
+            self.assertIn(body.strip()[:200], self.s, name)
+
+    def test_the_five_steps_run_in_the_safe_order(self):
+        order = [self.s.index("Banner %d " % n) for n in range(1, 6)]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('Run "fix.ps1" "-WhatIf"', self.s)      # plan before removal
+        self.assertLess(self.s.index('Run "fix.ps1" "-WhatIf"'), self.s.rindex('Run "fix.ps1"'))
+
+    def test_it_uses_whichever_powershell_exists(self):
+        self.assertIn("Get-Command powershell", self.s)
+        self.assertIn("Get-Command pwsh", self.s)
+        self.assertNotIn("& powershell @a", self.s)
+
+    def test_it_installs_the_agent_when_there_is_none(self):
+        self.assertIn('schtasks /Query /TN "NetworkDoctor Agent"', self.s)
+        self.assertIn("install-agent.cmd", self.s)
+
+    def test_it_names_the_one_file_to_send(self):
+        self.assertIn('"NetworkDoctor-" + $env:COMPUTERNAME + ".txt"', self.s)
+        self.assertIn("ONE file to send", self.s)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
               ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs, PlainVersion,
               HeadersActuallyPrint, SaveNeverLosesThePrimaryPath, AgentGetsInstalledNotJustUpdated,
-              BrijeshFalsePositives):
+              BrijeshFalsePositives, TrulyOneFile):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 
