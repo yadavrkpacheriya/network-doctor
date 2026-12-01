@@ -1488,3 +1488,12 @@ Read every agent file on rakesh-it. Findings:
   only allowed System32/SysWOW64. nd_rogue.OWN_HOME + the same guard in the agent's Scan-Rogue.
 - Tests: TheRealExplorerIsNotRogue (3). 1466 pass, selftest ERRORS: 0.
 
+## 2026-12-01 18:30 - Tally server whitelisted (app 7.2 / agent 2.3.5)
+103.155.204.191:9853 confirmed by Rakesh as the hosted Tally server: RAHUL-ACCOUNTS, BRIJESH, Raj Kapoor
+(DESKTOP-M4QT7AO) and SANDEEP (accounts; agent to be installed 2 Dec) all reach it with mstsc.
+- `nd_rogue.KNOWN_IPS` and the agent's `$knownIps`: a connection to a confirmed address never adds to a
+  score. It excuses the ADDRESS, not the program - a planted binary talking to it still scores on its own
+  evidence (test proves it).
+- Tests: AddressesItHasConfirmed (4). 1470 pass, selftest ERRORS: 0.
+- Open: SANDEEP accounts PC has no agent yet - install tomorrow.
+

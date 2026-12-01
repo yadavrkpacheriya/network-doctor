@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -377,6 +377,9 @@ function Scan-Rogue {
                   "rundll32.exe","smss.exe","wininit.exe","dllhost.exe","sihost.exe","ctfmon.exe",
                   "audiodg.exe","fontdrvhost.exe","runtimebroker.exe","searchindexer.exe")
     $pools = @(3333,4444,5555,7777,8888,9999,14433,45700)
+    # Addresses IT has confirmed, so an ordinary business tool is never scored as a rogue. 103.155.204.191
+    # is the hosted Tally server that the accounts PCs reach by Remote Desktop (Rakesh, 1 Dec).
+    $knownIps = @("103.155.204.191")
     $conns = @{}
     foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
         $r = "$($c.RemoteAddress)"
@@ -425,11 +428,13 @@ function Scan-Rogue {
         } catch {}
         foreach ($c in @($conns[[int]$p.ProcessId])) {
             if (-not $c) { continue }
+            if ($knownIps -contains $c[0]) { continue }     # confirmed by IT - see $knownIps above
             $nameBehind = ""
             try { $nameBehind = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
             if (-not $nameBehind) { $score += 2; $why += "it talks to $($c[0]) with no name behind that address"; break }
         }
         foreach ($c in @($conns[[int]$p.ProcessId])) {
+            if ($c -and $knownIps -contains $c[0]) { continue }
             if ($c -and $pools -contains $c[1]) { $score += 1; $why += "it talks on port $($c[1]), used by mining pools"; break }
         }
         if ($score -ge 3) {

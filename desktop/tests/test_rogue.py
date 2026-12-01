@@ -154,3 +154,28 @@ class TheRealExplorerIsNotRogue(unittest.TestCase):
     def test_a_fake_system32_name_in_windows_root_is_still_caught(self):
         score, _ = R.judge({"name": "svchost.exe", "path": r"C:\Windows\svchost.exe"})
         self.assertGreaterEqual(score, 3)
+
+
+class AddressesItHasConfirmed(unittest.TestCase):
+    """Rakesh, 1 Dec: 103.155.204.191:9853 is the hosted Tally server four accounts PCs connect to."""
+
+    def test_the_tally_server_is_on_the_list(self):
+        self.assertIn("103.155.204.191", R.KNOWN_IPS)
+
+    def test_a_known_address_never_scores(self):
+        score, why = R.judge({"name": "mstsc.exe", "path": r"C:\Windows\System32\mstsc.exe",
+                              "signed": True,
+                              "conns": [{"ip": "103.155.204.191", "port": 9853, "name": ""}]})
+        self.assertEqual(score, 0, why)
+
+    def test_an_unknown_bare_address_still_scores(self):
+        score, _ = R.judge({"name": "mstsc.exe", "path": r"C:\Windows\System32\mstsc.exe",
+                            "signed": True,
+                            "conns": [{"ip": "46.8.127.244", "port": 443, "name": ""}]})
+        self.assertGreaterEqual(score, 2)
+
+    def test_a_known_address_does_not_excuse_the_program_itself(self):
+        score, _ = R.judge({"name": "find.exe", "gone": True, "signed": False,
+                            "path": r"C:\ProgramData\VirtuContainer-c4567f6c-5bd7-450e-8242-ba62e8d3c8a6\find.exe",
+                            "conns": [{"ip": "103.155.204.191", "port": 9853, "name": ""}]})
+        self.assertGreaterEqual(score, 5)

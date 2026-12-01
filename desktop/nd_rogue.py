@@ -34,6 +34,13 @@ OWN_HOME = {
     "explorer.exe": ("\\windows\\explorer.exe",),
 }
 
+# Addresses IT has confirmed. A connection to one of these never counts towards a score, and reports name it
+# instead of calling it unknown. Rakesh, 1 Dec: 103.155.204.191:9853 is the hosted Tally server that
+# RAHUL-ACCOUNTS, BRIJESH, Raj Kapoor and SANDEEP all reach with Remote Desktop.
+KNOWN_IPS = {
+    "103.155.204.191": "Tally remote desktop server (confirmed by IT, 1 Dec 2026)",
+}
+
 # Folders a program may legitimately run from. Anything else is worth a point.
 GOOD_PLACES = ("\\windows\\", "\\program files\\", "\\program files (x86)\\")
 ODD_PLACES = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\\", "\\$recycle.bin\\",
@@ -90,10 +97,14 @@ def judge(proc):
     except (TypeError, ValueError):
         pass
     for c in proc.get("conns") or ():
+        if str(c.get("ip") or "") in KNOWN_IPS:
+            continue
         if not (c.get("name") or "").strip():
             hits.append(("bare_ip", f"it talks to {c.get('ip')} with no name behind that address"))
             break
     for c in proc.get("conns") or ():
+        if str(c.get("ip") or "") in KNOWN_IPS:
+            continue
         if int(c.get("port") or 0) in POOL_PORTS:
             hits.append(("odd_port", f"it talks on port {c.get('port')}, used by mining pools"))
             break
