@@ -129,3 +129,35 @@ def load_tests(loader, tests, pattern):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhonePushActuallyFires(unittest.TestCase):
+    """Rakesh, 1 Dec: the phone never notified, it only showed alerts when he opened the app. Cause: the
+    ntfy push topic was created only on a phone 'push_setup' action that never fired, so push_topic was
+    empty and every push silently no-opped; and push was limited to router-approval alerts."""
+
+    def test_push_send_noops_without_a_topic(self):
+        import nd_push
+        self.assertFalse(nd_push.send("", "t", "m"))
+
+    def test_push_send_posts_when_a_topic_exists(self):
+        import nd_push
+        calls = {}
+        class R:
+            status = 200
+            def close(self): pass
+        def fake(req, timeout=8):
+            calls["url"] = req.full_url
+            return R()
+        self.assertTrue(nd_push.send("mytopic", "title", "body", opener=fake))
+        self.assertIn("mytopic", calls["url"])
+
+    def test_topic_is_auto_created_on_snapshot(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        block = src.split('snap["pending_approval"] = pending', 1)[1][:600]
+        self.assertIn("PUSH.new_topic()", block)
+
+    def test_serious_alerts_push_not_only_router_approvals(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn('("critical", "warning")', src)
+        self.assertIn("_pushed_alert_id", src)

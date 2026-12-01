@@ -1,4 +1,12 @@
-## Network Doctor 7.3
+## Network Doctor 7.4
+
+### Phone notifications now actually reach your phone
+Background push had never worked: the ntfy topic it needs was only created when the phone sent a
+setup action that never fired, so every push silently did nothing and alerts showed only when you
+opened the app. The PC now creates the topic automatically, and serious alerts (a rogue process, a
+wrong-password login on the router, a camera that stopped answering) push to the phone too - not only
+router approvals.
+
 
 ### Agent updates no longer need the Windows share
 The shared folder has never worked on this network - even the IT PC could not reach its own

@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.3"
+VERSION = "7.4"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4982,6 +4982,30 @@ class App(tk.Tk):
             first = AL.explain(pend[0]["text"], pend[0]["sev"], self.lip, self.gw, self.net)["title"]
             threading.Thread(target=lambda: PUSH.approval_push(topic, n, first), daemon=True).start()
 
+        # Also push NEW serious alerts that are not router-approval items - a critical/high alert (a rogue
+        # process on a PC, a wrong-password login on the router, a camera that stopped answering) should buzz
+        # the phone too, not only sit in the list (Rakesh, 1 Dec). Debounced by the newest alert id we have
+        # already pushed, so a quiet network never re-sends and a busy one sends at most one summary per flush.
+        try:
+            serious = [x for x in self.alert_log.recent(60)
+                       if x.get("status") == "open" and x.get("approval") != "rejected"
+                       and str(x.get("sev", "")).lower() in ("critical", "warning")]
+        except Exception:  # noqa: BLE001
+            serious = []
+        if serious:
+            newest = serious[0].get("id")
+            if newest and newest != getattr(self, "_pushed_alert_id", None):
+                self._pushed_alert_id = newest
+                hi = serious[0]
+                title = AL.explain(hi["text"], hi["sev"], self.lip, self.gw, self.net)["title"]
+                body = (title if len(serious) == 1
+                        else "%s (+%d more alert(s))" % (title, len(serious) - 1))
+                import nd_push as PUSH
+                threading.Thread(
+                    target=lambda t=topic, b=body: PUSH.send(t, "Network Doctor alert", b,
+                                                             priority="high", tag="rotating_light"),
+                    daemon=True).start()
+
     # 3.24.1 and earlier waited for the same alert to repeat 5 times before touching it - safe with no
     # undo, but on a network with many DIFFERENT one-off alerts (a different camera each time) that
     # threshold was effectively never reached, so auto-fix looked "blank" despite real fixable alerts
@@ -7290,7 +7314,20 @@ class App(tk.Tk):
                                 "title": r["title"], "text": x["text"], "fix": fx[0]["label"],
                                 "why": r["why"], "ip": x.get("ip", "")})
         snap["pending_approval"] = pending
-        snap["push_topic"] = self._settings().get("push_topic", "")   # phone subscribes to this ntfy topic
+        # Background phone push: the topic used to be created ONLY when the phone sent a push_setup action,
+        # which never fired for Rakesh - so push_topic stayed empty and every push silently no-opped (Rakesh,
+        # 1 Dec: "phone does not notify, it just shows when I open the app"). Create it here on first snapshot
+        # so the phone always has a real topic to subscribe to, with no manual setup step.
+        st = self._settings()
+        if not st.get("push_topic"):
+            try:
+                import nd_push as PUSH
+                st["push_topic"] = PUSH.new_topic()
+                st.setdefault("push_enabled", True)
+                self._save_settings()
+            except Exception:  # noqa: BLE001 - push is best-effort, never block the snapshot
+                pass
+        snap["push_topic"] = st.get("push_topic", "")   # phone subscribes to this ntfy topic
         snap["fixes"] = [{"id": e["id"], "kind": e["kind"], "title": e["title"], "mac": e.get("mac"),
                           "ip": e.get("ip"), "status": e["status"], "at": e["at"], "note": e.get("note", ""),
                           "undoable": bool(e.get("undo_cmd"))}

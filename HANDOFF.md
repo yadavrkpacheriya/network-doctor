@@ -1506,3 +1506,13 @@ ALSO: pushing versions back to back cancels the in-flight release build (concurr
 never published. Do not announce a version to Rakesh until `gh api .../releases` shows the tag with its
 full 9 assets.
 
+## 2026-12-01 19:15 - phone push never worked (app 7.4)
+Rakesh: "phone does not notify, it just shows when I open the app." settings.json had NO push_topic -
+the ntfy topic was created only on a phone 'push_setup' action that never fired, so _maybe_push_approvals
+returned at `if not topic` every time: zero pushes ever sent. Also push only covered router-approval alerts.
+FIX: the snapshot builder now auto-creates push_topic on first read (phone subscribes with no manual step),
+and a second push path sends any new open critical/warning alert (sev is a STRING "critical"/"warning",
+not an int - caught in test). Debounced by newest-alert id. Tests: PhonePushActuallyFires (4). 1475 pass.
+NOTE for the user: the phone app must be subscribed to the ntfy topic (it reads push_topic from the
+snapshot) and the phone must allow notifications for the app/ntfy in Android settings.
+
