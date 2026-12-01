@@ -1497,3 +1497,12 @@ Read every agent file on rakesh-it. Findings:
 - Tests: AddressesItHasConfirmed (4). 1470 pass, selftest ERRORS: 0.
 - Open: SANDEEP accounts PC has no agent yet - install tomorrow.
 
+## 2026-12-01 18:35 - release notes were stale since 3.99.0 (app 7.3)
+Rakesh's update prompt offered 7.0 while showing 3.99.0's notes: `desktop/RELEASE_NOTES.md` is what the
+workflow publishes as the release body (body_path) and it had not been updated in dozens of versions.
+Rewritten for the work done today, and a test now REFUSES a build whose notes do not open with the
+version in NetworkDoctor.py - so the two can never drift again.
+ALSO: pushing versions back to back cancels the in-flight release build (concurrency), which is why v7.1
+never published. Do not announce a version to Rakesh until `gh api .../releases` shows the tag with its
+full 9 assets.
+

@@ -1043,3 +1043,17 @@ class OneCumulativeFilePerPc(unittest.TestCase):
         self.assertTrue(nd_agentdrop.valid_name("NetworkDoctor-RUBI-QC.txt"))
         self.assertFalse(nd_agentdrop.valid_name("NetworkDoctor-RAKESH-IT.json"))
         self.assertFalse(nd_agentdrop.valid_name("../NetworkDoctor-X.txt"))
+
+
+class ReleaseNotesMatchTheRelease(unittest.TestCase):
+    """Rakesh, 1 Dec: the update prompt offered 7.0 while showing 3.99.0's notes. RELEASE_NOTES.md is
+    what the published release carries, and it had not been touched in dozens of versions."""
+
+    def test_the_notes_name_the_version_being_shipped(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        notes = open(os.path.join(here, "RELEASE_NOTES.md"), encoding="utf-8").read()
+        app = open(os.path.join(here, "NetworkDoctor.py"), encoding="utf-8").read()
+        version = re.search(r'^VERSION = "([0-9.]+)"', app, re.M).group(1)
+        first = notes.strip().splitlines()[0].strip()
+        self.assertEqual(first, "## Network Doctor " + version,
+                         "RELEASE_NOTES.md must open with the version it ships with")
