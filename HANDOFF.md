@@ -1477,3 +1477,14 @@ each scan so old and new data live together and he uploads nothing by hand.
 - Tests: OneVisibleFolderForEveryReport (7), OneCumulativeFilePerPc (6). 1463 pass, selftest ERRORS: 0.
 - Note: `Want` (IT asking a PC to do a job) still goes through the dead share - move it to the LAN port next.
 
+## 2026-12-01 18:25 - sweep of all 9 PCs + explorer.exe false positive (app 7.1 / agent 2.3.4)
+Read every agent file on rakesh-it. Findings:
+- find.exe / 46.8.127.244 on RAHUL-ACCOUNTS: last connection 12:23:49, last health row 14:01:06, nothing
+  since. The breach-fix run killed it. No other PC has ever contacted that address.
+- No PC other than RAHUL-ACCOUNTS shows any loader-family name.
+- mstsc on RAHUL-ACCOUNTS holds an all-day Remote Desktop session OUT to 103.155.204.191:9853 (single
+  target, 301 sightings). Needs Rakesh to confirm whose server that is.
+- BUG FIXED: the disguise rule flagged the genuine C:\Windows\Explorer.EXE on all 9 PCs, hourly, because it
+  only allowed System32/SysWOW64. nd_rogue.OWN_HOME + the same guard in the agent's Scan-Rogue.
+- Tests: TheRealExplorerIsNotRogue (3). 1466 pass, selftest ERRORS: 0.
+

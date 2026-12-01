@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -398,7 +398,11 @@ function Scan-Rogue {
             $score += 4; $why += "its file has been deleted from disk while it is still running"
         }
         $nm = "$($p.Name)".ToLower()
-        if ($sysNames -contains $nm -and $low -notlike "*\system32\*" -and $low -notlike "*\syswow64\*") {
+        # A few Windows names do NOT live in System32 - Explorer sits directly in C:\Windows. Without this
+        # the genuine Explorer was raised as a warning on every PC, every hour (Rakesh, 1 Dec).
+        $atHome = ($nm -eq "explorer.exe" -and $low -like "*\windows\explorer.exe")
+        if ($sysNames -contains $nm -and -not $atHome `
+                -and $low -notlike "*\system32\*" -and $low -notlike "*\syswow64\*") {
             $score += 3; $why += "it uses the name of a Windows program ($nm) but does not run from Windows' own folder"
         }
         $odd = ($low -like "*\programdata\*" -or $low -like "*\appdata\*" -or $low -like "*\temp\*" -or

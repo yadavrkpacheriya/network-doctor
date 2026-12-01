@@ -28,6 +28,12 @@ SYSTEM_NAMES = {
     "smss.exe", "wininit.exe", "dllhost.exe", "sihost.exe", "ctfmon.exe", "audiodg.exe", "lsm.exe",
     "msdtc.exe", "wuauclt.exe", "searchindexer.exe", "fontdrvhost.exe", "runtimebroker.exe",
 }
+# A few of those names do NOT live in System32 - Explorer sits directly in C:\Windows. Without this the
+# genuine Windows Explorer was flagged on every PC, every hour (Rakesh, 1 Dec: a "warning" on all 9).
+OWN_HOME = {
+    "explorer.exe": ("\\windows\\explorer.exe",),
+}
+
 # Folders a program may legitimately run from. Anything else is worth a point.
 GOOD_PLACES = ("\\windows\\", "\\program files\\", "\\program files (x86)\\")
 ODD_PLACES = ("\\programdata\\", "\\appdata\\", "\\temp\\", "\\users\\public\\", "\\$recycle.bin\\",
@@ -67,7 +73,9 @@ def judge(proc):
 
     if proc.get("gone"):
         hits.append(("gone", "its file has been deleted from disk while it is still running"))
-    if name in SYSTEM_NAMES and path and not ("\\system32\\" in path or "\\syswow64\\" in path):
+    at_home = any(path.endswith(h) for h in OWN_HOME.get(name, ()))
+    if name in SYSTEM_NAMES and path and not at_home \
+            and not ("\\system32\\" in path or "\\syswow64\\" in path):
         hits.append(("disguise", f"it uses the name of a Windows program ({name}) but does not run from "
                                  f"Windows' own folder"))
     if path and any(p in path for p in ODD_PLACES) and not any(g in path for g in GOOD_PLACES):

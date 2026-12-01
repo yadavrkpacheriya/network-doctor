@@ -135,3 +135,22 @@ def load_tests(loader, tests, pattern):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheRealExplorerIsNotRogue(unittest.TestCase):
+    """Rakesh, 1 Dec: every one of the 9 PCs was raising a warning about explorer.exe. The genuine
+    Windows Explorer lives in C:\\Windows, not System32, so the disguise rule fired on all of them."""
+
+    def test_windows_own_explorer_scores_zero(self):
+        for p in (r"C:\Windows\Explorer.EXE", r"C:\WINDOWS\explorer.exe", r"c:\windows\Explorer.exe"):
+            score, why = R.judge({"name": "explorer.exe", "path": p, "signed": True})
+            self.assertEqual(score, 0, f"{p} -> {why}")
+
+    def test_an_explorer_somewhere_else_is_still_caught(self):
+        score, _ = R.judge({"name": "explorer.exe", "gone": True,
+                                   "path": r"C:\ProgramData\Xyz-1234\explorer.exe", "signed": False})
+        self.assertGreaterEqual(score, 5)
+
+    def test_a_fake_system32_name_in_windows_root_is_still_caught(self):
+        score, _ = R.judge({"name": "svchost.exe", "path": r"C:\Windows\svchost.exe"})
+        self.assertGreaterEqual(score, 3)
