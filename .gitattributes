@@ -7,3 +7,6 @@ endpoint/*.cmd text eol=lf
 # generated, self-contained file run straight from a pen drive, and it relies on labels and goto, which
 # cmd.exe can mis-handle in an LF-only batch file. It keeps its CRLF exactly as generated.
 endpoint/NetworkDoctor-Rescue.cmd -text
+
+# the evidence collector is generated too, and relies on labels/goto
+endpoint/NetworkDoctor-Evidence.cmd -text

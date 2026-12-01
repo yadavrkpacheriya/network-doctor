@@ -363,10 +363,72 @@ class ProtectedFromItself(unittest.TestCase):
         self.assertIn("if (-not $path) { return $true }", self.s)
 
 
+
+
+class EvidenceCollector(unittest.TestCase):
+    """One pen-drive file that gathers the dated record and the local traces into one report to send on.
+    Rakesh, 1 Dec: "which can get everything at once and make a file at same folder"."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-evidence.ps1"), encoding="utf-8") as f:
+            self.ps = f.read()
+        with open(os.path.join(self.d, "NetworkDoctor-Evidence.cmd"), encoding="utf-8") as f:
+            self.cmd = f.read()
+
+    def test_it_changes_nothing(self):
+        for bad in ("Remove-Item", "Stop-Process", "Set-ItemProperty", "Unregister-", "sc.exe delete",
+                    "Move-Item", "netsh advfirewall"):
+            self.assertNotIn(bad, self.ps)
+
+    def test_it_reads_the_agents_own_month_files(self):
+        self.assertIn('conn-$Pc-*.csv', self.ps)
+        self.assertIn("central.txt", self.ps)          # finds the share without being told
+        self.assertIn("Import-Csv", self.ps)
+
+    def test_it_summarises_and_also_keeps_every_line(self):
+        self.assertIn("Group-Object process, remote_ip, remote_port", self.ps)
+        self.assertIn("-- By day", self.ps)
+        self.assertIn("this is the evidence", self.ps)
+
+    def test_it_learns_new_names_from_quarantine(self):
+        # so it keeps working for the next one without being edited
+        self.assertIn("$quarRoot", self.ps)
+        self.assertIn("$SUSPECT += $n", self.ps)
+
+    def test_it_states_that_byte_counts_do_not_exist(self):
+        low = self.ps.lower()
+        self.assertIn("never how many bytes", low)
+        self.assertIn("sophos central", low)
+
+    def test_it_checks_the_report_really_saved(self):
+        self.assertIn("-ErrorAction Stop", self.ps)
+        self.assertIn("COULD NOT SAVE", self.ps)
+        self.assertIn('GetFolderPath("Desktop")', self.ps)
+
+    def test_the_payload_decodes_back_to_the_script(self):
+        import base64
+        b64 = "".join(re.findall(r"^#EVID#(.*)$", self.cmd, re.M))
+        self.assertEqual(base64.b64decode(b64).decode("utf-8"), self.ps)
+
+    def test_the_launcher_strips_the_trailing_backslash(self):
+        self.assertIn('if "%ND_OUT:~-1%"=="\\" set "ND_OUT=%ND_OUT:~0,-1%"', self.cmd)
+        self.assertIn('-OutDir "%ND_OUT%"', self.cmd)
+        self.assertNotIn('-OutDir "%~dp0"', self.cmd)
+
+    def test_it_is_crlf_and_the_decoder_follows_the_final_exit(self):
+        with open(os.path.join(self.d, "NetworkDoctor-Evidence.cmd"), "rb") as f:
+            b = f.read()
+        self.assertEqual(b.count(b"\n"), b.count(b"\r\n"))
+        label = re.search(r"^:decode\s*$", self.cmd, re.M)
+        self.assertIsNotNone(label)
+        self.assertLess(self.cmd.index("exit /b 0"), label.start())
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
-              ProtectedFromItself):
+              ProtectedFromItself, EvidenceCollector):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

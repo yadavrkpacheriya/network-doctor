@@ -1,3 +1,18 @@
+## NetworkDoctor-Evidence.cmd - one file, the whole dated record (1 Dec)
+
+Rakesh: "which can get everything at once and make a file at same folder which I can share with you".
+endpoint/nd-evidence.ps1 + tools/gen_evidence_cmd.py -> endpoint/NetworkDoctor-Evidence.cmd (13 KB, same
+base64 embedding as the rescue file). READ-ONLY, asserted by test.
+It finds the share by itself (central.txt), reads every conn-<PC>-<month>.csv, filters to the suspect names
+- and learns new ones from whatever sits in the quarantine folder, so it keeps working for the next
+incident without being edited - then prints three views: per program+address with first/last/sightings, per
+day, and every raw line. Then the local traces: AppData\Local\Programs, ProgramData random-name folders,
+the quarantine contents, Prefetch for each suspect, and current connections.
+It states in the report that these files hold no byte counts and that Sophos Central (~30 days) and router
+accounting are the only places a volume figure could still exist - rather than leaving a gap to be guessed.
+Verified against synthetic month files: matched find and opera_autoupdate, ignored chrome, grouped and
+dated correctly. 1235 tests pass.
+
 ## Root cause on RAHUL-ACCOUNTS: a loader, feeding since 26 May (1 Dec)
 
 The six GUID folders are dated one per month:
