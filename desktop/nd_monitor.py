@@ -974,6 +974,11 @@ class Monitor:
         self.exporters, self.log_sources = set(), set()
         self.sniffer_state = "starting..."
         self.gw_mac = None
+        # MACs confirmed to be legitimate network equipment (managed switches, APs) that answer ARP for the
+        # router IP. A TP-Link Easy Smart switch (e.g. ES216G) does this normally and was being flagged as an
+        # ARP-spoofing "hacking tool" on every scan (Rakesh, 1 Dec). The app fills this from its own inventory
+        # of category 'Network equipment'; a MAC in here never raises the spoof alert.
+        self.trusted_router_macs = set()
         self._state = {"storm": False, "gw_down": False}
         self.echo_tokens = {}
         self.lease_time = None
@@ -1221,7 +1226,7 @@ class Monitor:
                         mac = core.norm_mac(p[ARP].hwsrc)
                         if self.gw_mac is None:
                             self.gw_mac = mac
-                        elif mac != self.gw_mac:
+                        elif mac != self.gw_mac and mac not in self.trusted_router_macs:
                             spoof_seen[mac] += 1
                             if spoof_seen[mac] in (1, 50):
                                 self.event("critical", "Sniffer",

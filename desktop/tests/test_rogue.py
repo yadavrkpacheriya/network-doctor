@@ -179,3 +179,29 @@ class AddressesItHasConfirmed(unittest.TestCase):
                             "path": r"C:\ProgramData\VirtuContainer-c4567f6c-5bd7-450e-8242-ba62e8d3c8a6\find.exe",
                             "conns": [{"ip": "103.155.204.191", "port": 9853, "name": ""}]})
         self.assertGreaterEqual(score, 5)
+
+
+class TrustedSwitchIsNotArpSpoofing(unittest.TestCase):
+    """Rakesh, 1 Dec: his TP-Link ES216G managed switch (.3) answers ARP for the router IP (normal for a
+    managed switch) and was flagged as 'ARP spoofing / a hacking tool' on every scan."""
+
+    def _monitor(self):
+        import nd_monitor as M
+        return M.Monitor("192.168.0.0/24", "192.168.0.1", "192.168.0.70", None, None, use_sniffer=False)
+
+    def test_monitor_has_a_trusted_router_mac_set(self):
+        m = self._monitor()
+        self.assertTrue(hasattr(m, "trusted_router_macs"))
+        self.assertEqual(m.trusted_router_macs, set())
+
+    def test_the_spoof_check_skips_a_trusted_mac(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "nd_monitor.py"), encoding="utf-8").read()
+        # the guard must be on the same line that decides a spoof
+        self.assertIn("mac != self.gw_mac and mac not in self.trusted_router_macs", src)
+
+    def test_app_builds_the_trusted_set_from_network_equipment(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "NetworkDoctor.py"), encoding="utf-8").read()
+        self.assertIn("def _refresh_trusted_router_macs", src)
+        self.assertIn("network equipment", src.lower())

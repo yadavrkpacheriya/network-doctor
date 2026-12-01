@@ -1,3 +1,10 @@
+## Network Doctor 7.5
+
+### No more false "ARP spoofing" alarm from your own switch
+A managed switch (like the TP-Link ES216G) answers ARP for the router IP - that is normal - but it was
+being flagged as "ARP spoofing / a hacking tool" on every scan. Devices the app knows are network
+equipment are now trusted, so only a genuine impostor raises that alert.
+
 ## Network Doctor 7.4
 
 ### Phone notifications now actually reach your phone

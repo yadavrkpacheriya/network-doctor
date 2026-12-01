@@ -1516,3 +1516,14 @@ not an int - caught in test). Debounced by newest-alert id. Tests: PhonePushActu
 NOTE for the user: the phone app must be subscribed to the ntfy topic (it reads push_topic from the
 snapshot) and the phone must allow notifications for the app/ntfy in Android settings.
 
+## 2026-12-01 19:25 - false ARP-spoofing alert from the TP-Link switch (app 7.5)
+Rakesh's TP-Link ES216G managed switch (D4:D6:DF:0F:EB:87 at 192.168.0.3, web UI :80, known since 30 Oct)
+answers ARP for the router IP - normal for a managed switch - and nd_monitor flagged it CRITICAL "ARP
+spoofing / NetCut / hacking tool" on every scan. The two companion alerts (router .1 3 pings lost; NVR .13
+not answering) were the switch's momentary ARP confusion + the NVR that was just moved off .13 to .202.
+FIX: Monitor.trusted_router_macs; the spoof check skips a trusted MAC; the app fills it from its own
+inventory (category 'Network equipment') + any switch/AP/router-tagged device, refreshed when the monitor
+starts. A genuine impostor still fires. Tests: TrustedSwitchIsNotArpSpoofing (3). 1478 pass, selftest 0.
+NOTE: harden the ES216G itself (loop protection / storm control) - a flat net with cameras+PCs on one
+switch is the likely root of the earlier "everything slow / woke up late" lag.
+

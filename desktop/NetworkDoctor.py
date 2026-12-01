@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.4"
+VERSION = "7.5"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2891,6 +2891,7 @@ class App(tk.Tk):
             lan = self.net
         self.mon = M.Monitor(lan, self.gw, self.lip, self.threat, self.orgs)
         self._mon_lan = lan
+        self._refresh_trusted_router_macs()
         if self.usage:
             self.mon.traffic.sink = self.usage.add_flow
             self.mon.on_dns = self._on_dns_line
@@ -5015,6 +5016,33 @@ class App(tk.Tk):
     # waiting up front.
     AUTO_FIX_AFTER = 1
     POLL_BUDGET = 40        # max queue messages handled per 100ms UI tick (keeps the window responsive)
+
+    def _refresh_trusted_router_macs(self):
+        """Tell the live monitor which MACs are legitimate network equipment (managed switches / APs), so a
+        switch that answers ARP for the router IP is never flagged as ARP spoofing / a hacking tool. Taken
+        from this PC's own device inventory (category = Network equipment) plus any MAC the user tagged as a
+        switch/AP. Rakesh, 1 Dec: TP-Link ES216G at .3 was raising a false 'ARP spoofing' alert every scan."""
+        mon = getattr(self, "mon", None)
+        if not mon:
+            return
+        trusted = set()
+        try:
+            for d in (self.db.get("devices") or {}).values():
+                cat = (d.get("category") or "").lower()
+                if "network equipment" in cat or "switch" in cat or "access point" in cat or cat.startswith("router"):
+                    for m in ([d.get("mac")] + list((d.get("macs") or []))):
+                        if m:
+                            trusted.add(core.norm_mac(m))
+            for mac, t in (self.db.get("tags") or {}).items():
+                k = (str(t.get("kind") or "") + " " + str(t.get("dept") or "")).lower()
+                if "switch" in k or "access point" in k or "router" in k or "ap" == k.strip():
+                    trusted.add(core.norm_mac(mac))
+        except Exception:  # noqa: BLE001 - never block monitor start over this
+            pass
+        try:
+            mon.trusted_router_macs = trusted
+        except Exception:  # noqa: BLE001
+            pass
 
     def _fix_history(self):
         return self._settings().setdefault("fix_history", [])
