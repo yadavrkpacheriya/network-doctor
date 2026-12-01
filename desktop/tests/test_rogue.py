@@ -1,0 +1,137 @@
+"""Catching a program that hides, before it has sat there for three hours.
+
+Rakesh, 1 Dec: "make sure breach will not happen again to any device again on network". The honest version
+of that is: this shape can no longer go unnoticed. These tests use the real case as the benchmark, and -
+just as importantly - every legitimate program on his network as the control.
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import nd_rogue as R  # noqa: E402
+
+AGENT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                     "endpoint", "networkdoctor-agent.ps1")
+
+REAL = {"name": "find.exe",
+        "path": r"C:\ProgramData\VirtuContainer-c4567f6c-5bd7-450e-8242-ba62e8d3c8a6\find.exe",
+        "gone": True, "signed": False, "cpu_share": 0.0,
+        "conns": [{"ip": "46.8.127.244", "port": 443, "name": ""}]}
+
+INNOCENT = [
+    ("Tally", {"name": "tally.exe", "path": r"C:\Program Files\TallyPrime\tally.exe", "gone": False,
+               "signed": True, "cpu_share": 0.3,
+               "conns": [{"ip": "103.1.2.3", "port": 9000, "name": "tally.in"}]}),
+    ("UltraViewer", {"name": "UltraViewer_Service.exe",
+                     "path": r"C:\Program Files (x86)\UltraViewer\UltraViewer_Service.exe", "gone": False,
+                     "signed": True, "cpu_share": 0.01,
+                     "conns": [{"ip": "1.2.3.4", "port": 443, "name": "ultraviewer.net"}]}),
+    ("the real find.exe", {"name": "find.exe", "path": r"C:\Windows\System32\find.exe", "gone": False,
+                           "signed": True, "cpu_share": 0.0, "conns": []}),
+    ("Sophos", {"name": "SSPService.exe", "path": r"C:\Program Files\Sophos\Sophos UI\SSPService.exe",
+                "gone": False, "signed": True, "cpu_share": 0.2, "conns": []}),
+    ("our own agent", {"name": "powershell.exe",
+                       "path": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                       "gone": False, "signed": True, "cpu_share": 0.02, "conns": []}),
+    ("Chrome", {"name": "chrome.exe", "path": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "gone": False, "signed": True, "cpu_share": 0.4,
+                "conns": [{"ip": "142.250.1.1", "port": 443, "name": "google.com"}]}),
+]
+
+
+class TheRealCase(unittest.TestCase):
+    def test_it_is_raised_as_critical(self):
+        score, why = R.judge(REAL)
+        self.assertGreaterEqual(score, R.CRITICAL)
+        self.assertEqual(R.severity(score), "critical")
+
+    def test_every_reason_is_named_in_plain_words(self):
+        _, why = R.judge(REAL)
+        joined = " ".join(why).lower()
+        for expect in ("deleted from disk", "name of a windows program", "folder where programs are not",
+                       "random name", "no maker's signature", "no name behind that address"):
+            self.assertIn(expect, joined)
+
+    def test_the_deleted_file_alone_is_already_a_warning(self):
+        only = {"name": "x.exe", "path": r"C:\Program Files\Thing\x.exe", "gone": True, "signed": True,
+                "cpu_share": 0, "conns": []}
+        self.assertEqual(R.severity(R.judge(only)[0]), "warning")
+
+
+class NoFalseAlarms(unittest.TestCase):
+    def test_nothing_legitimate_on_his_network_is_flagged(self):
+        for label, proc in INNOCENT:
+            score, why = R.judge(proc)
+            self.assertEqual(R.severity(score), "", f"{label} was flagged: {why}")
+
+    def test_an_installer_running_from_temp_is_not_enough_on_its_own(self):
+        setup = {"name": "setup.exe", "path": r"C:\Users\x\AppData\Local\Temp\setup.exe", "gone": False,
+                 "signed": True, "cpu_share": 0.5, "conns": []}
+        self.assertEqual(R.severity(R.judge(setup)[0]), "")
+
+    def test_a_portable_tool_in_appdata_is_not_enough_either(self):
+        tool = {"name": "notepad++.exe", "path": r"C:\Users\x\AppData\Local\Programs\npp\notepad++.exe",
+                "gone": False, "signed": True, "cpu_share": 0.1, "conns": []}
+        self.assertEqual(R.severity(R.judge(tool)[0]), "")
+
+
+class Reporting(unittest.TestCase):
+    def test_worst_first_and_quiet_ones_dropped(self):
+        rows = [dict(REAL, pc="rahul"), dict(INNOCENT[0][1], pc="rakesh")]
+        found = R.rows_to_findings(rows)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["pc"], "RAHUL")
+
+    def test_the_summary_says_which_pc(self):
+        found = R.rows_to_findings([dict(REAL, pc="rahul")])
+        self.assertIn("RAHUL", R.summary(found))
+        self.assertIn("No program is hiding", R.summary([]))
+
+    def test_the_advice_keeps_the_evidence(self):
+        a = R.advice({}).lower()
+        self.assertIn("unplug", a)
+        self.assertLess(a.index("unplug"), a.index("rescue"))     # cable first, tool second
+        self.assertIn("leave the pc", a)
+        self.assertIn("password", a)
+
+    def test_it_admits_what_it_cannot_see(self):
+        self.assertIn("camera", R.__doc__.lower())
+        self.assertIn("router", R.__doc__.lower())
+
+
+class AgentScoresTheSameWay(unittest.TestCase):
+    def setUp(self):
+        with open(AGENT, encoding="utf-8", errors="replace") as f:
+            self.s = f.read()
+
+    def test_the_agent_runs_it_at_start_and_every_few_minutes(self):
+        self.assertIn("Scan-Rogue          # and: is something hiding on this PC", self.s)
+        self.assertIn("if ($tick % 100 -eq 0) { Scan-Rogue }", self.s)
+
+    def test_the_agent_uses_the_same_points_and_thresholds(self):
+        fn = self.s[self.s.index("function Scan-Rogue"):self.s.index("function Scan-FileSystem")]
+        self.assertIn("$score += 4", fn)      # deleted file
+        self.assertIn("$score += 3", fn)      # disguise
+        self.assertIn("if ($score -ge 3)", fn)
+        self.assertIn('if ($score -ge 5) { "critical" }', fn)
+
+    def test_a_critical_find_is_sent_at_once(self):
+        fn = self.s[self.s.index("function Scan-Rogue"):self.s.index("function Scan-FileSystem")]
+        self.assertIn('if ($sev -eq "critical") { Sync-Http }', fn)
+
+    def test_the_agent_skips_windows_own_folders(self):
+        fn = self.s[self.s.index("function Scan-Rogue"):self.s.index("function Scan-FileSystem")]
+        self.assertIn('$low -like "*\\system32\\*"', fn)
+        self.assertIn("continue", fn)
+
+
+def load_tests(loader, tests, pattern):
+    s = unittest.TestSuite()
+    for c in (TheRealCase, NoFalseAlarms, Reporting, AgentScoresTheSameWay):
+        s.addTests(loader.loadTestsFromTestCase(c))
+    return s
+
+
+if __name__ == "__main__":
+    unittest.main()

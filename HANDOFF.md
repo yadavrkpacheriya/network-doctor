@@ -1,3 +1,22 @@
+## v6.5 + agent 2.2.0 - a hiding program cannot sit unnoticed any more (1 Dec)
+
+Rakesh: "make sure breach will not happen again to any device again on network" + "update the agent with
+this fix so that I can install agent on all systems".
+
+desktop/nd_rogue.py scores a running program on the signals the real one showed: file deleted while running
+(4), a Windows tool's name outside System32 (3), an unusual folder (2), a GUID folder name (2), no signature
+(1), a core held down (2), an outside address with no PTR (2), a mining-pool port (1). 5+ = critical, 3-4 =
+warning. Deliberately a score, not a rule: an installer does run from Temp.
+Benchmarked in tests/test_rogue.py: the real find.exe scores 14 with six named reasons; Tally, UltraViewer,
+the genuine find.exe, Sophos, Chrome, our own agent and a signed Temp installer all score below the
+threshold.
+Agent 2.2.0 Scan-Rogue does the same scoring on every PC at start and every ~5 min, emits Health-Row
+"rogue_program" and calls Sync-Http at once on a critical, so it reaches the app without waiting a cycle.
+nd_pchealth advice for that kind puts the cable first, the tool second, passwords third.
+
+Honest limit, stated in the module docstring and the tests: a phone, camera or TV runs nothing of ours, so
+nothing here sees inside it - for those the only signals are the router's.
+
 ## One-file pen-drive rescue (1 Dec)
 
 endpoint/NetworkDoctor-Rescue.cmd - built by tools/gen_rescue_cmd.py, which embeds nd-incident-check.ps1 and

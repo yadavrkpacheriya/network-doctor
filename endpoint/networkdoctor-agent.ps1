@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.1.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.2.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -364,6 +364,75 @@ function Disk-Check {
         $found++
     }
     return $found
+}
+
+function Scan-Rogue {
+    # Rakesh, 1 Dec: find.exe sat on RAHUL's PC for three hours and nothing said a word. This looks for that
+    # shape on every PC, every few minutes, and scores it the same way nd_rogue.py does on the app side:
+    # a Windows tool's name outside Windows, a folder no human named, a file deleted while still running, no
+    # signature, a core held down, an outside address with no name behind it. One signal alone is weak - an
+    # installer does run from Temp - so it is the total that raises the alarm, never a single rule.
+    $sysNames = @("find.exe","svchost.exe","csrss.exe","lsass.exe","winlogon.exe","services.exe",
+                  "explorer.exe","taskhost.exe","taskhostw.exe","spoolsv.exe","dwm.exe","conhost.exe",
+                  "rundll32.exe","smss.exe","wininit.exe","dllhost.exe","sihost.exe","ctfmon.exe",
+                  "audiodg.exe","fontdrvhost.exe","runtimebroker.exe","searchindexer.exe")
+    $pools = @(3333,4444,5555,7777,8888,9999,14433,45700)
+    $conns = @{}
+    foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+        $r = "$($c.RemoteAddress)"
+        if ($r -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)') { continue }
+        if (-not $conns.ContainsKey([int]$c.OwningProcess)) { $conns[[int]$c.OwningProcess] = @() }
+        $conns[[int]$c.OwningProcess] += ,@($r, [int]$c.RemotePort)
+    }
+    $now = Get-Date
+    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        $exe = "$($p.ExecutablePath)"
+        if (-not $exe) { continue }
+        $low = $exe.ToLower()
+        if ($low -like "*\windows\*" -and $low -notlike "*\windows\temp\*") {
+            if ($low -like "*\system32\*" -or $low -like "*\syswow64\*") { continue }
+        }
+        $score = 0; $why = @()
+        if (-not (Test-Path -LiteralPath $exe)) {
+            $score += 4; $why += "its file has been deleted from disk while it is still running"
+        }
+        $nm = "$($p.Name)".ToLower()
+        if ($sysNames -contains $nm -and $low -notlike "*\system32\*" -and $low -notlike "*\syswow64\*") {
+            $score += 3; $why += "it uses the name of a Windows program ($nm) but does not run from Windows' own folder"
+        }
+        $odd = ($low -like "*\programdata\*" -or $low -like "*\appdata\*" -or $low -like "*\temp\*" -or
+                $low -like "*\users\public\*" -or $low -like "*\perflogs\*")
+        $good = ($low -like "*\program files\*" -or $low -like "*\program files (x86)\*")
+        if ($odd -and -not $good) { $score += 2; $why += "it runs from a folder where programs are not installed" }
+        if ($exe -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-') {
+            $score += 2; $why += "its folder has a random name, not a product's name"
+        }
+        if (-not $good -and (Test-Path -LiteralPath $exe)) {
+            $sig = (Get-AuthenticodeSignature -LiteralPath $exe).Status
+            if ("$sig" -ne "Valid") { $score += 1; $why += "it carries no maker's signature" }
+        }
+        try {
+            $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+            $life = ($now - $proc.StartTime).TotalSeconds
+            if ($life -gt 300 -and ($proc.CPU / $life) -ge 0.8) {
+                $score += 2; $why += "it has been holding a processor core or more"
+            }
+        } catch {}
+        foreach ($c in @($conns[[int]$p.ProcessId])) {
+            if (-not $c) { continue }
+            $nameBehind = ""
+            try { $nameBehind = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
+            if (-not $nameBehind) { $score += 2; $why += "it talks to $($c[0]) with no name behind that address"; break }
+        }
+        foreach ($c in @($conns[[int]$p.ProcessId])) {
+            if ($c -and $pools -contains $c[1]) { $score += 1; $why += "it talks on port $($c[1]), used by mining pools"; break }
+        }
+        if ($score -ge 3) {
+            $sev = if ($score -ge 5) { "critical" } else { "warning" }
+            Health-Row "rogue_program" $sev "$($p.Name)  ($exe)" (($why -join "; ") + " [score $score]")
+            if ($sev -eq "critical") { Sync-Http }     # do not wait for the next cycle to tell the app
+        }
+    }
 }
 
 function Scan-FileSystem {
@@ -1144,6 +1213,7 @@ Lock-Gateway        # shield the router's address at every logon (background run
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
 Send-Passkey 720    # who asked this PC for a website passkey while the agent was not running
 [void](Get-PcHealth) # what is wrong with this PC right now: drivers, disk, pending reboot, Windows Update
+Scan-Rogue          # and: is something hiding on this PC (2.2.0)
 Invoke-AutoCare     # and the weekly tidy-up, if it is due and nobody is working
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
@@ -1193,6 +1263,7 @@ while ($true) {
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
+    if ($tick % 100 -eq 0) { Scan-Rogue }                 # every ~5 min: is something hiding on this PC
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

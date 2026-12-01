@@ -82,3 +82,4 @@ nd_pchealth.py
 nd_rescue.py
 nd_carve.py
 nd_progress.py
+nd_rogue.py

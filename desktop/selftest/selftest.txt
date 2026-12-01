@@ -1,4 +1,4 @@
-Network Doctor 6.4 self-test, 43 pages
+Network Doctor 6.5 self-test, 43 pages
 ok    Home > Overview
 ok    Assistant > Fix Assistant
 ok    Scan & Devices > All devices
