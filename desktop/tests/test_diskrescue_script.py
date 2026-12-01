@@ -353,16 +353,11 @@ class ProtectedFromItself(unittest.TestCase):
                   "trustedinstaller"):
             self.assertIn(n, names)
 
-    def test_a_service_must_live_in_a_guid_folder_to_qualify(self):
+    def test_a_service_must_look_planted_to_qualify(self):
         svc = self.s[self.s.index("$svcs = @("):self.s.index("foreach ($s in $svcs)")]
         self.assertIn("Protected-Name", svc)
-        self.assertIn("[0-9a-f]{8}", svc)       # only a service in a GUID folder is ever a candidate
+        self.assertIn("Looks-Planted", svc)
 
-    def test_a_task_must_point_at_a_guid_folder_too(self):
-        task = self.s[self.s.index("$tasks = @("):self.s.index("foreach ($t in $tasks)")]
-        self.assertIn("[0-9a-f]{8}", task)
-        self.assertIn("Protected-Name", task)
-        self.assertNotIn("\\\\AppData\\\\|", task)   # the rule that caught Opera's updater is gone
 
     def test_an_empty_path_is_refused_rather_than_allowed(self):
         self.assertIn("if (-not $path) { return $true }", self.s)

@@ -71,9 +71,10 @@ $PROTECTED = @(
     '\\ProgramData\\Sophos\\',             # the anti-virus that is actually guarding these PCs
     '\\ProgramData\\Package Cache\\',      # Microsoft installer cache
     '\\ProgramData\\NetworkDoctor\\',      # ours
-    '\\AppData\\Local\\Microsoft\\(Edge|OneDrive|Teams|WindowsApps)\\',
-    '\\AppData\\Local\\(Google|Mozilla|Opera Software|Programs\\Opera)\\'
+    '\\AppData\\Local\\Microsoft\\(Edge|OneDrive|Teams|WindowsApps)\\'
 )
+# NOT a vendor name under AppData. On RAHUL-ACCOUNTS there were two "Opera scheduled Autoupdate" tasks and
+# Opera was not installed at all - trusting the folder name would have shielded exactly what mattered.
 # Services and tasks belonging to these never qualify, whatever folder they run from.
 $PROTECTED_NAMES = @('windefend', 'wdnissvc', 'mdcoresvc', 'wdfilter', 'wdboot', 'wdnisdrv', 'sense',
                      'securityhealthservice', 'sophos', 'savservice', 'hitmanpro', 'sntpservice',
@@ -83,9 +84,32 @@ function Never-Touch($path) {
     if (-not $path) { return $true }
     if ($path -match '^[A-Za-z]:\\Windows\\' -or $path -match '^[A-Za-z]:\\Program Files') { return $true }
     foreach ($p in $PROTECTED) { if ($path -match $p) { return $true } }
-    foreach ($n in $PROTECTED_NAMES) { if ($path -match [regex]::Escape($n)) { return $true } }
     return $false
 }
+
+function Looks-Planted($target) {
+    # The evidence that something was planted, rather than installed. Any one of these is enough when the
+    # target sits in a user-writable place; a real updater fails all four.
+    if (-not $target) { return $false }
+    $t = [Environment]::ExpandEnvironmentVariables($target).Trim('"')
+    # Both the expanded form and the literal %windir% / %SystemRoot% / %ProgramFiles% spellings: a task
+    # that names a Windows program must not look "missing" merely because a variable did not expand.
+    if ($t -match '(?i)^"?([A-Za-z]:\\(Windows|Program Files)|%(windir|SystemRoot|ProgramFiles|ProgramW6432)%)') {
+        # a Windows or Program Files program: judge it only by what it is TOLD to run, never by itself
+        if ($t -notmatch '(?i)\\(AppData|ProgramData|Temp|Users\\Public)\\') { return $false }
+    }
+    if ($t -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-') { return $true }   # GUID folder
+    if ($t -match '\\[0-9a-f]{8,}\\') { return $true }                                 # random hex folder
+    if ($t -match '(?i)msiexec.*\.msi' -and $t -match '(?i)\\(AppData|ProgramData|Temp)\\') { return $true }
+    $exe = if ($t -match '(?i)^(.*?\.exe)') { $Matches[1] } else { $t }
+    if ($exe -match '(?i)\.exe$' -and -not (Test-Path -LiteralPath $exe)) { return $true } # target is gone
+    if (Test-Path -LiteralPath $exe) {
+        $sig = (Get-AuthenticodeSignature -LiteralPath $exe).Status
+        if ("$sig" -ne "Valid") { return $true }                                           # unsigned
+    }
+    return $false
+}
+
 function Protected-Name($name) {
     $n = "$name".ToLower()
     foreach ($p in $PROTECTED_NAMES) { if ($n -like "*$p*") { return $true } }
@@ -128,15 +152,15 @@ foreach ($b in $bad) {
 H "2 of 6 - what would start it again"
 $tasks = @(Get-ScheduledTask | Where-Object {
     $line = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
-    # A GUID folder is the signal. "anything under AppData" caught Opera's own updater on 1 Dec and
-    # removed it for nothing - a real program's updater is not evidence of anything.
-    ($line -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-') -and
+    # It must point somewhere a user can write AND look planted (see Looks-Planted). That is what caught
+    # the "Opera scheduled Autoupdate" tasks on a PC with no Opera installed, and the "worldview" task that
+    # silently re-installed an .msi from a random hex folder.
+    ($line -match '(?i)\\(AppData|ProgramData|Temp|Users\\Public)\\') -and (Looks-Planted $line) -and
     -not (Never-Touch $line) -and -not (Protected-Name $_.TaskName) })
 foreach ($t in $tasks) { W ("  task    : {0}{1}  ->  {2}" -f $t.TaskPath, $t.TaskName, ($t.Actions[0].Execute)) "Yellow" }
 $svcs = @(Get-CimInstance Win32_Service | Where-Object {
     $bin = ($_.PathName -replace '^"|".*$','')
-    (In-Scope $bin) -and -not (Never-Touch $bin) -and -not (Protected-Name $_.Name) -and
-    ($bin -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-')   # only a service in a GUID folder
+    (In-Scope $bin) -and -not (Never-Touch $bin) -and -not (Protected-Name $_.Name) -and (Looks-Planted $bin)
 })
 foreach ($s in $svcs) { W ("  service : {0}  ->  {1}" -f $s.Name, $s.PathName) "Yellow" }
 $runHits = @()

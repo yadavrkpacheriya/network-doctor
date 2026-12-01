@@ -1,3 +1,21 @@
+## Root cause on RAHUL-ACCOUNTS: a loader, feeding since 26 May (1 Dec)
+
+The six GUID folders are dated one per month:
+  DriveRenovator 26-05, OptimalTuner 26-06, QuickEditStudio 30-07, WebDesignMaster 31-08,
+  VisualFusion 03-10, VirtuContainer 25-11 (the one holding find.exe and the Amsterdam connection).
+AppData\Local\Programs is dated 26-05-2026, the same day as the first folder. That is not six infections;
+it is ONE loader installed on 26 May that has pulled down a new module roughly every month since.
+Its persistence: the "worldview-S-1-5-...-1001" task running
+  msiexec /i "C:\Users\Rahul-Accounts\AppData\Local\Programs\f587d7e1a0\d5d5fb4d70.msi" /quiet VHRANTN=1
+plus two "Opera scheduled Autoupdate" tasks on a PC where Opera is NOT installed (confirmed in Programs and
+Features) - the Opera name was camouflage. Removing all three was correct; my earlier apology for the Opera
+ones was wrong.
+
+Rule rewritten accordingly: Looks-Planted judges evidence, not folder names - GUID folder, random hex
+folder, msiexec installing an .msi from a user folder, a target that does not exist, or an invalid
+signature; with %windir%/%SystemRoot%/%ProgramFiles% expanded (and matched literally) so a real Windows
+task is never called "missing". Vendor names under AppData are NOT trusted any more. 1226 tests pass.
+
 ## The fix removed Windows Defender (1 Dec) - scope bug, fixed
 
 On RAHUL-ACCOUNTS nd-breach-fix removed services WinDefend, WdNisSvc and MDCoreSvc. Defender's platform
