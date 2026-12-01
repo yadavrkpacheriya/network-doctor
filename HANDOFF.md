@@ -1,3 +1,24 @@
+## Three bugs the fleet run exposed, all silent (1 Dec)
+
+1. EVERY SECTION HEADER WAS MISSING FROM EVERY REPORT EVER PRODUCED. The helper was named H, and PowerShell
+   resolves ALIASES before functions - H is the built-in alias for Get-History, so each call threw "Cannot
+   bind parameter 'Id'" into a suppressed error stream. Renamed to Section() in all three scripts. Spotted
+   because MUKESH-DESIGN's breachfix report jumped from the header block straight to the findings.
+   Test: no script may define a function whose name is a real PowerShell alias (verified list; "w" is not
+   one, which is why W always worked).
+2. The four save-fallback paths were built in ONE array expression. Where Desktop cannot be resolved,
+   Join-Path threw and discarded the whole list - so nothing was written at all, including to the folder
+   that was perfectly writable. Candidates are built one at a time now, and a failed save names each path
+   it tried and why.
+3. Step 5 only UPDATED an agent. On the 4-5 PCs with none, nothing was installed - no agent, no "Fix my PC"
+   button. Both launchers now check for the task and hand over to install-agent.cmd when it is absent.
+
+Also: nd-incident-check now opens with a VERDICT section - every program running from a user-writable place
+scored on the same evidence (deleted file 4, Windows name outside System32 3, GUID folder 2, hex folder 2,
+no valid signature 2, peer with no PTR 2, core held 2), each with its SHA256, signer and reasons, and a
+plain summary line. That is the answer to "is this a real breach or anything else"; a list was not.
+1265 tests pass.
+
 ## FANAIR would not run the packed .cmd - plain version added (1 Dec)
 
 Varsha's PC (FANAIR) runs Sophos Intercept X with every service up, and the single-file .cmd did nothing on

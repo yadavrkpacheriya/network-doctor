@@ -102,6 +102,17 @@ echo   ==========================================================
 echo    STEP 5 of 5 - AGENT
 echo   ==========================================================
 set "ND=%ProgramData%\NetworkDoctor"
+schtasks /Query /TN "NetworkDoctor Agent" >nul 2>&1
+if %errorlevel% equ 0 goto :agentupdate
+if not exist "%~dp0install-agent.cmd" goto :noinstaller
+echo   No agent on this PC yet - installing it (this adds the "Fix my PC" button to the Desktop).
+call "%~dp0install-agent.cmd" </nul
+goto :agentdone
+:noinstaller
+echo   This PC has no Network Doctor agent, and install-agent.cmd is not in this folder.
+echo   Copy install-agent.cmd and networkdoctor-agent.ps1 beside this file and run it again.
+goto :agentdone
+:agentupdate
 set "SRC=\\RAKESH-IT\LeakLog\agent-dist"
 if exist "%~dp0networkdoctor-agent.ps1" set "SRC=%~dp0"
 if not exist "%SRC%\networkdoctor-agent.ps1" goto :noagent
@@ -115,6 +126,9 @@ if exist "%SRC%\disk-rescue.cmd" copy /Y "%SRC%\disk-rescue.cmd" "%ND%\disk-resc
 schtasks /Run /TN "NetworkDoctor Agent" >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "(Select-String '\$AgentVersion = ' '%ND%\networkdoctor-agent.ps1' ^| Select-Object -First 1).Line"
 goto :agentdone
+:noagent
+echo   The agent files are not beside this one and the IT share is not reachable - skipped.
+:agentdone
 :noagent
 echo   The agent files are not beside this one and the IT share is not reachable - skipped.
 :agentdone

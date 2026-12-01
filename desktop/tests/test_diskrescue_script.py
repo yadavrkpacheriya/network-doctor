@@ -605,10 +605,81 @@ class PlainVersion(unittest.TestCase):
         self.assertNotIn("certutil", c)
 
 
+
+
+class HeadersActuallyPrint(unittest.TestCase):
+    """Every section header was missing from every report ever produced: the helper was called H, and
+    PowerShell resolves ALIASES before functions - H is the built-in alias for Get-History. Each call threw
+    "Cannot bind parameter 'Id'" into a suppressed error stream and wrote nothing. Found 1 Dec from
+    MUKESH-DESIGN's report, which jumped straight from the header block to the findings."""
+
+    SCRIPTS = ("nd-incident-check.ps1", "nd-evidence.ps1", "nd-breach-fix.ps1")
+    # names PowerShell already uses as aliases - a header helper must not be called any of these
+    # verified with Get-Alias: these resolve to cmdlets in Windows PowerShell and/or pwsh. "w" does not,
+    # which is why the W helper has always worked while H never did.
+    ALIASES = {"h", "r", "gc", "cd", "pwd", "ft", "fl", "ls", "cp", "mv", "rm", "ps",
+               "gi", "si", "gp", "sp", "gl", "sl", "ni", "ri", "cat", "cls", "echo"}
+
+    def test_no_script_defines_a_function_whose_name_is_an_alias(self):
+        d = os.path.dirname(PS1)
+        for name in self.SCRIPTS:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                s = f.read()
+            for fn in re.findall(r"^function\s+([A-Za-z][A-Za-z0-9_-]*)\s*\(", s, re.M):
+                self.assertNotIn(fn.lower(), self.ALIASES,
+                                 f"{name} defines function {fn}, which PowerShell resolves as an alias")
+
+    def test_the_headers_are_called_through_the_renamed_helper(self):
+        d = os.path.dirname(PS1)
+        for name in self.SCRIPTS:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                s = f.read()
+            self.assertIn("function Section(", s, name)
+            self.assertNotRegex(s, r"(?m)^\s*H \"", name)
+
+
+class SaveNeverLosesThePrimaryPath(unittest.TestCase):
+    """The four fallback paths were built in one array expression. On a host where Desktop cannot be
+    resolved, Join-Path threw and discarded the whole list - so nothing was written at all, including to the
+    folder that was perfectly writable."""
+
+    def test_candidates_are_built_one_at_a_time(self):
+        d = os.path.dirname(PS1)
+        for name in ("nd-incident-check.ps1", "nd-breach-fix.ps1"):
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                s = f.read()
+            self.assertIn("$cands = @()", s, name)
+            self.assertIn("try { $cands += (Join-Path $d $leaf) } catch {}", s, name)
+            self.assertNotIn("(Join-Path ([Environment]::GetFolderPath(\"Desktop\")) (Split-Path", s, name)
+
+
+class AgentGetsInstalledNotJustUpdated(unittest.TestCase):
+    """Rakesh ran the tools on 4-5 PCs and none of them ended up with the agent or the "Fix my PC" button:
+    step 5 updated an existing agent and did nothing at all when there was none."""
+
+    def test_the_plain_launcher_installs_when_there_is_no_agent(self):
+        d = os.path.dirname(PS1)
+        with open(os.path.join(d, "nd-all-plain.cmd"), encoding="utf-8") as f:
+            s = f.read()
+        self.assertIn('schtasks /Query /TN "NetworkDoctor Agent"', s)
+        self.assertIn("goto :agentupdate", s)
+        self.assertIn('call "%~dp0install-agent.cmd"', s)
+        self.assertIn("goto :noinstaller", s)
+        self.assertLess(s.index("schtasks /Query"), s.index("call \"%~dp0install-agent.cmd\""))
+
+    def test_the_packed_launcher_does_the_same(self):
+        d = os.path.dirname(PS1)
+        with open(os.path.join(d, "NetworkDoctor-All.cmd"), encoding="utf-8") as f:
+            s = f.read()
+        self.assertIn('schtasks /Query /TN "NetworkDoctor Agent"', s)
+        self.assertIn('call "%~dp0install-agent.cmd"', s)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
-              ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs, PlainVersion):
+              ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs, PlainVersion,
+              HeadersActuallyPrint, SaveNeverLosesThePrimaryPath, AgentGetsInstalledNotJustUpdated):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

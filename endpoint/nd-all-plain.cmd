@@ -53,6 +53,21 @@ echo   ==========================================================
 echo    STEP 5 of 5 - AGENT
 echo   ==========================================================
 set "ND=%ProgramData%\NetworkDoctor"
+schtasks /Query /TN "NetworkDoctor Agent" >nul 2>&1
+if %errorlevel% equ 0 goto :agentupdate
+
+REM No agent on this PC. Install it properly - tasks, the "Fix my PC" button, the share - rather than
+REM copying a file next to nothing. install-agent.cmd does all of that and is the tested path.
+if not exist "%~dp0install-agent.cmd" goto :noinstaller
+echo   No agent on this PC yet - installing it (this adds the "Fix my PC" button to the Desktop).
+call "%~dp0install-agent.cmd" </nul
+goto :agentdone
+:noinstaller
+echo   This PC has no Network Doctor agent, and install-agent.cmd is not in this folder.
+echo   Copy install-agent.cmd and networkdoctor-agent.ps1 here and run this again.
+goto :agentdone
+
+:agentupdate
 if not exist "%~dp0networkdoctor-agent.ps1" goto :noagent
 if not exist "%ND%" mkdir "%ND%"
 schtasks /End /TN "NetworkDoctor Agent" >nul 2>&1
@@ -62,6 +77,9 @@ if exist "%~dp0fix-launch.cmd" copy /Y "%~dp0fix-launch.cmd" "%ND%\fix-launch.cm
 schtasks /Run /TN "NetworkDoctor Agent" >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "(Select-String '\$AgentVersion = ' '%ND%\networkdoctor-agent.ps1' ^| Select-Object -First 1).Line"
 goto :agentdone
+:noagent
+echo   networkdoctor-agent.ps1 is not in this folder - agent update skipped.
+:agentdone
 :noagent
 echo   networkdoctor-agent.ps1 is not in this folder - agent update skipped.
 :agentdone

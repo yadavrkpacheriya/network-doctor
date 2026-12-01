@@ -20,7 +20,9 @@ if (-not $OutDir) { $OutDir = $PSScriptRoot }
 if (-not $Pc) { $Pc = "*" }
 $lines = New-Object System.Collections.ArrayList
 function W($t) { [void]$lines.Add($t); Write-Host $t }
-function H($t) { W ""; W ("=" * 90); W "  $t"; W ("=" * 90) }
+# NOT 'H': PowerShell resolves aliases before functions, and H is the built-in alias for Get-History.
+# Every header call failed silently and no report ever carried its section titles. Found 1 Dec.
+function Section($t) { W ""; W ("=" * 90); W "  $t"; W ("=" * 90) }
 
 # Names and addresses worth tracing. Anything found in the quarantine folder is added automatically, so
 # this keeps working for the next one without being edited.
@@ -43,7 +45,7 @@ W "Read-only: nothing is changed on this PC or in the share"
 W "Tracing  : $($SUSPECT -join ', ')"
 
 # ---------------------------------------------------------------- 1. the dated record, from the share
-H "1. EVERY OUTSIDE CONNECTION THE AGENT SAW  (the dated record)"
+Section "1. EVERY OUTSIDE CONNECTION THE AGENT SAW  (the dated record)"
 $shares = @()
 if ($Share) { $shares += $Share }
 $cfg = Join-Path $env:ProgramData "NetworkDoctor\central.txt"
@@ -105,7 +107,7 @@ W "  much data left this PC. Sophos Central's event journal (about 30 days) and 
 W "  if it was switched on, are the only places a volume figure could still exist."
 
 # ---------------------------------------------------------------- 2. what is still on this PC
-H "2. WHAT IS STILL ON THIS PC"
+Section "2. WHAT IS STILL ON THIS PC"
 W "-- The loader's own folder, if it is still there"
 foreach ($p in @("$env:LOCALAPPDATA\Programs", "C:\Users\*\AppData\Local\Programs")) {
     Get-ChildItem $p -Force -ErrorAction SilentlyContinue |

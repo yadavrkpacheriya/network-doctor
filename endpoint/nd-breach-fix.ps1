@@ -33,13 +33,21 @@ $log = New-Object System.Collections.ArrayList
 $undoLines = New-Object System.Collections.ArrayList
 
 function W($t, $c = "Gray") { [void]$log.Add($t); Write-Host $t -ForegroundColor $c }
-function H($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "DarkGray" }
+# NOT 'H': PowerShell resolves aliases before functions, and H is the built-in alias for Get-History.
+# Every header call failed silently and no report ever carried its section titles. Found 1 Dec.
+function Section($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "DarkGray" }
 function U($t) { [void]$undoLines.Add($t) }
 
 function Save-Beside($content, $first) {
-    foreach ($try in @($first,
-                       (Join-Path ([Environment]::GetFolderPath("Desktop")) (Split-Path -Leaf $first)),
-                       (Join-Path $env:ProgramData (Split-Path -Leaf $first)))) {
+    # one array expression meant a fallback that could not be built threw away the whole list, including
+    # the primary path - so a perfectly writable folder got nothing. Built one at a time now.
+    $leaf = Split-Path -Leaf $first
+    $cands = @()
+    foreach ($d in @((Split-Path -Parent $first), [Environment]::GetFolderPath("Desktop"), $env:ProgramData)) {
+        if (-not $d) { continue }
+        try { $cands += (Join-Path $d $leaf) } catch {}
+    }
+    foreach ($try in $cands) {
         try {
             $content | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
             if (Test-Path -LiteralPath $try) { return $try }
@@ -127,7 +135,7 @@ W "When : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 if ($WhatIf) { W "MODE : plan only - nothing on this PC will be changed" "Yellow" }
 
 # ---------------------------------------------------------------- 1. what is there
-H "1 of 7 - what is running from a place programs do not normally live"
+Section "1 of 7 - what is running from a place programs do not normally live"
 $bad = @()
 foreach ($p in @(Get-CimInstance Win32_Process)) {
     $exe = $p.ExecutablePath
@@ -158,7 +166,7 @@ foreach ($b in $bad) {
     foreach ($c in $b.Conns) { W ("     talks to : {0}:{1}" -f $c.RemoteAddress, $c.RemotePort) "Red" }
 }
 
-H "2 of 7 - what would start it again"
+Section "2 of 7 - what would start it again"
 $tasks = @(Get-ScheduledTask | Where-Object {
     $line = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
     # It must point somewhere a user can write AND look planted (see Looks-Planted). That is what caught
@@ -241,7 +249,7 @@ $ans = Read-Host "  Type YES to go ahead"
 if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report); return }
 
 # ---------------------------------------------------------------- 3. cut the line first
-H "3 of 7 - blocking its connections"
+Section "3 of 7 - blocking its connections"
 foreach ($ip in $ips) {
     $rule = "ND-breach-$stamp-$ip"
     netsh advfirewall firewall add rule name="$rule" dir=out action=block remoteip=$ip | Out-Null
@@ -252,13 +260,13 @@ foreach ($ip in $ips) {
 }
 if (-not $ips) { W "  no outside addresses to block" }
 
-H "4 of 7 - stopping it"
+Section "4 of 7 - stopping it"
 foreach ($b in $bad) {
     Stop-Process -Id $b.Pid -Force
     W ("  stopped PID {0} ({1})" -f $b.Pid, $b.Name) "Green"
 }
 
-H "5 of 7 - removing what would start it again"
+Section "5 of 7 - removing what would start it again"
 New-Item -ItemType Directory -Force -Path $quar | Out-Null
 foreach ($t in $tasks) {
     $x = Join-Path $quar ("task-" + $t.TaskName + ".xml")
@@ -286,7 +294,7 @@ foreach ($f in $folders) {
     W ("  quarantined " + $f.FullName + "  ->  " + $dst) "Green"
 }
 
-H "6 of 7 - the registry, firewall rules and installer records that point at any of it"
+Section "6 of 7 - the registry, firewall rules and installer records that point at any of it"
 # Everything here is EXPORTED to the quarantine folder before it is removed, so the undo file can put it
 # back exactly. Matching is on the paths and names already identified above - nothing is removed because it
 # merely looks unusual.
@@ -369,7 +377,7 @@ foreach ($t in @("$env:TEMP", "$env:windir\Temp")) {
     }
 }
 
-H "7 of 7 - a full virus scan, and what is left for you"
+Section "7 of 7 - a full virus scan, and what is left for you"
 if (Get-Command Start-MpScan -ErrorAction SilentlyContinue) {
     Start-MpScan -ScanType FullScan -AsJob | Out-Null
     W "  Windows Defender full scan started in the background" "Green"
