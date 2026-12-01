@@ -1,6 +1,27 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-11-30 (v5.4 / agent 1.6.0 / mobile 1.50.1)_
+_Last updated: 2026-12-01 (v5.5 / agent 1.6.0 / mobile 1.50.1)_
+
+## Done (v5.5 — "why live monitor off": a failure that nothing ever reported)
+Rakesh, 1 Dec 09:10, right after the app updated itself 5.3 -> 5.4 (health log: "updating 5.3 -> 5.4" 09:09:27,
+"updated" 09:09:42): the header read "Live monitor: off" and stayed there. Cause is structural, not one bug:
+`self.after(800, self.start_monitor)` runs inside a Tk callback, and Tk sends an exception from a callback to
+stderr - which goes NOWHERE in a windowed .exe. So when start_monitor threw, self.mon stayed None, _tick_once
+returned at its first line, the header kept its start-up text "Live monitor: off", nothing was written to the
+health log, and the app ran all day with no storm / loop / malware / passkey detection at all.
+- start_monitor is now a wrapper: the real work is _start_monitor, any error is caught by _monitor_failed,
+  which shows "Live monitor: not running - <reason>" in the header, writes it to the health log, and retries
+  at 5 s, 15 s, 45 s, 2 min, 5 min, 5 min.
+- _monitor_watchdog runs on every tick: if the monitor is not running and the user did not stop it, it starts
+  it again (at most once a minute). toggle_monitor sets mon_user_stopped so a deliberate stop is respected,
+  and _tick_once now shows "starting..." / "not running - restarting it" instead of the stale "off".
+- App.report_callback_exception = _ui_error: EVERY unhandled error in a Tk callback (button, timer, anything)
+  now goes to the health log and to DATA_DIR/errors.log with its traceback. This is what was missing: the
+  next silent failure can be found instead of guessed at.
+- Tests: test_v55.py (7) - reason shown/logged, the backoff, the watchdog including "user stopped" and
+  "fatal", a failed callback written to errors.log, and the error handler never throwing itself.
+- Still unknown: WHAT threw on his PC at 09:09:50. errors.log will hold it if it happens again; the watchdog
+  means the monitor comes back either way.
 
 ## Done (v5.4 — critical traffic findings now really alert, and stop crying wolf)
 Rakesh, 30 Nov (screenshot): the Live monitor timeline showed four CRITICAL "Windows file sharing to the

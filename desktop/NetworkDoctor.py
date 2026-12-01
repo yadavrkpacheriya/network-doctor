@@ -79,7 +79,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.4"
+VERSION = "5.5"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -583,6 +583,11 @@ class App(tk.Tk):
         self.threat = M.ThreatIntel()
         self.orgs = M.OrgLookup()
         self.mon = None
+        self.mon_error = ""
+        self.mon_error_fatal = False
+        self.mon_user_stopped = False
+        self._mon_tries = 0
+        self._mon_retry_t = 0.0
         self.ev_seen = 0
         self.rca_cache = None
         self.selected_device = None
@@ -593,6 +598,7 @@ class App(tk.Tk):
         self._mass_cool = 0.0   # time.time() of the last "mass disconnect" alert (15 min cooldown while it persists)
         self.watch_wake = threading.Event()
         self.alive = True
+        self.report_callback_exception = self._ui_error
         self._build()
         self.after(100, self._poll)
         self.after(2000, self._tick)
@@ -615,6 +621,20 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close_button)
         if "--minimized" in sys.argv:  # started automatically at login
             self.after(600, self.iconify)
+
+    def _ui_error(self, exc, val, tb):
+        """Tk prints a failed button/timer callback to stderr - which goes nowhere in a windowed program, so a
+        broken feature just looked "off" (the live monitor, 1 Dec). Everything lands in the health log and in
+        errors.log now, with the last frames, so the next one can actually be found."""
+        try:
+            import traceback
+            text = "".join(traceback.format_exception(exc, val, tb))
+            where = text.strip().splitlines()[-3:]
+            self._health_log("App error", "warning", " | ".join(x.strip() for x in where)[:300])
+            with open(os.path.join(core.DATA_DIR, "errors.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + VERSION + "\n" + text + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _bg_load(self):
         self.q.put(("scapy", core.scapy_ok()))
@@ -2767,6 +2787,40 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- monitor
     def start_monitor(self):
+        """Start the live monitor. Anything that goes wrong here used to vanish: Tk swallows the error from an
+        `after` callback, self.mon stayed None, and the header simply read "Live monitor: off" for ever with no
+        reason given (Rakesh, 1 Dec, right after the 5.3 -> 5.4 update restart). Now the reason is shown and
+        logged, and it tries again by itself."""
+        try:
+            self._start_monitor()
+        except Exception as e:  # noqa: BLE001
+            self._monitor_failed(e)
+
+    def _monitor_failed(self, err):
+        why = f"{type(err).__name__}: {err}".strip()[:160]
+        self.mon_error = why
+        n = getattr(self, "_mon_tries", 0) + 1
+        self._mon_tries = n
+        self.var_mon.set(f"Live monitor: not running - {why}")
+        self._health_log("Live monitor", "warning", f"could not start ({why}) - try {n}")
+        if n <= 6:                                  # 5 s, 15 s, 45 s, 2 min, 5 min, then the tick watchdog
+            self.after(min(300, 5 * 3 ** (n - 1)) * 1000, self.start_monitor)
+
+    def _monitor_watchdog(self):
+        """Every tick: if the monitor is not running and the user did not stop it, bring it back. A monitor
+        that is quietly off means no storm, loop, malware or passkey detection at all."""
+        if getattr(self, "mon_user_stopped", False) or self.mon_error_fatal:
+            return
+        if self.mon and self.mon.running:
+            self._mon_tries = 0
+            self.mon_error = ""
+            return
+        if time.time() - getattr(self, "_mon_retry_t", 0) < 60:
+            return
+        self._mon_retry_t = time.time()
+        self.start_monitor()
+
+    def _start_monitor(self):
         if self.mon and self.mon.running:
             return
         if core.IS_WIN and core.is_admin():  # in the background: netsh + PowerShell take a few seconds
@@ -2806,10 +2860,14 @@ class App(tk.Tk):
 
     def toggle_monitor(self):
         if self.mon and self.mon.running:
+            self.mon_user_stopped = True       # a deliberate stop: the watchdog must not switch it back on
             self.mon.stop()
             self.btn_mon.configure(text="Start monitor")
+            self.var_mon.set("Live monitor: stopped by you")
             self._tick_once()
         else:
+            self.mon_user_stopped = False
+            self._mon_tries = 0
             self.start_monitor()
 
     def _tick(self):
@@ -3245,9 +3303,14 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _tick_once(self):
+        self._monitor_watchdog()
         mon = self.mon
         if not mon:
+            if not self.mon_error and not self.mon_user_stopped:
+                self.var_mon.set("Live monitor: starting...")
             return
+        if not mon.running and not self.mon_user_stopped:
+            self.var_mon.set("Live monitor: not running - restarting it")
         page = getattr(self, "sweep_tab", None)
         if self.scanning or self.quick_running or getattr(self, "_auto_sweep_busy", False) \
                 or (page is not None and page.running):
