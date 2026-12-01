@@ -1,3 +1,13 @@
+## v6.0 - Keeping a working disk working (1 Dec)
+
+Rakesh: "another hard disk is connected and showing data but I need to fix it so same thing will not repeat
+again in future". Added "Check & protect this disk" to the Tools page and as choice 5 in the pen-drive
+script (disk-rescue.ps1 1.1.0): reads the drive's own reliability counters, judges them against
+`nd_rescue.SMART_LIMITS` (uncorrected read errors, wear, temperature, age), prints `nd_rescue.RULES` - the
+two causes that actually killed the SanDisks, USB-SATA adapters and interrupted formats - and switches on
+restore points, the weekly background error check and the write-cache buffer-flushing guidance. Nothing
+destructive; a failing disk is told to be copied first.
+
 ## v5.9 - Disk rescue (1 Dec)
 
 Goal: Rakesh's three SanDisk SSDs stopped mid-format; one holds photos and documents. "make a tool which can

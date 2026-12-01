@@ -99,6 +99,31 @@ class Imaging(unittest.TestCase):
         self.assertEqual(res["copied"], 0)
 
 
+class Protecting(unittest.TestCase):
+    def test_only_real_counters_raise_a_line(self):
+        self.assertEqual(R.health_judge({"Wear": 10, "Temperature": 40, "PowerOnHours": 100}), [])
+        self.assertEqual(R.health_judge({}), [])
+        self.assertEqual(R.health_judge({"Wear": "", "Temperature": None}), [])
+
+    def test_an_uncorrected_read_error_is_critical(self):
+        sev, key, text = R.health_judge({"ReadErrorsUncorrected": 1})[0]
+        self.assertEqual((sev, key), ("critical", "ReadErrorsUncorrected"))
+        self.assertIn("today", text)
+
+    def test_worn_out_flash_reports_the_number_it_was_given(self):
+        self.assertIn("95%", R.health_judge({"Wear": 95})[0][2])
+
+    def test_the_health_command_only_reads(self):
+        c = R.health_command(2)
+        for bad in ("Clear-Disk", "Format-Volume", "Set-", "Remove-", "diskpart"):
+            self.assertNotIn(bad, c)
+
+    def test_the_rules_name_the_two_things_that_killed_the_drives(self):
+        joined = " ".join(R.RULES).lower()
+        self.assertIn("usb-sata", joined)
+        self.assertIn("firmware", joined)
+
+
 class Carving(unittest.TestCase):
     def _image(self, d):
         z = io.BytesIO()
@@ -162,7 +187,7 @@ class Carving(unittest.TestCase):
 
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (Verdict, Destructive, Stages, Imaging, Carving):
+    for c in (Verdict, Destructive, Stages, Imaging, Protecting, Carving):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

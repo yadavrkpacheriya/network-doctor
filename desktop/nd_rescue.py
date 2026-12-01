@@ -308,3 +308,84 @@ def next_stage(done, found):
         if s not in done:
             return s
     return None
+
+
+# ---------------------------------------------------------------- keeping a working disk working
+# Rakesh, 1 Dec: "another hard disk is connected and showing data but I need to fix it so same thing will
+# not repeat again in future". Three SanDisks died mid-format, which is not bad luck: a format or clone that
+# is interrupted - by a power dip, a USB-SATA adapter dropping the link, or the PC being switched off - can
+# leave an SSD's controller in a state it never comes out of. So "protect" here means two different things:
+# find the disk that is already failing (counters), and remove the conditions that killed the others.
+SMART_LIMITS = {
+    "ReadErrorsUncorrected": (1, "critical", "The disk could not read some data and could not correct it. "
+                                             "Copy everything off this disk today."),
+    "Wear": (90, "critical", "The flash is {v}% worn out. Plan its replacement now."),
+    "Temperature": (60, "warning", "Running at {v} C. Over about 60 C an SSD throttles and ages fast - "
+                                   "check the cabinet's airflow."),
+    "PowerOnHours": (43800, "warning", "{v} hours powered on - about 5 years. Age alone is a reason to "
+                                       "keep a second copy."),
+}
+
+
+def health_judge(counters):
+    """The drive's own counters -> the lines worth acting on. Nothing here is a guess: each one is a number
+    the disk itself reports."""
+    out = []
+    for key, (limit, sev, text) in SMART_LIMITS.items():
+        v = counters.get(key)
+        if v is None or v == "":
+            continue
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        if v >= limit:
+            out.append((sev, key, text.format(v=int(v))))
+    return out
+
+
+def health_command(number=None):
+    """Read-only: what the disk reports about itself."""
+    pick = f" | Where-Object DeviceId -eq {int(number)}" if number is not None else ""
+    return ("Get-PhysicalDisk" + pick + " | ForEach-Object { $p=$_; $c=$p | Get-StorageReliabilityCounter "
+            "-ErrorAction SilentlyContinue; [pscustomobject]@{Name=\"$($p.FriendlyName)\";"
+            "Media=\"$($p.MediaType)\";Health=\"$($p.HealthStatus)\";Wear=$c.Wear;"
+            "ReadErrorsUncorrected=$c.ReadErrorsUncorrected;ReadErrorsCorrected=$c.ReadErrorsCorrected;"
+            "PowerOnHours=$c.PowerOnHours;Temperature=$c.Temperature} } | ConvertTo-Json -Compress")
+
+
+def harden_commands(letters=()):
+    """The settings that decide whether an interruption costs a file or the whole disk. Each one is a
+    Windows setting being turned ON, and each is reversible."""
+    cmds = [
+        ("Keep a restore point and previous versions on this disk",
+         "; ".join(f"Enable-ComputerRestore -Drive '{d}:\\' -ErrorAction SilentlyContinue" for d in letters)
+         or "Write-Output 'no drive letter'"),
+        ("Let Windows check this disk for errors in the background, weekly",
+         "Get-ScheduledTask -TaskName 'ProactiveScan' -ErrorAction SilentlyContinue | Enable-ScheduledTask"),
+        ("Keep write-cache buffer flushing ON (the setting that makes a power cut lose one file "
+         "instead of the file system)",
+         "Get-Disk | Where-Object BusType -ne 'USB' | ForEach-Object { $_.Number } | ForEach-Object { "
+         "Write-Output \"disk $_ : leave 'Turn off Windows write-cache buffer flushing' UNTICKED in "
+         "Device Manager > Policies\" }"),
+    ]
+    return cmds
+
+
+RULES = [
+    "Never format, clone or partition a drive through a USB-SATA adapter. Half of them drop the link "
+    "part-way through, and a drive interrupted mid-format is exactly what you now have three of. Use a "
+    "real SATA port on the motherboard.",
+    "Never switch the PC off, restart it, or pull a cable while a format, clone or firmware update is "
+    "running - even if it looks stuck for twenty minutes. A full format on a 500 GB disk genuinely takes "
+    "an hour.",
+    "Put the drive's firmware up to date with the maker's own tool (SanDisk/WD Dashboard, Samsung "
+    "Magician) BEFORE trusting it with anything. Several SanDisk SSD models bricked themselves because "
+    "of a firmware bug that was later fixed.",
+    "A drive on a desk PC with no UPS is one power cut away from this again. The cheapest insurance is a "
+    "second copy, not a better drive.",
+    "Keep every drive under about 80% full. An SSD with no free blocks cannot move data around to even out "
+    "wear, and it slows down and ages much faster.",
+    "This PC's agent already copies Desktop, Documents and Pictures to the IT PC and checks every disk's "
+    "own counters a few times a day - so the next drive that starts to fail says so before it goes.",
+]

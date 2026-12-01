@@ -19,7 +19,7 @@
 param([switch]$NoMenu)
 
 $ErrorActionPreference = "Continue"
-$Version = "1.0.0"
+$Version = "1.1.0"
 
 function Say($t, $c = "Gray") { Write-Host $t -ForegroundColor $c }
 function Head($t) { Say ""; Say ("-" * 78) "DarkGray"; Say "  $t" "Cyan"; Say ("-" * 78) "DarkGray" }
@@ -199,6 +199,46 @@ function Make-Usable($disk) {
     Say "  Done. Choose 1 - it should now show a partition and a drive letter." "Green"
 }
 
+function Protect-Disk($disk) {
+    Head "What disk $($disk.Number) says about itself (read only)"
+    $p = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object DeviceId -eq $disk.Number
+    if ($p) {
+        $c = $p | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+        $p | Select-Object FriendlyName, MediaType, HealthStatus | Format-List | Out-String | Write-Host
+        if ($c) { $c | Select-Object Wear, ReadErrorsUncorrected, ReadErrorsCorrected, PowerOnHours,
+                                     Temperature | Format-List | Out-String | Write-Host }
+        if ($c.ReadErrorsUncorrected -ge 1) {
+            Say "  The disk could not read some data and could not correct it. Copy everything off it today." "Red" }
+        if ($c.Wear -ge 90) { Say "  The flash is $($c.Wear)% worn out. Plan its replacement now." "Red" }
+        if ($c.Temperature -ge 60) { Say "  Running at $($c.Temperature) C - check the cabinet's airflow." "Yellow" }
+    } else { Say "  No counters for this disk (common on a USB adapter - connect it to a SATA port)." "Yellow" }
+
+    Head "Why the other drives died, and how this one avoids it"
+    Say "  * Never format, clone or partition through a USB-SATA adapter. Half of them drop the link"
+    Say "    part-way, and a drive interrupted mid-format is exactly what you now have three of."
+    Say "  * Never switch off, restart or pull a cable during a format, clone or firmware update - even"
+    Say "    if it looks stuck for twenty minutes. A full format on 500 GB really does take an hour."
+    Say "  * Update the firmware with the maker's own tool (SanDisk/WD Dashboard, Samsung Magician)"
+    Say "    BEFORE trusting the drive. Several SanDisk SSDs bricked themselves over a firmware bug."
+    Say "  * No UPS means one power cut can do this again. A second copy is cheaper than a better drive."
+    Say "  * Keep every drive under about 80% full, or an SSD cannot even out its wear."
+
+    Head "Switching on the Windows settings that limit the damage"
+    foreach ($v in (Get-Partition -DiskNumber $disk.Number -ErrorAction SilentlyContinue |
+                    Where-Object DriveLetter)) {
+        Say "  Restore points / previous versions on $($v.DriveLetter):"
+        Enable-ComputerRestore -Drive "$($v.DriveLetter):\" -ErrorAction SilentlyContinue
+    }
+    Say "  Weekly background error check"
+    Get-ScheduledTask -TaskName 'ProactiveScan' -ErrorAction SilentlyContinue | Enable-ScheduledTask |
+        Out-Null
+    Say "  In Device Manager > this disk > Policies, leave 'Turn off Windows write-cache buffer flushing'"
+    Say "  UNTICKED. That one tick is the difference between a power cut losing one file and losing the"
+    Say "  file system."
+    Say ""
+    Say "  Done." "Green"
+}
+
 function Pick-Disk($disks) {
     $n = Read-Host "  Disk number"
     $d = $disks | Where-Object { "$($_.Number)" -eq "$n" }
@@ -226,7 +266,8 @@ while ($true) {
     Say "  2  Try to revive a disk that is not showing"
     Say "  3  Save an image of a disk  (do this BEFORE 4 if you want the files)"
     Say "  4  Make a disk usable again  (destroys everything on it)"
-    Say "  5  Quit"
+    Say "  5  Check & protect a disk that still works (stop this happening again)"
+    Say "  6  Quit"
     switch (Read-Host "  Choice") {
         "1" { $disks = Show-Disks }
         "2" { Invoke-Revive; $disks = Show-Disks }
@@ -239,7 +280,8 @@ while ($true) {
             }
         }
         "4" { $d = Pick-Disk $disks; if ($d) { Make-Usable $d; $disks = Get-Disks } }
-        "5" { return }
-        default { Say "  1 to 5." "DarkGray" }
+        "5" { $d = Pick-Disk $disks; if ($d) { Protect-Disk $d } }
+        "6" { return }
+        default { Say "  1 to 6." "DarkGray" }
     }
 }

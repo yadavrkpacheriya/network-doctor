@@ -77,6 +77,13 @@ class Guards(unittest.TestCase):
         for phrase in ("no software anywhere", "lab", "hdparm", "ddrescue", "warranty"):
             self.assertIn(phrase, low)
 
+    def test_protect_only_switches_on_windows_settings(self):
+        fn = self.s[self.s.index("function Protect-Disk"):self.s.index("function Pick-Disk")]
+        for bad in ("Clear-Disk", "Format-Volume", "Initialize-Disk", "New-Partition", "clean all",
+                    "Remove-Item"):
+            self.assertNotIn(bad, fn)
+        self.assertIn("Enable-ComputerRestore", fn)
+
     def test_no_credentials_or_office_addresses_leaked_into_it(self):
         self.assertNotRegex(self.s, r"192\.168\.\d+\.\d+")
         self.assertNotRegex(self.s, r"(?i)password\s*=")

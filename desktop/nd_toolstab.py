@@ -2513,6 +2513,8 @@ class ToolsTab:
                    command=self._rescue_recover).pack(side="left", padx=3)
         ttk.Button(row, text="Make the disk usable again",
                    command=self._rescue_usable).pack(side="left", padx=3)
+        ttk.Button(row, text="Check & protect this disk",
+                   command=self._rescue_protect).pack(side="left", padx=3)
         row2 = ttk.Frame(f)
         row2.pack(fill="x")
         self.var_nodata = tk.BooleanVar(value=False)
@@ -2800,4 +2802,55 @@ class ToolsTab:
                     return
             out("\nDone. Press 'Look at the disks' - it should now show a partition and a drive letter.", "ok")
             self.q.put(("rescue", self._rescue_look, "call"))
+        self.start("rescue", work)
+
+    def _rescue_protect(self):
+        """A disk that still works. Two jobs: find out whether it is already failing (its own counters, not
+        a guess), and switch on the things that decide whether the next interruption costs one file or the
+        whole disk. Read-only except for the Windows settings it names before changing them."""
+        d = self._rescue_sel()
+        if not d:
+            return
+
+        def work(out, stop):
+            out(f"Disk {d.get('Number')}  {d.get('FriendlyName') or ''}", "h")
+            out("\nWhat the disk says about itself (read-only)", "h")
+            try:
+                raw = self._rescue_ps(RES.health_command(d.get("Number")), 120)
+                i = raw.find("{")
+                data = json.loads(raw[i:].strip()) if i >= 0 else {}
+                if isinstance(data, list):
+                    data = data[0] if data else {}
+            except Exception as e:  # noqa: BLE001
+                out(f"  could not read the counters: {e}", "warn")
+                data = {}
+            for k in ("Health", "Media", "Wear", "ReadErrorsUncorrected", "ReadErrorsCorrected",
+                      "PowerOnHours", "Temperature"):
+                if data.get(k) not in (None, ""):
+                    out(f"  {k:<24}{data[k]}")
+            bad = RES.health_judge(data)
+            if bad:
+                out("")
+                for sev, _, text in bad:
+                    out("  " + text, "crit" if sev == "critical" else "warn")
+                out("\n  Copy what matters off this disk FIRST. Hardening a failing disk helps nobody.",
+                    "crit")
+            elif data:
+                out("\n  Nothing in its counters says it is failing.", "ok")
+
+            out("\nWhy the other three died, and how this one avoids it", "h")
+            for r in RES.RULES:
+                out("  * " + r)
+
+            letters = [v.get("DriveLetter") for v in (d.get("volumes") or []) if v.get("DriveLetter")]
+            out("\nWindows settings worth switching on for this disk", "h")
+            for what, cmd in RES.harden_commands(letters):
+                out("  " + what)
+                res = self._rescue_ps(cmd, 180)
+                if res.strip():
+                    out("    " + res.strip().replace("\n", "\n    "))
+                if stop.is_set():
+                    return
+            out("\nDone. The agent already watches these counters a few times a day, so a disk that starts "
+                "to fail says so before it goes.", "ok")
         self.start("rescue", work)
