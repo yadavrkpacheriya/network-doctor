@@ -20,7 +20,17 @@ $lines = New-Object System.Collections.ArrayList
 function W($t) { [void]$lines.Add($t); Write-Host $t }
 # NOT 'H': PowerShell resolves aliases before functions, and H is the built-in alias for Get-History.
 # Every header call failed silently and no report ever carried its section titles. Found 1 Dec.
-function Section($t) { W ""; W ("=" * 78); W "  $t"; W ("=" * 78) }
+$script:SecStart = Get-Date
+$script:SecName = ""
+function Section($t) {
+    # Time each section. On 23 PCs "it is slow" is useless; "the event log section took 90s" is actionable.
+    if ($script:SecName) {
+        $took = [math]::Round(((Get-Date) - $script:SecStart).TotalSeconds, 1)
+        if ($took -ge 5) { W ("  (that section took {0}s)" -f $took) }
+    }
+    $script:SecName = $t; $script:SecStart = Get-Date
+    W ""; W ("=" * 78); W "  $t"; W ("=" * 78)
+}
 
 W "Network Doctor incident check"
 W "PC        : $env:COMPUTERNAME"
@@ -34,6 +44,7 @@ Section "VERDICT - read this first"
 # running from a user-writable place is scored on the same evidence the real one showed, and each gets a
 # verdict with its reasons, its hash and who signed it - so a judgement can be checked rather than trusted.
 $verdicts = @()
+$script:PtrCache = @{}   # one lookup per address, and never more than 40 of them
 foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
     $exe = "$($p.ExecutablePath)"
     if (-not $exe) { continue }
@@ -63,7 +74,11 @@ foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
         $r = "$($c.RemoteAddress)"
         if ($r -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|::1|fe80)') { continue }
         $ptr = ""
-        try { $ptr = (Resolve-DnsName -Name $r -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
+        if ($script:PtrCache.ContainsKey($r)) { $ptr = $script:PtrCache[$r] }
+        elseif ($script:PtrCache.Count -lt 40) {
+            try { $ptr = (Resolve-DnsName -Name $r -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
+            $script:PtrCache[$r] = $ptr
+        }
         $peers += ("{0}:{1}{2}" -f $r, $c.RemotePort, $(if ($ptr) { " ($ptr)" } else { " (no name behind it)" }))
         if (-not $ptr) { $score += 2; $why += "talks to $r with no name behind that address" }
     }
@@ -386,11 +401,13 @@ foreach ($k in @("HKLM:\SOFTWARE\Sophos\SophosTamperProtection",
 }
 
 W "-- What Sophos DID say recently (did it see it and get overruled?)"
-Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.LogName -match 'Sophos' } |
-    ForEach-Object {
-        Get-WinEvent -LogName $_.LogName -MaxEvents 25 -ErrorAction SilentlyContinue |
-            Select-Object TimeCreated, Id, LevelDisplayName, Message
-    } | Format-List | Out-String -Width 200 | ForEach-Object { W $_ }
+# Named directly: "Get-WinEvent -ListLog *" walks every log on the PC and can take minutes.
+foreach ($ln in @("Sophos Endpoint", "Sophos Endpoint Defense/Service",
+                  "Sophos Endpoint Defense/Operational", "SophosED")) {
+    Get-WinEvent -LogName $ln -MaxEvents 15 -ErrorAction SilentlyContinue |
+        Select-Object TimeCreated, Id, LevelDisplayName, Message |
+        Format-List | Out-String -Width 200 | ForEach-Object { W $_ }
+}
 
 W "-- Windows Defender: is it also off, and what has it been told to ignore?"
 $mp = Get-MpComputerStatus

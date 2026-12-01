@@ -768,6 +768,17 @@ class TrulyOneFile(unittest.TestCase):
         self.assertIn('schtasks /Query /TN "NetworkDoctor Agent"', self.s)
         self.assertIn("install-agent.cmd", self.s)
 
+    def test_a_plain_double_click_goes_unattended_by_itself(self):
+        # He has 23 PCs. Typing a switch in the right folder is one more thing to get wrong - the error he
+        # actually hit was running it from System32.
+        self.assertIn("choice /C AS /T 10 /D A", self.s)
+        self.assertIn("start unattended (default)", self.s)
+        self.assertIn('if errorlevel 2 (set "NDMODE=") else (set "NDMODE=/auto")', self.s)
+
+    def test_the_switch_survives_the_administrator_prompt(self):
+        head = self.s[:self.s.index("#>")]
+        self.assertIn("-ArgumentList '%~1' -Verb RunAs", head)
+
     def test_auto_mode_removes_less_than_a_person_would_approve(self):
         # 23 PCs cannot each have someone standing over them. /auto acts only on the shape we have never
         # been wrong about, and leaves everything else reported but untouched.

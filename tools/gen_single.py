@@ -19,14 +19,33 @@ HEADER = r"""<# : --- this block is batch to cmd.exe and a comment to PowerShell
 @echo off
 net session >nul 2>&1
 if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    REM carry /auto across the administrator prompt; without this it was silently dropped
+    if "%~1"=="" (
+        powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    ) else (
+        powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%~1' -Verb RunAs"
+    )
     exit /b
 )
 title Network Doctor
 cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create((Get-Content -Raw -LiteralPath '%~f0')))" "%~dp0" "%~1"
+set "NDMODE=%~1"
+if not "%NDMODE%"=="" goto :gotmode
+REM Double-clicked with nothing typed: go unattended unless somebody says otherwise within 10 seconds.
+REM That is the difference between walking 23 PCs and standing at each one (Rakesh, 1 Dec).
 echo.
-if /I "%~1"=="/auto" exit /b 0
+echo    Unattended run starts in 10 seconds.
+echo    It removes only what is certain - a random-named folder, a program whose file was deleted
+echo    while it is still running, and whatever points into one of those. Anything else is reported
+echo    and LEFT ALONE for you to look at later.
+echo.
+choice /C AS /T 10 /D A /N /M "   [A] start unattended (default)   [S] stop and ask me before removing : "
+if errorlevel 2 (set "NDMODE=") else (set "NDMODE=/auto")
+echo.
+:gotmode
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create((Get-Content -Raw -LiteralPath '%~f0')))" "%~dp0" "%NDMODE%"
+echo.
+if /I "%NDMODE%"=="/auto" exit /b 0
 pause
 exit /b 0
 #>
@@ -35,7 +54,8 @@ exit /b 0
 #
 #  Double-click it. It asks for administrator itself, then:
 #
-#  For a room full of PCs:  NetworkDoctor.cmd /auto
+#  Just double-click it: it starts unattended by itself after 10 seconds, so you can walk to the
+#  next PC. Press S in that window if you would rather be asked before anything is removed.
 #  - no question to answer, no key to press at the end. In /auto it removes LESS than a person would
 #    approve: only a random-named folder, a program whose file was deleted while it is still running, and
 #    the tasks, services and run keys that point into one of those. Anything else is reported and left.

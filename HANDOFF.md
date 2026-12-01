@@ -1,3 +1,15 @@
+## Double-click = unattended, and the check made measurable (1 Dec)
+
+Rakesh ran `NetworkDoctor.cmd /auto` from C:\Windows\System32 and got "not recognized" - the switch is one
+more thing to get wrong across 23 PCs. Now a plain double-click starts unattended BY ITSELF after a 10
+second `choice` countdown (press S to be asked instead), and /auto now survives the UAC prompt (it was being
+dropped: Start-Process without -ArgumentList).
+
+Also, the check had grown slow enough to matter: per-section timing is printed when a section takes over 5s,
+PTR lookups are cached and capped at 40, the Sophos logs are named directly instead of walking every log on
+the PC with Get-WinEvent -ListLog *, the System-log trawl went from 3000 events to 600, and the file-scope
+rules pre-filter with one combined pattern.
+
 ## Known attack techniques, /auto, and the report reaching the app (1 Dec)
 
 * desktop/nd_threats.py - 28 techniques with points, what and WHY, generated into nd-incident-check.ps1 by
