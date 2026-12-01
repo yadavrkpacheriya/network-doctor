@@ -124,6 +124,16 @@ class IncidentCheck(unittest.TestCase):
         self.assertIn("THE FILE IS GONE FROM DISK", self.s)
         self.assertIn("Test-Path -LiteralPath $p.ExecutablePath", self.s)
 
+    def test_it_collects_what_answers_the_anti_virus_question(self):
+        # "how did it bypass Sophos" has a small number of possible answers; each leaves its own trace
+        for trace in ("Sophos services", "Exclusions", "SophosTamperProtection", "AutoUpdate",
+                      "AMSI\\Providers", "Get-MpComputerStatus", "ExclusionPath"):
+            self.assertIn(trace, self.s)
+
+    def test_it_collects_where_it_came_from(self):
+        for trace in ("Prefetch", "Zone.Identifier", "Downloads", "Id=4688"):
+            self.assertIn(trace, self.s)
+
     def test_it_saves_a_file_to_carry_back(self):
         self.assertIn("Set-Content -LiteralPath $out", self.s)
         self.assertIn("$PSScriptRoot", self.s)      # next to itself on the pen drive, not on the sick PC

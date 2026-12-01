@@ -127,6 +127,95 @@ Get-ChildItem $hunt -Include *.exe, *.dll, *.ps1, *.bat, *.vbs, *.js -Recurse -D
     Sort-Object CreationTime -Descending | Select-Object -First 40 FullName, Length, CreationTime |
     Format-Table -Auto | Out-String -Width 200 | ForEach-Object { W $_ }
 
+H "WHY THE ANTI-VIRUS DID NOT STOP IT"
+# Rakesh, 1 Dec: "also found out how it can bypass Sophos". There are only a handful of ways, and each one
+# leaves a different trace. This collects all of them so the answer is read off the PC, not guessed.
+W "-- Sophos services (a stopped or missing one is the simplest answer of all)"
+Get-Service | Where-Object { $_.Name -match 'Sophos|SAVService|HitmanPro|SntpService' } |
+    Select-Object Name, Status, StartType | Format-Table -Auto | Out-String -Width 200 |
+    ForEach-Object { W $_ }
+
+W "-- Sophos version and when it last updated (an engine months out of date knows nothing recent)"
+foreach ($k in @("HKLM:\SOFTWARE\Sophos\SAVService\Application",
+                 "HKLM:\SOFTWARE\WOW6432Node\Sophos\SAVService\Application",
+                 "HKLM:\SOFTWARE\Sophos\AutoUpdate\UpdateStatus",
+                 "HKLM:\SOFTWARE\WOW6432Node\Sophos\AutoUpdate\UpdateStatus")) {
+    $v = Get-ItemProperty -Path $k
+    if ($v) { W $k; $v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } |
+              ForEach-Object { W ("   {0} = {1}" -f $_.Name, $_.Value) } }
+}
+Get-ChildItem "C:\Program Files\Sophos","C:\Program Files (x86)\Sophos" -Filter *.exe -Recurse `
+    -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 `
+    FullName, LastWriteTime | Format-Table -Auto | Out-String -Width 200 | ForEach-Object { W $_ }
+
+W "-- Sophos exclusions (something told it to ignore a folder - this is the usual answer)"
+foreach ($k in @("HKLM:\SOFTWARE\Sophos\SAVService\Application\Exclusions",
+                 "HKLM:\SOFTWARE\WOW6432Node\Sophos\SAVService\Application\Exclusions",
+                 "HKLM:\SOFTWARE\Sophos\Sophos Endpoint Defense\Exclusions",
+                 "HKLM:\SOFTWARE\Sophos\Management\Policy")) {
+    Get-ChildItem -Path $k -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+        W ("   " + $_.Name)
+        (Get-ItemProperty -Path $_.PSPath).PSObject.Properties |
+            Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W ("      {0} = {1}" -f $_.Name, $_.Value) }
+    }
+}
+
+W "-- Sophos tamper protection (if it is off, anything can switch Sophos off too)"
+foreach ($k in @("HKLM:\SOFTWARE\Sophos\SophosTamperProtection",
+                 "HKLM:\SOFTWARE\WOW6432Node\Sophos\SophosTamperProtection")) {
+    $v = Get-ItemProperty -Path $k
+    if ($v) { $v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } |
+              ForEach-Object { W ("   {0} = {1}" -f $_.Name, $_.Value) } }
+}
+
+W "-- What Sophos DID say recently (did it see it and get overruled?)"
+Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.LogName -match 'Sophos' } |
+    ForEach-Object {
+        Get-WinEvent -LogName $_.LogName -MaxEvents 25 -ErrorAction SilentlyContinue |
+            Select-Object TimeCreated, Id, LevelDisplayName, Message
+    } | Format-List | Out-String -Width 200 | ForEach-Object { W $_ }
+
+W "-- Windows Defender: is it also off, and what has it been told to ignore?"
+$mp = Get-MpComputerStatus
+if ($mp) { $mp | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, AntivirusSignatureLastUpdated,
+                               IsTamperProtected | Format-List | Out-String | ForEach-Object { W $_ } }
+$pref = Get-MpPreference
+if ($pref) {
+    W "Defender exclusions - paths:";     $pref.ExclusionPath | ForEach-Object { W ("   " + $_) }
+    W "Defender exclusions - processes:"; $pref.ExclusionProcess | ForEach-Object { W ("   " + $_) }
+    W "Defender exclusions - extensions:";$pref.ExclusionExtension | ForEach-Object { W ("   " + $_) }
+}
+
+W "-- AMSI providers (a scanner can be blinded by unregistering these)"
+Get-ChildItem "HKLM:\SOFTWARE\Microsoft\AMSI\Providers" -ErrorAction SilentlyContinue |
+    ForEach-Object { W ("   " + $_.Name) }
+
+H "WHERE IT CAME FROM"
+# A program started by explorer.exe was started by a person or by something a person opened. These are the
+# traces that survive even when the file itself is gone.
+W "-- Prefetch: every program Windows has run, when, and how often (survives the file being deleted)"
+Get-ChildItem "$env:windir\Prefetch" -Filter *.pf -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 25 Name, LastWriteTime |
+    Format-Table -Auto | Out-String -Width 200 | ForEach-Object { W $_ }
+
+W "-- Downloads in the last 14 days, and which ones came from the internet"
+foreach ($d in @("$env:USERPROFILE\Downloads", "C:\Users\*\Downloads")) {
+    Get-ChildItem $d -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) } |
+        ForEach-Object {
+            $zone = Get-Content -LiteralPath ($_.FullName + ":Zone.Identifier") -ErrorAction SilentlyContinue
+            $from = ($zone | Where-Object { $_ -like "HostUrl=*" }) -replace '^HostUrl=', ''
+            W ("   {0}  {1}  {2}" -f $_.LastWriteTime.ToString("dd-MMM HH:mm"), $_.Name,
+               $(if ($from) { "downloaded from " + $from } else { "" }))
+        }
+}
+
+W "-- Programs started around the time it appeared (needs process auditing; often empty, worth a look)"
+Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4688; StartTime=(Get-Date).AddDays(-2)} `
+    -MaxEvents 40 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'ProgramData|AppData|Temp' } |
+    Select-Object TimeCreated, Message | Format-List | Out-String -Width 200 | ForEach-Object { W $_ }
+
 H "Network Doctor agent on this PC"
 $a = Join-Path $env:ProgramData "NetworkDoctor\networkdoctor-agent.ps1"
 if (Test-Path $a) { W ((Select-String '\$AgentVersion = ' $a | Select-Object -First 1).Line) }

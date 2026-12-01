@@ -1,3 +1,14 @@
+## Incident check now answers "how did it get past Sophos" (1 Dec)
+
+Rakesh asked. No malware family matches the name "VirtuContainer" in public sources, so rather than guess,
+nd-incident-check.ps1 now collects every trace that distinguishes the possible answers: Sophos service
+states, version and last update time, exclusions (4 registry locations), tamper-protection setting, Sophos'
+own event logs (did it see it and get overruled?), Defender status and all three exclusion lists, and the
+AMSI provider registrations. Plus a "where it came from" section: Prefetch (survives the file being
+deleted - shows when and how often it ran), Downloads in the last 14 days with the Zone.Identifier HostUrl
+showing which site each came from, and 4688 process-creation events if auditing is on.
+NetworkDoctor-Rescue.cmd regenerated to carry it. Tests in test_diskrescue_script.py.
+
 ## v6.5 + agent 2.2.0 - a hiding program cannot sit unnoticed any more (1 Dec)
 
 Rakesh: "make sure breach will not happen again to any device again on network" + "update the agent with
