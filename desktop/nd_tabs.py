@@ -3017,7 +3017,8 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     # everything about the CCTV cameras / recorders in one place
     ("cameras_s", "Cameras", "#b45309", "#fef3c7", [("cameras", "Cameras & DVR/NVR")]),
     # everything about the office PCs / laptops in one place
-    ("computers_s", "Computers", "#1d4ed8", "#dbeafe", [("computers", "PCs & laptops")]),
+    ("computers_s", "Computers", "#1d4ed8", "#dbeafe", [("computers", "PCs & laptops"),
+                                                        ("t_pchealth", "PC health")]),
     # everything wrong + why
     ("alerts_s", "Network Issues", "#c2410c", "#ffedd5", [("alerts", "Alerts"), ("problems", "Problems"),
                                                           ("rca", "Root cause"), ("checks", "Health checks"),

@@ -8,7 +8,7 @@ so instead the agent now ALSO posts the same files to the port the phone app alr
 
 What is accepted - and nothing else:
   * only from the LAN, only with the report key written into the setup file;
-  * only the report files the agent writes: pc-<PC>.json and conn-/leak-/auth-/key-<PC>-<yyyymm>.csv;
+  * only the report files the agent writes: pc-<PC>.json and conn-/leak-/auth-/key-/health-<PC>-<yyyymm>.csv;
   * a .json must be a JSON object and is replaced whole; a .csv only ever grows, in order (the sender states
     the offset it is continuing from - a repeated or out-of-order piece is refused and the sender is told the
     real size, so an interrupted upload resumes exactly where it stopped and never duplicates a line);
@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-NAME = re.compile(r"^(pc|conn|leak|auth|key)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv)$")
+NAME = re.compile(r"^(pc|conn|leak|auth|key|health)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv)$")
 MAX_PIECE = 512 * 1024              # one request
 MAX_JSON = 256 * 1024
 MAX_CSV = 64 * 1024 * 1024          # one month of one PC is a few MB; 64 MB is a runaway sender

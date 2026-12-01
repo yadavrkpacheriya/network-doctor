@@ -78,3 +78,4 @@ nd_agentdrop.py
 nd_theme.py
 nd_view.py
 nd_passkey.py
+nd_pchealth.py

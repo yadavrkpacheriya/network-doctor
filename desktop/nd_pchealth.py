@@ -1,0 +1,103 @@
+"""nd_pchealth.py - what the PC agents found wrong, in plain words (pure logic, no Windows calls).
+
+Rakesh, 1 Dec: "make the new agent run automatically to clean pc and fix drivers or other issues". The agent
+(1.8.0) looks at every office PC every few hours and writes one line per problem: a device with no driver or a
+failed one, a disk nearly full or reporting failure, a restart Windows has been waiting days for, Windows
+Update switched off - plus a line each time its weekly tidy-up ran and what it freed.
+
+This module turns those lines into something a person can act on: one row per PC per problem, newest first,
+with what it means and what to do, and the alerts Network Doctor should raise. The agent fixes what is safe to
+fix by itself; everything here is what still needs a decision.
+"""
+from __future__ import annotations
+
+import time
+
+SEV = {"critical": 0, "warning": 1, "ok": 2, "note": 2}
+STALE_DAYS = 3          # a problem last seen longer ago than this is history, not an open issue
+
+
+def _advice(kind, item, detail):
+    """(title, what to do) for one finding - written for whoever reads it on the Computers page."""
+    d = (detail or "").strip()
+    if kind == "driver":
+        return (f"{item}: {d}",
+                "The weekly tidy-up already asked Windows to look for a driver. If it is still missing, "
+                "install the maker's driver on that PC (Device Manager shows the same device with a warning "
+                "sign) - a network card or disk controller without a driver is why a PC 'randomly' drops off.")
+    if kind == "disk_space":
+        return (f"Drive {item} is nearly full - {d}",
+                "Windows needs free space to update and to page memory; below 10% it slows down and updates "
+                "fail. Move old data off the PC or run 'Fix my PC' on it, which clears caches and leftovers.")
+    if kind == "disk_health":
+        return (f"The disk in this PC reports a fault - {d}",
+                "Back up that PC's data today and plan to replace the disk. Windows only reports this when "
+                "the drive's own health check has already failed.")
+    if kind == "reboot":
+        return (f"A Windows update is waiting for a restart - {d}",
+                "Ask the user to save their work and restart. Until it restarts, the update is not applied "
+                "and the PC can behave oddly.")
+    if kind == "windows_update":
+        return ("Windows Update is switched off on this PC",
+                "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
+                "gets hit first.")
+    if kind == "auto_care":
+        return (f"Weekly tidy-up ran - {d}", "Nothing to do.")
+    return (f"{item}: {d}" if item else d or kind, "Look at this PC.")
+
+
+def rows_to_issues(rows, now=None, stale_days=STALE_DAYS):
+    """rows: dicts with time/pc/kind/severity/item/detail (nd_endpoint.read_health). Returns one entry per
+    PC + problem, newest first, with count, first/last seen and whether it is still current."""
+    now = float(now if now is not None else time.time())
+    by = {}
+    for r in rows or []:
+        pc = (r.get("pc") or "").strip()
+        kind = (r.get("kind") or "").strip().lower()
+        item = (r.get("item") or "").strip()
+        if not pc or not kind:
+            continue
+        t = float(r.get("t") or 0)
+        key = (pc, kind, item.lower())
+        g = by.get(key)
+        if not g:
+            g = by[key] = {"pc": pc, "kind": kind, "item": item, "detail": (r.get("detail") or "").strip(),
+                           "sev": (r.get("severity") or "warning").strip().lower(),
+                           "count": 0, "first": t, "last": t}
+        g["count"] += 1
+        g["first"] = min(g["first"], t) if g["first"] else t
+        if t >= g["last"]:
+            g["last"] = t
+            g["detail"] = (r.get("detail") or "").strip()
+            g["sev"] = (r.get("severity") or "warning").strip().lower()
+    out = []
+    for g in by.values():
+        title, what = _advice(g["kind"], g["item"], g["detail"])
+        out.append(dict(g, title=title, what=what, current=(now - g["last"]) <= stale_days * 86400))
+    out.sort(key=lambda g: (not g["current"], SEV.get(g["sev"], 1), -g["last"]))
+    return out
+
+
+def alerts_for(issues):
+    """The alert lines Network Doctor should raise: current problems only, never the tidy-up notes."""
+    out = []
+    for g in issues:
+        if g["kind"] == "auto_care" or not g["current"] or g["sev"] not in ("critical", "warning"):
+            continue
+        out.append({"sev": g["sev"], "text": f"{g['pc']}: {g['title']}", "fix": g["what"], "kind": "pc_health"})
+    return out
+
+
+def summary(issues):
+    """One line for the top of the page."""
+    live = [g for g in issues if g["current"] and g["kind"] != "auto_care"]
+    pcs = len({g["pc"] for g in issues})
+    if not issues:
+        return "No PC has reported yet. Install the agent from Setup to see every PC's health here."
+    if not live:
+        cared = [g for g in issues if g["kind"] == "auto_care"]
+        return (f"{pcs} PC(s) reporting, nothing wrong right now"
+                + (f" - the weekly tidy-up last ran on {len({g['pc'] for g in cared})} of them." if cared else "."))
+    bad = len([g for g in live if g["sev"] == "critical"])
+    return (f"{pcs} PC(s) reporting: {len(live)} problem(s) need attention"
+            + (f", {bad} of them serious." if bad else "."))

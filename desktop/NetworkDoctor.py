@@ -30,6 +30,7 @@ import nd_snapshot
 import nd_theme
 import nd_view
 import nd_passkey as PK
+import nd_pchealth as PH
 import nd_monitor as M
 import nd_update as U
 import nd_share as SH
@@ -79,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "5.6"
+VERSION = "5.7"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2253,6 +2254,30 @@ class App(tk.Tk):
         self._save_settings()
         self._pk_cache = None
 
+    def _pchealth_check(self):
+        """What the agents found on the office PCs (agent 1.8.0+): drivers, disk space and health, a restart
+        Windows has been waiting days for, Windows Update switched off. Reading the files is slow, so it runs
+        on a worker thread; the agent fixes the safe things by itself and these are what is left."""
+        if getattr(self, "_pch_busy", False):
+            return
+        self._pch_busy = True
+        folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+
+        def work():
+            found = []
+            try:
+                found = PH.alerts_for(PH.rows_to_issues(EP.read_health(folder, since_days=14)))
+            except Exception:  # noqa: BLE001
+                pass
+            self.q.put(("call", lambda f=found: self._pchealth_alerts(f)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pchealth_alerts(self, found):
+        self._pch_busy = False
+        for a in found:
+            self._record_alert_plain(a["sev"], a["text"], "PC health")
+
     def _passkey_check(self):
         """Watch who asks for passkeys on this PC and on every PC running the agent, and alert on anything
         that is not an ordinary browser (Rakesh, 30 Nov: a passkey box kept appearing - "make things more
@@ -2895,6 +2920,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
                 self._pk_t = time.time()
                 self._passkey_check()
+            if time.time() - getattr(self, "_pch_t", 0) > 1800:       # what the agents found on the office PCs
+                self._pch_t = time.time()
+                self._pchealth_check()
             if time.time() - getattr(self, "_poe_t", 0) > 300:        # router PoE load (quiet on non-PoE routers)
                 self._poe_t = time.time()
                 threading.Thread(target=self._poe_poll, daemon=True).start()

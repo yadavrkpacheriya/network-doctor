@@ -439,6 +439,57 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     auto=[("Block this device's internet (keeps local network)", "router",
                            _no_internet(lan, f"ND: no-internet {ip}", ip=ip)) if ip else None])
 
+    # What a PC agent found on an office PC (nd_pchealth): a device with no driver, a disk nearly full or
+    # failing, a restart Windows has been waiting days for, Windows Update switched off.
+    if "no driver installed" in low or "cannot start (code" in low or "code 43" in low or "code 31" in low:
+        return _fix(2, "pc_health", "A device on an office PC has no working driver",
+                    "Windows reports the device as not working. A network card, disk controller or printer "
+                    "without a driver is the usual reason a PC 'randomly' drops off the network or runs slowly.",
+                    "Install the maker's driver on that PC.",
+                    ["The agent already asked Windows to look for one by itself (weekly driver scan).",
+                     "On that PC: Device Manager - the same device has a warning sign; 'Update driver' first.",
+                     "If Windows finds nothing, download the driver from the PC maker's support page using "
+                     "the PC's model/serial (Computers tab shows both).",
+                     "Computers > PC health lists every PC with the same problem."],
+                    app=("Open PC health", "t_pchealth"))
+    if "nearly full" in low and "drive" in low:
+        return _fix(2 if "%" in low and "critical" not in low else 1, "pc_health",
+                    "An office PC is running out of disk space",
+                    "Windows needs free space to install updates and to page memory. Below about 10% the PC "
+                    "slows down, updates fail and programs start to crash.",
+                    "Free space on that PC.",
+                    ["Run 'Fix my PC' on that PC (Computers tab) - it clears caches, update leftovers and "
+                     "temporary files first.",
+                     "Then move old data (Downloads, Desktop, old backups) off the PC.",
+                     "If it fills up again within weeks, the disk is too small for how that PC is used."],
+                    app=("Open PC health", "t_pchealth"))
+    if "disk" in low and "reports a fault" in low:
+        return _fix(1, "pc_health", "A disk is reporting a fault", 
+                    "The drive's own health check has failed. Windows only says this when the disk has "
+                    "already recorded errors it could not correct.",
+                    "Back up that PC today and plan to replace the disk.",
+                    ["Copy that PC's working files to the server or another PC now, before anything else.",
+                     "Order a replacement disk; a drive that reports a fault usually fails within weeks.",
+                     "Do not run long repairs on it first - that is when failing disks die."],
+                    app=("Open PC health", "t_pchealth"))
+    if "waiting for a restart" in low:
+        return _fix(3, "pc_health", "An office PC has an update waiting for a restart",
+                    "The update is downloaded but not applied until Windows restarts. Until then the PC is "
+                    "unpatched and can behave oddly.",
+                    "Ask the user to save their work and restart that PC.",
+                    ["Tell the user; a restart takes a few minutes.",
+                     "If it keeps coming back, the update is failing - run 'Fix my PC' on it, which repairs "
+                     "Windows itself."],
+                    app=("Open PC health", "t_pchealth"))
+    if "windows update is switched off" in low:
+        return _fix(2, "pc_health", "Windows Update is switched off on an office PC",
+                    "A PC that cannot update keeps every security hole it already has. This is almost always "
+                    "something a person turned off to stop restarts.",
+                    "Set the Windows Update service back to Automatic on that PC.",
+                    ["On that PC: Services > Windows Update > Startup type: Automatic, then Start.",
+                     "If restarts are the problem, set active hours instead of disabling updates."],
+                    app=("Open PC health", "t_pchealth"))
+
     if "mining" in low or "hacking tool" in low or "remote-control (hacking)" in low:
         return _fix(1, "malware", f"Crypto-mining / hacking-tool traffic from {ip or 'a device'}",
                     "This device is talking to a mining pool or a remote-control (hacking) tool port. Either "

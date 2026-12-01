@@ -154,7 +154,7 @@ class FromTheAgents(unittest.TestCase):
         self.assertIn("function Send-Passkey", ps1)
         self.assertIn("Microsoft-Windows-WebAuthN/Operational", ps1)
         self.assertIn("key-$pc-$month.csv", ps1)
-        self.assertIn("(conn|leak|auth|key)", ps1)                          # delivered over the app's port too
+        self.assertIn("(conn|leak|auth|key|health)", ps1)                          # delivered over the app's port too
         self.assertIn("Send-Passkey 6", ps1)                                # and kept up to date every ~5 min
 
 

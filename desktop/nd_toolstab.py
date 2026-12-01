@@ -20,6 +20,7 @@ import nd_net as NT
 import nd_plugins
 import nd_snmp
 import nd_passkey as PK
+import nd_pchealth as PH
 import nd_tabs
 import nd_theme
 import nd_theme as TH
@@ -68,6 +69,13 @@ TOOLS = [
      "Who tried to log in and failed, on every PC that runs the agent - the account, how many tries, and whether "
      "it came from a device on your network or from an outside (internet) IP. Reads Windows' own failed-logon log "
      "(Event ID 4625). An attempt from an outside IP raises an alert on its own."),
+    ("pchealth", "PC health (what the agent found and fixed on each PC)",
+     "Every PC running the agent checks itself a few times a day: a device with no working driver, a disk "
+     "nearly full or reporting a fault, a Windows update waiting days for a restart, Windows Update switched "
+     "off. Once a week, while nobody is using the PC, the agent also tidies it up by itself - old temporary "
+     "files, Windows Update leftovers, the component store, the DNS cache, a driver re-scan, and a Windows "
+     "repair if Windows reports damage. It never empties the Recycle Bin, closes a program or restarts a PC; "
+     "those stay with 'Fix my PC', where somebody is watching."),
     ("passkey", "Passkey prompts (who asks for your sign-in keys)",
      "Windows shows a 'Sign in with a passkey' box when a program asks to use the key for a website account. "
      "A browser you are typing in is normal; a background program or a remote-control tool asking for your "
@@ -2043,6 +2051,58 @@ class ToolsTab:
                             + (f"\n{skipped} row(s) skipped: MAC missing or not a device of this network."
                                if skipped else "")
                             + ("" if devs else "\nNothing was different from what the app already has."))
+
+    # ------------------------------------------------------------------ PC health (agent findings)
+    def _build_pchealth(self, f):
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=4)
+        ttk.Button(row, text="Refresh", style="Big.TButton", command=self._pchealth_refresh).pack(side="left")
+        ttk.Button(row, text="Run 'Fix my PC' on the selected PC",
+                   command=self._pchealth_fix).pack(side="left", padx=6)
+        self.var_pch = tk.StringVar(value="reading...")
+        ttk.Label(row, textvariable=self.var_pch, foreground="#667085").pack(side="left", padx=10)
+        cols = ("sev", "pc", "what", "seen", "count")
+        heads = ("Level", "PC", "What to do", "Last seen", "Times")
+        self.pch_tv = nd_tabs.UI["make_tree"](f, cols, heads, (80, 150, 560, 120, 55), first=("Problem", 440))
+        self.pch_tv.tag_configure("critical", foreground=TH.BAD)
+        self.pch_tv.tag_configure("warning", foreground=TH.WARN)
+        self.pch_tv.tag_configure("ok", foreground=TH.MUTED)
+        self.pch_tv.tag_configure("old", foreground=TH.MUTED)
+        self.pch_rows = {}
+        self._pchealth_refresh()
+
+    def _pchealth_refresh(self):
+        app = self.app
+        tv = self.pch_tv
+        tv.delete(*tv.get_children())
+        self.pch_rows = {}
+        try:
+            folder = EP.default_dirs((app._settings() or {}).get("endpoint_dir") or "")
+            issues = PH.rows_to_issues(EP.read_health(folder, since_days=30))
+        except Exception as e:  # noqa: BLE001
+            self.var_pch.set(f"could not read the agents' reports: {e}")
+            return
+        for g in issues:
+            tag = g["sev"] if g["current"] else "old"
+            iid = tv.insert("", "end", text=g["title"],
+                            values=(g["sev"].upper() if g["sev"] != "ok" else "done", g["pc"], g["what"],
+                                    time.strftime("%d-%b %H:%M", time.localtime(g["last"])), g["count"]),
+                            tags=(tag,))
+            self.pch_rows[iid] = g
+        self.var_pch.set(PH.summary(issues))
+
+    def _pchealth_fix(self):
+        """Run the full 'Fix my PC' on the PC of the selected row (the agent's own weekly tidy-up is the safe
+        half; this is the one that also empties the Recycle Bin and restarts Explorer)."""
+        sel = self.pch_tv.selection()
+        if not sel or sel[0] not in self.pch_rows:
+            messagebox.showinfo(APP, "Select a PC in the list first.")
+            return
+        pc = self.pch_rows[sel[0]]["pc"]
+        if hasattr(self.app, "run_fix_on_pc"):
+            self.app.run_fix_on_pc(pc)
+        else:
+            messagebox.showinfo(APP, f"Open the Computers tab and press 'Fix my PC' for {pc}.")
 
     # ------------------------------------------------------------------ passkey prompts
     def _build_passkey(self, f):

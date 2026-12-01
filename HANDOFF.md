@@ -1,6 +1,33 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-12-01 (v5.6 / agent 1.7.0 / mobile 1.50.1)_
+_Last updated: 2026-12-01 (v5.7 / agent 1.8.0 / mobile 1.50.1)_
+
+## Done (v5.7 + agent 1.8.0 — every PC checks and tidies itself)
+Rakesh, 1 Dec: "make the new agent run automatically to clean pc and fix drivers or other issues".
+- AGENT 1.8.0, two separate jobs:
+  * Get-PcHealth (at start, then every ~6 h): devices Windows reports as not working (code 28 = no driver,
+    43/10/31 = failed; code 22 "disabled on purpose" is ignored), disks under 10% free (under 5% = critical),
+    Get-PhysicalDisk HealthStatus != Healthy, an update waiting for a restart with uptime >= 3 days, and the
+    Windows Update service set to Disabled. One line per finding -> health-<PC>-<month>.csv.
+  * Invoke-AutoCare (checked every ~30 min, runs at most every 7 days and ONLY when nobody has touched the
+    keyboard/mouse for 10 min - Idle-Minutes via GetLastInputInfo, 999 when there is no desktop session):
+    temp files older than 7 days (Windows\Temp, WER ReportQueue, SoftwareDistribution\Download), DISM
+    StartComponentCleanup, flushdns, `pnputil /scan-devices` (this is what makes Windows install a missing
+    driver by itself), and DISM RestoreHealth only when CheckHealth says the image is repairable. It writes
+    what it freed as an auto_care line and into pc-<PC>.json (last_care, agent version).
+    Deliberately NOT automatic: Recycle Bin, closing programs, Explorer restart, reboots - those stay in
+    "Fix my PC" where a person is watching. A test asserts those words never appear in Invoke-AutoCare.
+- APP: nd_pchealth.py (pure) groups the lines into one row per PC+problem with plain-English title and what to
+  do, newest/worst first, marks anything older than 3 days as history; nd_endpoint.read_health; the receiver
+  and the agent's HTTP sync accept health-*.csv; five new P1-P3 alert recipes (driver, disk space, disk fault,
+  pending restart, Windows Update off) each linking to the new page; App._pchealth_check every 30 min on a
+  worker thread.
+- NEW PAGE Computers > PC health: problem, level, PC, what to do, last seen, times, with "Run 'Fix my PC' on
+  the selected PC". Tidy-up lines show as "done" so he can see the agent is working.
+- Tests: test_pchealth.py (11) incl. the real Get-PcHealth run on the Windows CI and a check that the
+  automatic part can never lose work. 1252 pass; --selftest ERRORS: 0.
+- NOTE: agents self-update from the share within ~2 min. PCs whose share write is refused (RAHUL-ACCOUNTS)
+  still need the new 1-file setup run once.
 
 ## Done (v5.6 + agent 1.7.0 — "Fix my PC" no longer fails because the IT share refused a report)
 Rakesh, 1 Dec (photo of RAHUL-ACCOUNTS): "Fix my PC" ran every step - Chrome cache, Windows Update leftovers,

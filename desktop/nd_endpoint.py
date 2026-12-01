@@ -288,6 +288,31 @@ def proc_name_map(conns):
     return out
 
 
+def read_health(folder, since_days=14, now=None):
+    """What the agents found wrong on each PC (health-*.csv, agent 1.8.0+): drivers, disk space and health, a
+    pending restart, Windows Update switched off, and each weekly tidy-up. Rows as nd_pchealth expects."""
+    now = now or time.time()
+    cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
+    out = []
+    for path in _files(folder, "health-*.csv"):
+        try:
+            for r in _recent_rows(path, cut):
+                t = (r.get("time") or "").strip()
+                if len(t) != 19 or t < cut or not (r.get("pc") or "").strip():
+                    continue
+                try:
+                    secs = time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S"))
+                except ValueError:
+                    continue
+                out.append({"t": secs, "when": t, "pc": r.get("pc", "").strip(),
+                            "kind": (r.get("kind") or "").strip(), "severity": (r.get("severity") or "").strip(),
+                            "item": (r.get("item") or "").strip(), "detail": (r.get("detail") or "").strip()})
+        except OSError:
+            continue
+    out.sort(key=lambda x: -x["t"])
+    return out
+
+
 def read_passkey(folder, since_days=2, now=None):
     """What the agents recorded about "sign in with a passkey" boxes on the office PCs (key-*.csv, agent
     1.6.0+). Returns {PC name: [rows as nd_passkey.parse_log makes them]}, newest first, so the app can judge

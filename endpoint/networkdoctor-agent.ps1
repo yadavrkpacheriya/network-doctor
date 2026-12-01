@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.7.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "1.8.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -143,7 +143,7 @@ function Sync-Http {
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^(pc-.+\.json|(conn|leak|auth|key)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^(pc-.+\.json|(conn|leak|auth|key|health)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -207,6 +207,137 @@ function Sync-Http {
 }
 # <<< SYNC-HTTP
 
+# ---------- what is actually wrong with this PC, and the weekly tidy-up it can do by itself ----------
+# Rakesh, 1 Dec: "make the new agent run automatically to clean pc and fix drivers or other issues". Two jobs,
+# deliberately separated:
+#   Get-PcHealth  - LOOKS for real problems (a device with no driver or a failed one, a disk nearly full or
+#                   reporting failure, a reboot that has been pending for days, Windows Update turned off) and
+#                   writes them where Network Doctor can show them and raise an alert.
+#   Invoke-AutoCare - FIXES the safe things by itself, once a week, only while nobody is using the PC: old
+#                   temp files, Windows Update leftovers, the component store, a DNS cache, and a driver
+#                   re-scan so Windows installs what is missing. It never empties the Recycle Bin, never
+#                   touches browser data, never closes a program and never reboots - those stay with "Fix my
+#                   PC", where a person is watching.
+$CareStamp = Join-Path $local "last-care.txt"
+$CareEveryDays = 7
+
+function Idle-Minutes {
+    # Minutes since the last key press or mouse move in the console session (0 when nobody is logged in).
+    try {
+        if (-not ("NdIdle" -as [type])) {
+            Add-Type -Namespace Nd -Name Idle -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool GetLastInputInfo(ref NDLASTINPUT i);
+public struct NDLASTINPUT { public uint cbSize; public uint dwTime; }
+'@ -ErrorAction SilentlyContinue
+        }
+        $i = New-Object Nd.Idle+NDLASTINPUT
+        $i.cbSize = [System.Runtime.InteropServices.Marshal]::SizeOf($i)
+        if ([Nd.Idle]::GetLastInputInfo([ref]$i)) {
+            return [math]::Round(([Environment]::TickCount - $i.dwTime) / 60000)
+        }
+    } catch {}
+    return 999                                   # cannot tell (no desktop session): treat as idle
+}
+
+function Health-Row($kind, $sev, $item, $detail) {
+    Append "health-$pc-$month.csv" "time,pc,kind,severity,item,detail" `
+        (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $kind), (Csv $sev), (Csv $item), (Csv $detail) -join ",")
+}
+
+function Get-PcHealth {
+    $found = 0
+    # Devices Windows itself says are not working. Code 28 = no driver installed, 43/10/31 = the driver failed.
+    foreach ($d in @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+                     Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' })) {
+        $code = [int]$d.ConfigManagerErrorCode
+        if ($code -eq 0 -or $code -eq 22) { continue }           # 22 = switched off on purpose, not a fault
+        $what = switch ($code) {
+            28 { "no driver installed" }
+            43 { "the driver stopped the device (code 43)" }
+            10 { "the device cannot start (code 10)" }
+            31 { "Windows cannot load its driver (code 31)" }
+            default { "not working (code $code)" }
+        }
+        Health-Row "driver" (if ($code -eq 28) { "warning" } else { "warning" }) $d.FriendlyName `
+                   "$what - class $($d.Class)"
+        $found++
+    }
+    # Disk space and the disk's own health report.
+    foreach ($v in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue)) {
+        if (-not $v.Size) { continue }
+        $pct = [math]::Round(100 * $v.FreeSpace / $v.Size)
+        $gb = [math]::Round($v.FreeSpace / 1GB, 1)
+        if ($pct -le 10) {
+            Health-Row "disk_space" (if ($pct -le 5) { "critical" } else { "warning" }) $v.DeviceID `
+                       "only $gb GB free ($pct% of the drive)"
+            $found++
+        }
+    }
+    foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue |
+                     Where-Object { $_.HealthStatus -and $_.HealthStatus -ne 'Healthy' })) {
+        Health-Row "disk_health" "critical" $d.FriendlyName "the disk reports: $($d.HealthStatus)"
+        $found++
+    }
+    # A reboot Windows has been waiting for. Days matter: one hour is normal, a week is not.
+    $pend = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+    if (@($pend | Where-Object { Test-Path $_ }).Count) {
+        $up = [math]::Round((New-TimeSpan -Start (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalDays, 1)
+        if ($up -ge 3) {
+            Health-Row "reboot" "warning" "Windows" "an update is waiting for a restart; this PC has been on for $up days"
+            $found++
+        }
+    }
+    # Windows Update switched off leaves the PC without security fixes.
+    $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+    if ($wu -and $wu.StartType -eq 'Disabled') {
+        Health-Row "windows_update" "warning" "Windows Update" "the Windows Update service is disabled on this PC"
+        $found++
+    }
+    return $found
+}
+
+function Invoke-AutoCare {
+    # Weekly, and only when nobody is typing: the safe half of "Fix my PC", with nothing that can lose work.
+    if (-not $asSystem) { return }                               # needs rights; the background agent has them
+    try {
+        if (Test-Path $CareStamp) {
+            $last = [datetime]::Parse((Get-Content -LiteralPath $CareStamp -TotalCount 1))
+            if ((New-TimeSpan -Start $last).TotalDays -lt $CareEveryDays) { return }
+        }
+    } catch {}
+    if ((Idle-Minutes) -lt 10) { return }                        # somebody is working - try again later
+    $before = (Get-PSDrive C).Free
+    $did = @()
+    $cut = (Get-Date).AddDays(-7)
+    foreach ($t in @("$env:windir\Temp", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue",
+                     "$env:windir\SoftwareDistribution\Download")) {
+        if (-not (Test-Path $t)) { continue }
+        try {
+            Get-ChildItem -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue |
+                Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt $cut } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            $did += (Split-Path -Leaf $t)
+        } catch {}
+    }
+    try { Dism.exe /Online /Cleanup-Image /StartComponentCleanup /Quiet | Out-Null; $did += "component store" } catch {}
+    try { ipconfig /flushdns | Out-Null; $did += "DNS cache" } catch {}
+    # Drivers: ask Windows to look again at every device - this is what installs a missing driver by itself.
+    try { pnputil.exe /scan-devices | Out-Null; $did += "driver scan" } catch {}
+    # Repair Windows only when Windows itself says it is damaged.
+    try {
+        if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
+            Dism.exe /Online /Cleanup-Image /RestoreHealth /Quiet | Out-Null
+            $did += "Windows repair"
+        }
+    } catch {}
+    $freed = [math]::Round(((Get-PSDrive C).Free - $before) / 1MB); if ($freed -lt 0) { $freed = 0 }
+    try { Set-Content -LiteralPath $CareStamp -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding ASCII } catch {}
+    Health-Row "auto_care" "ok" "Weekly tidy-up" "freed about $freed MB - $($did -join ', ')"
+    $script:LastCare = "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (freed ${freed} MB)"
+}
+
 # ---------- PC details + resources (JSON that Network Doctor reads straight into its inventory) ----------
 function Send-Details {
     $cs   = Get-CimInstance Win32_ComputerSystem
@@ -237,7 +368,8 @@ function Send-Details {
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads);
-               time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report') } | ConvertTo-Json -Depth 5
+               time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
+               last_care=[string]$script:LastCare; agent=$AgentVersion } | ConvertTo-Json -Depth 5
     foreach ($d in Dirs) { [void](Write-Report $d "pc-$pc.json" $body $false $null) }
 }
 
@@ -704,6 +836,8 @@ Send-Details
 Lock-Gateway        # shield the router's address at every logon (background runs as SYSTEM, so it has the rights)
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
 Send-Passkey 720    # who asked this PC for a website passkey while the agent was not running
+[void](Get-PcHealth) # what is wrong with this PC right now: drivers, disk, pending reboot, Windows Update
+Invoke-AutoCare     # and the weekly tidy-up, if it is due and nobody is working
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
 $watchers = @{}
@@ -749,4 +883,6 @@ while ($true) {
         }
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
+    if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
+    if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk space/health, pending reboot
 }
