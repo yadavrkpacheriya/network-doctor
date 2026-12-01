@@ -1,3 +1,18 @@
+## NetworkDoctor-All.cmd - one file for every PC (1 Dec)
+
+tools/gen_all_cmd.py embeds nd-evidence.ps1, nd-incident-check.ps1 and nd-breach-fix.ps1 into one 64 KB .cmd:
+evidence (read-only) -> check (read-only) -> plan (-WhatIf) -> remove (one typed YES) -> agent update. All
+four runs write beside the .cmd via ND_OUT. On a clean PC steps 3-4 find nothing and say so, so it is safe
+to run on all 23. Tests assert the three payloads decode byte-identical, that every read-only step precedes
+every changing one, that only step 3 carries -WhatIf, CRLF throughout and no line near cmd's limit.
+1248 tests pass.
+
+PATIENT ZERO, from the evidence file: AppData\Local\Programs\f587d7e1a0 created 05-05-2026 09:54:22 and the
+fake "Opera" folder 09:54:58 - 36 seconds apart. Then "Garnet aperture" 26-05 09:05:58 and DriveRenovator
+26-05 09:06:17, 19 seconds apart. find.exe -> 46.8.127.244:443, 1709 sightings, 17-11 09:40 to 01-12 12:23,
+as BOTH Rahul-Accounts and RAHUL-ACCOUNTS$ (SYSTEM). The PC's local agent folder only holds Nov+Dec; the IT
+share should hold earlier months.
+
 ## Full removal, and the sweep bug caught before it ran (1 Dec)
 
 Rakesh: "make sure everything related to this remove like files cmds registery etc" + "run these cmds in

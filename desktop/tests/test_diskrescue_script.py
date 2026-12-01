@@ -465,10 +465,63 @@ class EvidenceCollector(unittest.TestCase):
         self.assertLess(self.cmd.index("exit /b 0"), label.start())
 
 
+
+
+class AllInOne(unittest.TestCase):
+    """One file for every PC: evidence, check, plan, remove, agent. Rakesh, 1 Dec: "a single file that can
+    do everything with evidence etc so that now I can run directly on second pc"."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "NetworkDoctor-All.cmd"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_all_three_scripts_decode_back_to_the_real_files(self):
+        import base64
+        for tag, name in (("EVID", "nd-evidence.ps1"), ("CHECK", "nd-incident-check.ps1"),
+                          ("FIX", "nd-breach-fix.ps1")):
+            b64 = "".join(re.findall(r"^#%s#(.*)$" % tag, self.s, re.M))
+            with open(os.path.join(self.d, name), encoding="utf-8") as f:
+                self.assertEqual(base64.b64decode(b64).decode("utf-8"), f.read(), name)
+
+    def test_everything_read_only_happens_before_anything_that_changes(self):
+        order = [self.s.index("STEP %d of 5" % n) for n in range(1, 6)]
+        self.assertEqual(order, sorted(order))
+        # the plan run carries -WhatIf; the removal run does not
+        plan = self.s.index("STEP 3 of 5")
+        remove = self.s.index("STEP 4 of 5")
+        agent = self.s.index("STEP 5 of 5")
+        self.assertIn("-WhatIf", self.s[plan:remove])
+        self.assertNotIn("-WhatIf", self.s[remove:agent])
+
+    def test_every_run_writes_beside_the_cmd(self):
+        self.assertEqual(self.s.count('-OutDir "%ND_OUT%"'), 4)
+        self.assertIn('if "%ND_OUT:~-1%"=="\\" set "ND_OUT=%ND_OUT:~0,-1%"', self.s)
+        self.assertNotIn('-OutDir "%~dp0"', self.s)
+
+    def test_it_says_it_is_safe_on_a_clean_pc(self):
+        self.assertIn("Safe to run on every PC", self.s)
+        self.assertIn("UNPLUG THE NETWORK CABLE FIRST", self.s)
+
+    def test_it_cleans_up_its_staged_scripts(self):
+        self.assertIn('del /q "%ND_WORK%\\evidence.ps1"', self.s)
+
+    def test_the_agent_step_uses_goto_not_blocks(self):
+        step = self.s[self.s.index("STEP 5 of 5"):self.s.index("exit /b 0")]
+        self.assertIn("goto :noagent", step)
+        self.assertNotIn("(\r\n", step)
+
+    def test_it_is_crlf_with_no_line_near_the_cmd_limit(self):
+        with open(os.path.join(self.d, "NetworkDoctor-All.cmd"), "rb") as f:
+            b = f.read()
+        self.assertEqual(b.count(b"\n"), b.count(b"\r\n"))
+        self.assertLess(max(len(x) for x in b.split(b"\r\n")), 8000)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
-              ProtectedFromItself, EvidenceCollector):
+              ProtectedFromItself, EvidenceCollector, AllInOne):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

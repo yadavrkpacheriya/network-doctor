@@ -10,3 +10,6 @@ endpoint/NetworkDoctor-Rescue.cmd -text
 
 # the evidence collector is generated too, and relies on labels/goto
 endpoint/NetworkDoctor-Evidence.cmd -text
+
+# all-in-one, generated, relies on labels/goto
+endpoint/NetworkDoctor-All.cmd -text
