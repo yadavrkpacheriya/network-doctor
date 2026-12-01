@@ -143,12 +143,17 @@ Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-
 
 # ---------------------------------------------------------------- 3. save it, and check that it saved
 $saved = ""
-$name = "evidence-" + $env:COMPUTERNAME + "-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt"
-foreach ($try in @((Join-Path $OutDir $name),
-                   (Join-Path ([Environment]::GetFolderPath("Desktop")) $name),
-                   (Join-Path $env:ProgramData $name))) {
+$banner = @("", ("#" * 90), ("#  {0}  -  {1}  -  {2}" -f "EVIDENCE  (the dated record of what this PC talked to)", $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss")), ("#" * 90), "")
+$name = "NetworkDoctor-" + $env:COMPUTERNAME + ".txt"   # one file per PC, added to every run
+# Built one at a time: a fallback that cannot be built must never discard the primary path with it.
+$cands = @()
+foreach ($d in @($OutDir, [Environment]::GetFolderPath("Desktop"), $env:ProgramData, $env:TEMP)) {
+    if (-not $d) { continue }
+    try { $cands += (Join-Path $d $name) } catch {}
+}
+foreach ($try in $cands) {
     try {
-        $lines | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+        ($banner + $lines) | Add-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
         if ((Test-Path -LiteralPath $try) -and (Get-Item -LiteralPath $try).Length -gt 0) { $saved = $try; break }
     } catch {}
 }

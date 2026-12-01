@@ -15,7 +15,7 @@ param([string]$OutDir = "")
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 if (-not $OutDir) { $OutDir = $PSScriptRoot }
-$out = Join-Path $OutDir ("incident-" + $env:COMPUTERNAME + "-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt")
+$out = Join-Path $OutDir ("NetworkDoctor-" + $env:COMPUTERNAME + ".txt")  # one file per PC, added to
 $lines = New-Object System.Collections.ArrayList
 function W($t) { [void]$lines.Add($t); Write-Host $t }
 # NOT 'H': PowerShell resolves aliases before functions, and H is the built-in alias for Get-History.
@@ -309,6 +309,7 @@ schtasks /Query /TN "NetworkDoctor Agent" /V /FO LIST 2>$null |
 # the old version printed "Saved to..." either way - which is how a report can be reported and not exist.
 $saved = ""
 $failed = @()
+$banner = @("", ("#" * 90), ("#  {0}  -  {1}  -  {2}" -f "CHECK   (what is on this PC, and the verdict)", $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss")), ("#" * 90), "")
 $leaf = Split-Path -Leaf $out
 $cands = @()
 foreach ($d in @($OutDir, [Environment]::GetFolderPath("Desktop"), $env:ProgramData, $env:TEMP)) {
@@ -317,7 +318,8 @@ foreach ($d in @($OutDir, [Environment]::GetFolderPath("Desktop"), $env:ProgramD
 }
 foreach ($try in $cands) {
     try {
-        $lines | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+        # ADD to the PC's file, never replace it: every run this PC has ever had stays in one place.
+        ($banner + $lines) | Add-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
         if ((Test-Path -LiteralPath $try) -and (Get-Item -LiteralPath $try).Length -gt 0) { $saved = $try; break }
         $failed += ("{0}  (wrote nothing)" -f $try)
     } catch { $failed += ("{0}  ({1})" -f $try, $_.Exception.Message) }

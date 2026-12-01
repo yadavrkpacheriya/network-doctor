@@ -134,6 +134,12 @@ class IncidentCheck(unittest.TestCase):
         for trace in ("Prefetch", "Zone.Identifier", "Downloads", "Id=4688"):
             self.assertIn(trace, self.s)
 
+    def test_one_file_per_pc_added_to_each_run(self):
+        # Rakesh asked three times: one PC, one file, every run kept in it
+        self.assertIn('"NetworkDoctor-" + $env:COMPUTERNAME', self.s)
+        self.assertIn("Add-Content -LiteralPath $try", self.s)
+        self.assertNotIn('"incident-" + $env:COMPUTERNAME + "-"', self.s)
+
     def test_it_saves_a_file_to_carry_back(self):
         self.assertIn("$PSScriptRoot", self.s)      # next to itself on the pen drive, not on the sick PC
 
@@ -367,19 +373,19 @@ class ProtectedFromItself(unittest.TestCase):
         self.assertIn("Looks-Planted", svc)
 
 
-    def test_the_folder_sweep_fails_closed(self):
-        # An earlier draft asked Looks-Planted about "x.exe", a file that never exists, so every folder came
-        # back "planted" - that would have swept every folder in ProgramData and AppData on 23 PCs.
+    def test_the_folder_sweep_only_acts_on_a_dropper_name(self):
+        # It asked Looks-Planted about "x.exe", a file that never exists, so every folder came back
+        # "planted". Then the replacement judged folders by unsigned contents, which took CamScanner and
+        # the FanAir app on BRIJESH. Now: the name, and nothing else.
         sweep = self.s[self.s.index("$folders += @(Get-ChildItem $root"):self.s.index("$folders = @($folders")]
         self.assertNotIn('Join-Path $_.FullName "x.exe"', sweep)
-        self.assertIn("catch { return $false }", sweep)          # cannot tell -> do not act
-        self.assertIn('if (-not $st) { return $false }', sweep)
-        self.assertIn('NotSigned', sweep)                        # positively unsigned, not "not valid"
-        self.assertIn("if ($exes.Count -eq 0) { return $false }", sweep)
+        self.assertNotIn("Get-AuthenticodeSignature", sweep)
+        self.assertIn("[0-9a-f]{8}", sweep)
+        self.assertIn("Never-Touch", sweep)
 
     def test_the_sweep_checks_protection_before_anything_else(self):
         sweep = self.s[self.s.index("$folders += @(Get-ChildItem $root"):self.s.index("$folders = @($folders")]
-        self.assertLess(sweep.index("Never-Touch"), sweep.index("$exes"))
+        self.assertLess(sweep.index("Never-Touch"), sweep.index("[0-9a-f]{8}"))
 
     def test_registry_and_firewall_entries_are_exported_before_removal(self):
         step = self.s[self.s.index("6 of 7 -"):self.s.index("7 of 7 -")]
@@ -675,11 +681,48 @@ class AgentGetsInstalledNotJustUpdated(unittest.TestCase):
         self.assertIn('call "%~dp0install-agent.cmd"', s)
 
 
+
+
+class BrijeshFalsePositives(unittest.TestCase):
+    """1 Dec, BRIJESH: the fix was approved and quarantined Firefox's updater folder, a codec pack,
+    CamScanner and Rakesh's OWN FanAir app, stopped Microsoft PowerToys and removed two installer records.
+    Every one of those was wrong, and one rule caused most of it."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-breach-fix.ps1"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_the_unsigned_contents_rule_is_gone(self):
+        sweep = self.s[self.s.index("$folders += @(Get-ChildItem $root"):self.s.index("$folders = @($folders")]
+        self.assertNotIn("Get-AuthenticodeSignature", sweep)
+        self.assertIn("return $false", sweep)
+        self.assertNotIn("return $true\n    })", sweep + "    })")
+
+    def test_a_folder_windows_calls_an_installed_program_is_left_alone(self):
+        self.assertIn("$installed", self.s)
+        self.assertIn("InstallLocation", self.s)
+        self.assertIn("Windows lists it as an installed program", self.s)
+
+    def test_looks_planted_fails_closed_on_the_signature_check(self):
+        fn = self.s[self.s.index("function Looks-Planted"):self.s.index("function Protected-Name")]
+        self.assertIn("catch { return $false }", fn)
+        self.assertIn('if (-not $st) { return $false }', fn)
+        self.assertIn('NotSigned', fn)
+        self.assertNotIn('if ("$sig" -ne "Valid") { return $true }', fn)
+
+    def test_firefoxs_updater_folder_is_protected_by_name(self):
+        prot = self.s[self.s.index("$PROTECTED = @("):self.s.index("$PROTECTED_NAMES")]
+        self.assertIn("Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38", prot)
+        self.assertIn("PowerToys", prot)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
               ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs, PlainVersion,
-              HeadersActuallyPrint, SaveNeverLosesThePrimaryPath, AgentGetsInstalledNotJustUpdated):
+              HeadersActuallyPrint, SaveNeverLosesThePrimaryPath, AgentGetsInstalledNotJustUpdated,
+              BrijeshFalsePositives):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

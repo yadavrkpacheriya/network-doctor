@@ -26,7 +26,9 @@ $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 $stamp = Get-Date -Format "yyyyMMdd-HHmm"
 if (-not $OutDir) { $OutDir = $PSScriptRoot }
-$report = Join-Path $OutDir ("breachfix-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
+# One file per PC, added to on every run - so a PC is one file to send, holding everything ever found
+# on it. The undo list stays its own file, because it has to remain a clean list of commands.
+$report = Join-Path $OutDir ("NetworkDoctor-" + $env:COMPUTERNAME + ".txt")
 $undo = Join-Path $OutDir ("undo-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
 $quar = Join-Path $env:ProgramData ("NetworkDoctor\quarantine\" + $stamp)
 $log = New-Object System.Collections.ArrayList
@@ -38,7 +40,7 @@ function W($t, $c = "Gray") { [void]$log.Add($t); Write-Host $t -ForegroundColor
 function Section($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "DarkGray" }
 function U($t) { [void]$undoLines.Add($t) }
 
-function Save-Beside($content, $first) {
+function Save-Beside($content, $first, [switch]$Append) {
     # one array expression meant a fallback that could not be built threw away the whole list, including
     # the primary path - so a perfectly writable folder got nothing. Built one at a time now.
     $leaf = Split-Path -Leaf $first
@@ -49,7 +51,14 @@ function Save-Beside($content, $first) {
     }
     foreach ($try in $cands) {
         try {
-            $content | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+            if ($Append) {
+                $head = @("", ("#" * 90),
+                          ("#  FIX  -  {0}  -  {1}" -f $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss")),
+                          ("#" * 90), "")
+                ($head + $content) | Add-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+            } else {
+                $content | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+            }
             if (Test-Path -LiteralPath $try) { return $try }
         } catch {}
     }
@@ -84,7 +93,10 @@ $PROTECTED = @(
     '\\ProgramData\\NetworkDoctor\\',      # ours
     '\\AppData\\Local\\Microsoft\\(Edge|EdgeUpdate|EdgeCore|OneDrive|Teams|WindowsApps)',
     '\\AppData\\Local\\Package Cache\\',     # the installer cache lives here as well as in ProgramData
-    '\\AppData\\Local\\Programs\\(Autodesk|Lenovo|Microsoft|Python|Git)\\'
+    '\\AppData\\Local\\Programs\\(Autodesk|Lenovo|Microsoft|Python|Git)\\',
+    '\\AppData\\Local\\PowerToys',                 # Microsoft PowerToys
+    '\\ProgramData\\Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38',  # Firefox's updater, same GUID everywhere
+    '\\ProgramData\\Mozilla'
 )
 # NOT a vendor name under AppData. On RAHUL-ACCOUNTS there were two "Opera scheduled Autoupdate" tasks and
 # Opera was not installed at all - trusting the folder name would have shielded exactly what mattered.
@@ -117,8 +129,12 @@ function Looks-Planted($target) {
     $exe = if ($t -match '(?i)^(.*?\.exe)') { $Matches[1] } else { $t }
     if ($exe -match '(?i)\.exe$' -and -not (Test-Path -LiteralPath $exe)) { return $true } # target is gone
     if (Test-Path -LiteralPath $exe) {
-        $sig = (Get-AuthenticodeSignature -LiteralPath $exe).Status
-        if ("$sig" -ne "Valid") { return $true }                                           # unsigned
+        # Fail CLOSED: only a POSITIVE "this is unsigned" counts. An error, a locked file or an empty
+        # result must never be read as evidence - that is how PowerToys ended up flagged on BRIJESH.
+        $st = $null
+        try { $st = "$((Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction Stop).Status)" } catch { return $false }
+        if (-not $st) { return $false }
+        if ($st -in @("NotSigned", "HashMismatch", "NotTrusted")) { return $true }
     }
     return $false
 }
@@ -206,26 +222,32 @@ foreach ($root in ($where | Select-Object -Unique)) {
         if ((Never-Touch $_.FullName) -or (Protected-Name $_.Name)) { return $false }
         # Named like a dropper: Something-<guid>, or a folder of random hex.
         if ($_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match '^[0-9a-f]{8,}$') { return $true }
-        # Otherwise it has to EARN it: it holds programs, and not one of them carries a valid signature.
-        # (An earlier draft asked Looks-Planted about a file called x.exe that never exists, so every
-        #  answer was "planted" and every folder would have been swept. Caught before it ran anywhere.)
-        $exes = @(Get-ChildItem $_.FullName -Include *.exe, *.dll, *.msi -Recurse -Depth 2 -Force `
-                  -ErrorAction SilentlyContinue | Select-Object -First 12)
-        if ($exes.Count -eq 0) { return $false }
-        # Fail CLOSED. Every file must be positively determined to be unsigned; if the check cannot be made
-        # - cmdlet missing, file locked, anything - the folder is left alone. At 23 PCs, a sweep that acts
-        # when it cannot tell is far worse than one that misses something.
-        foreach ($e in $exes) {
-            $st = $null
-            try { $st = "$((Get-AuthenticodeSignature -LiteralPath $e.FullName -ErrorAction Stop).Status)" }
-            catch { return $false }
-            if (-not $st) { return $false }
-            if ($st -notin @("NotSigned", "HashMismatch", "NotTrusted", "UnknownError")) { return $false }
-        }
-        return $true
+        # Nothing else. The rule that judged a folder by its contents being unsigned took CamScanner,
+        # a codec pack and Rakesh's own FanAir app on BRIJESH - plenty of honest software ships unsigned
+        # helpers. Every loader we have actually seen was named like one: Something-<guid>, or random hex.
+        return $false
     })
 }
 $folders = @($folders | Sort-Object FullName -Unique)
+# Last guard: if Windows lists a folder as an installed program's location, it is an installed program.
+# On BRIJESH this would have saved CamScanner and the FanAir app even if the name rule had matched them.
+$installed = @()
+foreach ($r in @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                 "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                 "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall")) {
+    foreach ($k in @(Get-ChildItem -Path $r -ErrorAction SilentlyContinue)) {
+        $v = Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue
+        foreach ($f in @($v.InstallLocation, $v.DisplayIcon, $v.UninstallString)) {
+            if ($f) { $installed += ([string]$f).Trim('"') }
+        }
+    }
+}
+$folders = @($folders | Where-Object {
+    $dir = $_.FullName
+    $hit = @($installed | Where-Object { $_ -and $_ -like ($dir + "*") })
+    if ($hit.Count) { W ("  (leaving " + $dir + " - Windows lists it as an installed program)") "DarkGray" }
+    -not $hit.Count
+})
 foreach ($f in $folders) { W ("  folder  : " + $f.FullName) "Yellow" }
 if (-not ($tasks -or $svcs -or $runHits -or $folders)) { W "  nothing found" "Green" }
 
@@ -236,17 +258,17 @@ $ips = @($ips + $Block | Select-Object -Unique | Where-Object { $_ })
 # ---------------------------------------------------------------- the one question
 if (-not $bad -and -not $tasks -and -not $svcs -and -not $runHits -and -not $folders) {
     W ""; W "  Nothing to do on this PC." "Green"
-    [void](Save-Beside $log $report)
+    [void](Save-Beside $log $report -Append)
     return
 }
 W ""
 W "  Everything above would be: cut off from the internet, stopped, un-registered, and MOVED to" "Yellow"
 W "  $quar" "Yellow"
 W "  Nothing is deleted, and $undo records how to put it all back." "Yellow"
-if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; [void](Save-Beside $log $report); return }
+if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; [void](Save-Beside $log $report -Append); return }
 W ""
 $ans = Read-Host "  Type YES to go ahead"
-if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report); return }
+if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report -Append); return }
 
 # ---------------------------------------------------------------- 3. cut the line first
 Section "3 of 7 - blocking its connections"
@@ -395,7 +417,7 @@ W "      not make it provably clean."
 W ""
 W "  To undo everything this script did: the commands are in $undo" "Green"
 
-$r = Save-Beside $log $report
+$r = Save-Beside $log $report -Append
 $u = Save-Beside $undoLines $undo
 Write-Host ""
 if ($r) { Write-Host "  Report: $r" -ForegroundColor Green }

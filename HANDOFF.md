@@ -1,3 +1,25 @@
+## One file per PC, and the BRIJESH damage (1 Dec)
+
+BRIJESH is the first PC where the fix was APPROVED, and it quarantined four legitimate things: Firefox's
+updater folder (C:\ProgramData\Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38 - the same GUID on every
+Windows PC on earth), NsCodecPack, CamScanner, and Rakesh's OWN FanAir app; stopped Microsoft PowerToys;
+and removed two installer records. Causes:
+ * Looks-Planted failed OPEN on the signature check - an error or empty result read as "unsigned", which is
+   how signed PowerToys was flagged. Now only a positive NotSigned/HashMismatch/NotTrusted counts.
+ * the "folder whose programs are all unsigned" rule took CamScanner, NsCodecPack and FanAir. REMOVED
+   entirely: every loader we have actually seen was named Something-<guid> or random hex, so the name rule
+   alone is enough and the contents rule only ever cost us.
+ * added: a folder Windows lists as an installed program's location (InstallLocation / DisplayIcon /
+   UninstallString) is never quarantined, and the report says it was left alone.
+ * PROTECTED now includes PowerToys and Mozilla's fixed updater GUID.
+Everything is restorable from E:\Fixer\undo-BRIJESH-20261201-1502.txt.
+
+ONE FILE PER PC (asked for three times, done now): all three scripts write to NetworkDoctor-<PC>.txt in the
+output folder and ADD to it on every run, each run preceded by a banner naming EVIDENCE / CHECK / FIX and
+the timestamp. The undo list stays its own file because it must remain a clean list of commands. Verified:
+three runs, one 9 KB file, three banners. nd-evidence.ps1 also had the array-expression save bug; fixed.
+1270 tests pass.
+
 ## Three bugs the fleet run exposed, all silent (1 Dec)
 
 1. EVERY SECTION HEADER WAS MISSING FROM EVERY REPORT EVER PRODUCED. The helper was named H, and PowerShell

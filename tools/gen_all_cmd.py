@@ -138,7 +138,7 @@ echo.
 echo   ==========================================================
 echo    Done. Every report is here:
 echo      %ND_OUT%
-echo    Send evidence-*.txt, incident-*.txt and breachfix-*.txt on.
+echo    ONE file per PC: NetworkDoctor-%COMPUTERNAME%.txt - send that.
 echo   ==========================================================
 echo.
 pause
