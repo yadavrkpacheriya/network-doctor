@@ -813,3 +813,42 @@ def load_tests(loader, tests, pattern):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneFileSetupMakesTheDesktopButton(unittest.TestCase):
+    """Rakesh, 1 Dec: ran Setup-NetworkDoctor-agent-2.3.0.cmd - it finished, but there was no
+    "Fix my PC" icon on the Desktop and the window showed a frozen list with no movement.
+    install-agent.cmd always made the button; the one-file setup never did."""
+
+    def setUp(self):
+        import nd_deploy
+        self.t = nd_deploy.enabler_script(r"\\192.168.0.70\Software", "secret")
+
+    def test_creates_the_fix_my_pc_desktop_shortcut(self):
+        self.assertIn("Fix my PC.lnk", self.t)
+        self.assertIn(r"$s.TargetPath='%ND%\fix-launch.cmd'", self.t)
+        self.assertIn("shell32.dll,222", self.t)
+
+    def test_shortcut_is_only_made_when_the_target_exists(self):
+        line = [l for l in self.t.split("\r\n") if "Fix my PC.lnk" in l and not l.startswith("echo")][0]
+        self.assertTrue(line.startswith(r'if exist "%ND%\fix-launch.cmd"'), line[:60])
+
+    def test_ordinary_users_may_start_the_fix_task(self):
+        self.assertIn("SetSecurityDescriptor", self.t)
+        self.assertIn("(A;;GRGX;;;AU)", self.t)
+
+    def test_every_step_prints_a_numbered_line_so_the_window_moves(self):
+        steps = [l for l in self.t.split("\r\n") if l.startswith("echo   [")]
+        self.assertEqual(len(steps), 7, steps)
+        for i, l in enumerate(steps, 1):
+            self.assertTrue(l.startswith("echo   [%d/7] " % i), l)
+
+    def test_quotes_stay_balanced_on_every_line(self):
+        for l in self.t.split("\r\n"):
+            self.assertEqual(l.count('"') % 2, 0, l[:120])
+
+    def test_the_single_file_version_carries_the_button_too(self):
+        import nd_deploy
+        one = nd_deploy.single_file_enabler(r"\\192.168.0.70\Software", "# agent", "@echo off",
+                                            "secret", agent_version="2.3.1")
+        self.assertIn("Fix my PC.lnk", one)

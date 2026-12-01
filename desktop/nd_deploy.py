@@ -123,19 +123,19 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         "echo   Setting up this PC for Network Doctor... please wait.\r\n"
         "echo(\r\n"
         ":: 1) open the doors Windows closes by default (so remote management works from now on)\r\n"
-        'echo   - Admin shares + remote UAC token\r\n'
+        'echo   [1/7] Admin shares + remote UAC token\r\n'
         'reg add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System" /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f >nul 2>&1\r\n'
         'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters" /v AutoShareWks /t REG_DWORD /d 1 /f >nul 2>&1\r\n'
-        'echo   - Remote Registry service\r\n'
+        'echo   [2/7] Remote Registry service\r\n'
         'sc config RemoteRegistry start= auto >nul 2>&1 & sc start RemoteRegistry >nul 2>&1\r\n'
-        'echo   - File ^& Printer Sharing + WMI through the firewall\r\n'
+        'echo   [3/7] File ^& Printer Sharing + WMI through the firewall\r\n'
         'netsh advfirewall firewall set rule group="File and Printer Sharing" new enable=Yes >nul 2>&1\r\n'
         'netsh advfirewall firewall set rule group="Windows Management Instrumentation (WMI)" new enable=Yes >nul 2>&1\r\n'
         'netsh advfirewall firewall set rule group="Remote Administration" new enable=Yes >nul 2>&1\r\n'
         ":: 1b) REMOVE any previous Network Doctor agent first, so a re-run REPLACES it and never leaves a second\r\n"
         "::     copy running (Rakesh, 28 Nov). Stop the running agent, delete every known task (old names too),\r\n"
         "::     and clear an install left in an old location. The new agent is written fresh below.\r\n"
-        'echo   - Removing any previous agent (clean replace)\r\n'
+        'echo   [4/7] Removing any previous agent (clean replace)\r\n'
         'set "ND=%ProgramData%\\NetworkDoctor"\r\n'
         ':: stop the running agent process(es): powershell loops whose command line points at our agent .ps1\r\n'
         'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'powershell.exe\'\\" | '
@@ -149,7 +149,7 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         'if exist "%ND%\\networkdoctor-agent.ps1" del /f /q "%ND%\\networkdoctor-agent.ps1" >nul 2>&1\r\n'
         'if exist "%ND%\\watchdog.cmd" del /f /q "%ND%\\watchdog.cmd" >nul 2>&1\r\n'
         ":: 2) install the Network Doctor agent locally and point it at the IT share\r\n"
-        'echo   - Installing the Network Doctor agent\r\n'
+        'echo   [5/7] Installing the Network Doctor agent\r\n'
         'if not exist "%ND%" md "%ND%" >nul 2>&1\r\n'
         'copy /y "%~dp0networkdoctor-agent.ps1" "%ND%\\networkdoctor-agent.ps1" >nul 2>&1\r\n'
         'if exist "%~dp0fix-launch.cmd" copy /y "%~dp0fix-launch.cmd" "%ND%\\fix-launch.cmd" >nul 2>&1\r\n'
@@ -166,6 +166,23 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         '/RU SYSTEM /RL HIGHEST /F /SC ONSTART >nul 2>&1\r\n'
         'schtasks /Create /TN "' + TASK_FIX + '" /TR "' + _tr_escape(agent_run_cmd("fix")) + '" '
         '/RU SYSTEM /RL HIGHEST /F /SC ONCE /ST 00:00 >nul 2>&1\r\n'
+        ':: 2b) let ANY user start the Fix job (read+execute) while only admins/SYSTEM can change it,\r\n'
+        '::     then put the "Fix my PC" button on the Desktop for everyone - same as install-agent.cmd.\r\n'
+        'echo   [6/7] "Fix my PC" Desktop button\r\n'
+        'powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=New-Object -ComObject Schedule.Service;'
+        '$s.Connect();$t=$s.GetFolder(\'\\\').GetTask(\'' + TASK_FIX + '\');'
+        '$t.SetSecurityDescriptor(\'D:(A;;GA;;;BA)(A;;GA;;;SY)(A;;GRGX;;;AU)\',0)" >nul 2>&1\r\n'
+        'if exist "%ND%\\fix-launch.cmd" powershell -NoProfile -ExecutionPolicy Bypass -Command '
+        '"$s=(New-Object -ComObject WScript.Shell)'
+        '.CreateShortcut([Environment]::GetFolderPath(\'CommonDesktopDirectory\')+\'\\Fix my PC.lnk\');'
+        '$s.TargetPath=\'%ND%\\fix-launch.cmd\';$s.IconLocation=\'shell32.dll,222\';$s.WindowStyle=7;'
+        '$s.Description=\'Clean and speed up this PC\';$s.Save()" >nul 2>&1\r\n'
+        'if exist "%ND%\\disk-rescue.cmd" powershell -NoProfile -ExecutionPolicy Bypass -Command '
+        '"$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('
+        '\'CommonDesktopDirectory\')+\'\\Disk Rescue.lnk\');$s.TargetPath=\'%ND%\\disk-rescue.cmd\';'
+        '$s.IconLocation=\'shell32.dll,8\';$s.Description=\'A disk that died mid-format, shows as RAW, or '
+        'has vanished\';$s.Save()" >nul 2>&1\r\n'
+        'echo   [7/7] Self-healing watchdog\r\n'
         ':: 3) WATCHDOG: re-create the agent task every 10 min if a user deleted it, and re-copy the agent if a\r\n'
         '::    user deleted the files. Runs as SYSTEM; a standard (non-admin) user cannot remove a SYSTEM task.\r\n'
         'set "WD=%ND%\\watchdog.cmd"\r\n'
@@ -182,6 +199,7 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         'schtasks /Run /TN "' + TASK_BG + '" >nul 2>&1\r\n'
         "echo(\r\n"
         "echo   Done. This PC is now set up and reporting to Network Doctor.\r\n"
+        "echo   \"Fix my PC\" is on the Desktop - any user can run it, no password needed.\r\n"
         "echo   The agent runs as SYSTEM, restarts itself, and self-updates - no reinstall needed.\r\n"
         "echo   You can close this window.\r\n"
         "echo(\r\n"

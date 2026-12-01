@@ -1424,3 +1424,15 @@ Flutter Android in `mobile/`). Offline-first, syncs to phone, self-healing "fixe
 
 ## Last commit
 See `git log -1`. Latest release: **3.83.0**.
+
+## 2026-12-01 - one-file setup: Desktop button + live progress (app 6.7 / agent 2.3.1)
+Rakesh ran `Setup-NetworkDoctor-agent-2.3.0.cmd`: it finished, but no "Fix my PC" icon appeared and the
+window showed a static list with no movement.
+- `nd_deploy.enabler_script` never created the Desktop shortcut (only `endpoint/install-agent.cmd` did) and
+  never widened the Fix task's security descriptor, so even with an icon a standard user would get Access
+  Denied. Both added; the shortcut is guarded on `%ND%\fix-launch.cmd` existing.
+- Every step now prints `[n/7]` so the window visibly moves; closing text names the Desktop button.
+- Tests: `OneFileSetupMakesTheDesktopButton` (6 cases). 1438 pass, selftest ERRORS: 0.
+- Regenerated: nd_agent.py, NetworkDoctor.cmd, -All, -Rescue, -Evidence.
+- Open: Getintopc cracked installers on \\192.168.0.70\Software (Office archive dated 4 May 2026, one day
+  before patient zero on RAHUL-ACCOUNTS) - likely infection vector, flagged to Rakesh, not yet removed.
