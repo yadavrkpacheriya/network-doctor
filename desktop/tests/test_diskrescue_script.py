@@ -99,9 +99,53 @@ class Parses(unittest.TestCase):
         self.assertEqual((r.stdout or "").strip(), "", r.stdout)
 
 
+
+
+class IncidentCheck(unittest.TestCase):
+    """The read-only check run from a pen drive on a PC that is off the network (Rakesh, 1 Dec: he could
+    not copy commands onto the PC without the network he had just been told to unplug)."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-incident-check.ps1"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_it_changes_nothing(self):
+        for bad in ("Remove-Item", "Stop-Process", "Set-ItemProperty", "New-Item", "Clear-",
+                    "Unregister-ScheduledTask", "Set-Service", "Format-Volume"):
+            self.assertNotIn(bad, self.s)
+
+    def test_it_looks_in_the_places_that_mattered(self):
+        for place in ("__EventFilter", "CommandLineEventConsumer", "ScheduledTask", "Win32_Service",
+                      "CurrentVersion\\Run", "StartUp", "Get-NetTCPConnection", "ExclusionPath"):
+            self.assertIn(place, self.s)
+
+    def test_it_flags_a_running_program_whose_file_is_gone(self):
+        self.assertIn("THE FILE IS GONE FROM DISK", self.s)
+        self.assertIn("Test-Path -LiteralPath $p.ExecutablePath", self.s)
+
+    def test_it_saves_a_file_to_carry_back(self):
+        self.assertIn("Set-Content -LiteralPath $out", self.s)
+        self.assertIn("$PSScriptRoot", self.s)      # next to itself on the pen drive, not on the sick PC
+
+    def test_the_launcher_elevates_and_runs_from_the_pen_drive(self):
+        with open(os.path.join(self.d, "nd-incident-check.cmd"), encoding="utf-8") as f:
+            c = f.read()
+        self.assertIn("RunAs", c)
+        self.assertIn("%~dp0nd-incident-check.ps1", c)
+
+    def test_the_update_script_prefers_the_pen_drive_then_the_share(self):
+        with open(os.path.join(self.d, "update-agent-now.cmd"), encoding="utf-8") as f:
+            c = f.read()
+        self.assertIn("agent-dist", c)
+        self.assertIn('if exist "%~dp0networkdoctor-agent.ps1" set "SRC=%~dp0"', c)
+        self.assertLess(c.index("schtasks /End"), c.index("copy /Y"))
+        self.assertIn("schtasks /Run", c)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (Shipped, Guards, Parses):
+    for c in (Shipped, Guards, Parses, IncidentCheck):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

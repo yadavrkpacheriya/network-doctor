@@ -1,3 +1,17 @@
+## Pen-drive incident tools (1 Dec)
+
+Rakesh could not paste commands onto the compromised PC without the network he had just been told to unplug.
+So: endpoint/nd-incident-check.cmd + .ps1 (READ-ONLY - processes in odd places, a running program whose file
+is gone, scheduled tasks, services, WMI subscriptions, Run keys, Startup, new folders in ProgramData/AppData,
+live connections, AV exclusions, recent executables, agent state; saves incident-<PC>-<date>.txt next to
+itself on the pen drive) and endpoint/update-agent-now.cmd (stops the running agent, copies from the pen
+drive if the files are there else the share, restarts the task, prints the version).
+Tests: tests/test_diskrescue_script.py::IncidentCheck asserts the check writes nothing.
+
+He asked whether the process could be Tally's server or a remote-desktop app. It cannot: 23,351 CPU seconds
+in 9,900 wall seconds = 2.4 cores held fully busy since 09:48, plus the deleted file, the borrowed system
+name and the GUID folder. Tally would show separately as tally.exe listening on 9000.
+
 ## v6.4 + agent 2.1.0 - live cleaning progress with a real time-left (1 Dec)
 
 Rakesh: "update the agent so it show live process of pc cleaning and how much time needed more for finish
