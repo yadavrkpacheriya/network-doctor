@@ -768,6 +768,23 @@ class TrulyOneFile(unittest.TestCase):
         self.assertIn('schtasks /Query /TN "NetworkDoctor Agent"', self.s)
         self.assertIn("install-agent.cmd", self.s)
 
+    def test_auto_mode_removes_less_than_a_person_would_approve(self):
+        # 23 PCs cannot each have someone standing over them. /auto acts only on the shape we have never
+        # been wrong about, and leaves everything else reported but untouched.
+        self.assertIn('$auto = ($Mode -eq "/auto")', self.s)
+        self.assertIn('Run "fix.ps1" $(if ($auto) { "-Yes" }', self.s)
+        d = os.path.dirname(PS1)
+        with open(os.path.join(d, "nd-breach-fix.ps1"), encoding="utf-8") as f:
+            fix = f.read()
+        self.assertIn("if ($Yes) {", fix)
+        self.assertIn("UNATTENDED: acting only on what is certain", fix)
+        self.assertIn("LEFT ALONE for you to look at", fix)
+        # the certain set: a dropper-named folder, or a program whose file is gone
+        auto = fix[fix.index("if ($Yes) {"):fix.index("} else {", fix.index("if ($Yes) {"))]
+        self.assertIn("$_.Gone", auto)
+        self.assertIn("[0-9a-f]{8}", auto)
+        self.assertNotIn("Get-AuthenticodeSignature", auto)
+
     def test_it_names_the_one_file_to_send(self):
         self.assertIn('"NetworkDoctor-" + $env:COMPUTERNAME + ".txt"', self.s)
         self.assertIn("ONE file to send", self.s)

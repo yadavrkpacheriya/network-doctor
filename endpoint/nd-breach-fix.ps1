@@ -20,7 +20,7 @@
 #>
 [CmdletBinding()]
 # NB: not $Pid - PowerShell owns that name and assigning it fails at launch.
-param([switch]$WhatIf, [int[]]$TargetPid = @(), [string[]]$Block = @(), [string]$OutDir = "")
+param([switch]$WhatIf, [int[]]$TargetPid = @(), [string[]]$Block = @(), [string]$OutDir = "", [switch]$Yes)
 
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
@@ -267,8 +267,43 @@ W "  $quar" "Yellow"
 W "  Nothing is deleted, and $undo records how to put it all back." "Yellow"
 if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; [void](Save-Beside $log $report -Append); return }
 W ""
-$ans = Read-Host "  Type YES to go ahead"
-if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report -Append); return }
+if ($Yes) {
+    # Unattended, so that 23 PCs do not need 23 people standing over them. It deliberately acts on LESS
+    # than a person would approve: only the shape we have never been wrong about - a folder named
+    # Something-<guid> or random hex, a program whose file was deleted while it still runs, and the tasks,
+    # services and run keys that point into one of those folders. On BRIJESH a wider rule took CamScanner
+    # and the FanAir app; unattended is exactly where that must not be possible.
+    $sure = { param($path) $path -and ($path -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-' -or
+                                       $path -match '\\[0-9a-f]{8,}\\') }
+    $keptBad = @($bad | Where-Object { $_.Gone -or (& $sure $_.Path) })
+    $keptFolders = @($folders | Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match '^[0-9a-f]{8,}$' })
+    $names = @($keptFolders | ForEach-Object { $_.Name }) + @($keptBad | ForEach-Object { Split-Path -Leaf $_.Dir })
+    $pointsAtOne = {
+        param($text)
+        foreach ($n in $names) { if ($n -and $text -like "*$n*") { return $true } }
+        return (& $sure $text)
+    }
+    $keptTasks = @($tasks | Where-Object { & $pointsAtOne (($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " ") })
+    $keptSvcs = @($svcs | Where-Object { & $pointsAtOne $_.PathName })
+    $keptRun = @($runHits | Where-Object { & $pointsAtOne $_.Value })
+
+    $left = ($bad.Count - $keptBad.Count) + ($folders.Count - $keptFolders.Count) +
+            ($tasks.Count - $keptTasks.Count) + ($svcs.Count - $keptSvcs.Count) + ($runHits.Count - $keptRun.Count)
+    W "  UNATTENDED: acting only on what is certain - a random-named folder, a program whose file was" "Yellow"
+    W "  deleted while running, and whatever points into one of those." "Yellow"
+    if ($left -gt 0) {
+        W ("  {0} other finding(s) are LEFT ALONE for you to look at - they are listed above and in this" -f $left) "Yellow"
+        W "  report. Nothing about them was changed." "Yellow"
+    }
+    $bad = $keptBad; $folders = $keptFolders; $tasks = $keptTasks; $svcs = $keptSvcs; $runHits = $keptRun
+    if (-not ($bad -or $folders -or $tasks -or $svcs -or $runHits)) {
+        W ""; W "  Nothing certain enough to act on without a person. Nothing was changed." "Green"
+        [void](Save-Beside $log $report -Append); return
+    }
+} else {
+    $ans = Read-Host "  Type YES to go ahead"
+    if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report -Append); return }
+}
 
 # ---------------------------------------------------------------- 3. cut the line first
 Section "3 of 7 - blocking its connections"
@@ -418,6 +453,16 @@ W ""
 W "  To undo everything this script did: the commands are in $undo" "Green"
 
 $r = Save-Beside $log $report -Append
+try {
+    $agentDir = Join-Path $env:ProgramData "NetworkDoctor\agent"
+    if (Test-Path $agentDir) {
+        $mirror = Join-Path $agentDir ("report-" + $env:COMPUTERNAME + ".txt")
+        $head = @("", ("#" * 90),
+                  ("#  FIX  -  {0}  -  {1}" -f $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss")),
+                  ("#" * 90), "")
+        ($head + $log) | Add-Content -LiteralPath $mirror -Encoding UTF8 -ErrorAction SilentlyContinue
+    }
+} catch {}
 $u = Save-Beside $undoLines $undo
 Write-Host ""
 if ($r) { Write-Host "  Report: $r" -ForegroundColor Green }

@@ -157,6 +157,17 @@ foreach ($try in $cands) {
         if ((Test-Path -LiteralPath $try) -and (Get-Item -LiteralPath $try).Length -gt 0) { $saved = $try; break }
     } catch {}
 }
+# Also leave a copy where the agent keeps its reports, if this PC has one. The agent uploads that file to
+# Network Doctor by itself, so a run from a pen drive turns up in the app and on the phone with nothing
+# more to do (Rakesh, 1 Dec: "can I access all evidence and breach fix files through network doctor").
+try {
+    $agentDir = Join-Path $env:ProgramData "NetworkDoctor\agent"
+    if (Test-Path $agentDir) {
+        $mirror = Join-Path $agentDir ("report-" + $env:COMPUTERNAME + ".txt")
+        ($banner + $lines) | Add-Content -LiteralPath $mirror -Encoding UTF8 -ErrorAction SilentlyContinue
+    }
+} catch {}
+
 Write-Host ""
 if ($saved) {
     Write-Host ("  Saved to: " + $saved) -ForegroundColor Green

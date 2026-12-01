@@ -24,8 +24,9 @@ if %errorlevel% neq 0 (
 )
 title Network Doctor
 cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create((Get-Content -Raw -LiteralPath '%~f0')))" "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([ScriptBlock]::Create((Get-Content -Raw -LiteralPath '%~f0')))" "%~dp0" "%~1"
 echo.
+if /I "%~1"=="/auto" exit /b 0
 pause
 exit /b 0
 #>
@@ -33,6 +34,12 @@ exit /b 0
 #  NETWORK DOCTOR - one file, everything.
 #
 #  Double-click it. It asks for administrator itself, then:
+#
+#  For a room full of PCs:  NetworkDoctor.cmd /auto
+#  - no question to answer, no key to press at the end. In /auto it removes LESS than a person would
+#    approve: only a random-named folder, a program whose file was deleted while it is still running, and
+#    the tasks, services and run keys that point into one of those. Anything else is reported and left.
+#
 #     1 EVIDENCE  - the agent's own connection logs and this PC's traces     (changes nothing)
 #     2 CHECK     - what is on this PC, with a verdict on each program       (changes nothing)
 #     3 PLAN      - exactly what would be removed                            (changes nothing)
@@ -42,7 +49,11 @@ exit /b 0
 #  Everything lands in ONE file beside this one: NetworkDoctor-<PCNAME>.txt, added to on every run.
 #  On a PC you think is breached: unplug the network cable first, leave the PC switched on.
 # ===================================================================================================
-param([string]$Here = "")
+param([string]$Here = "", [string]$Mode = "")
+# /auto - for walking a room full of PCs: no question, no key to press at the end. It removes LESS than a
+# person would approve: only a random-named folder, a program whose file was deleted while it runs, and
+# whatever points into one of those. Everything else is reported and left alone.
+$auto = ($Mode -eq "/auto")
 if (-not $Here) { $Here = $PSScriptRoot }
 if (-not $Here) { $Here = (Get-Location).Path }
 $Here = $Here.TrimEnd('\')
@@ -76,10 +87,10 @@ function Banner($n, $t) {
 Banner 1 "EVIDENCE   (nothing is changed)"; Run "evidence.ps1"
 Banner 2 "CHECK      (nothing is changed)"; Run "check.ps1"
 Banner 3 "PLAN       (nothing is changed)"; Run "fix.ps1" "-WhatIf"
-Banner 4 "REMOVE"
+Banner 4 $(if ($auto) { "REMOVE  (unattended - only what is certain)" } else { "REMOVE" })
 Write-Host "  Nothing is deleted. Anything found is MOVED to C:\ProgramData\NetworkDoctor\quarantine\,"
 Write-Host "  and an undo file is written beside this one with the command to reverse every change."
-Run "fix.ps1"
+Run "fix.ps1" $(if ($auto) { "-Yes" } else { $null })
 
 Banner 5 "AGENT"
 $nd = Join-Path $env:ProgramData "NetworkDoctor"

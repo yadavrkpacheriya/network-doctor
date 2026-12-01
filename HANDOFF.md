@@ -1,3 +1,26 @@
+## Known attack techniques, /auto, and the report reaching the app (1 Dec)
+
+* desktop/nd_threats.py - 28 techniques with points, what and WHY, generated into nd-incident-check.ps1 by
+  tools/gen_threat_rules.py so the two cannot drift. Encoded PowerShell, download-and-run, mshta/certutil/
+  bitsadmin/regsvr32/rundll32-JS/msiexec-from-URL, scripts in user folders, Winlogon Shell+Userinit, IFEO
+  debuggers, AppInit_DLLs, COM hijack, Startup scripts, shadow-copy and backup deletion, recovery off,
+  whole-drive AV exclusions, lsass dumps, credential tools, hive copies, stratum, known miners, local-admin
+  adds, RDP on, firewall off, Defender off. A rule may list several scopes ("setting,startup").
+  Benchmarked against his own PCs' real command lines: Tally, Sophos, UltraViewer, Chrome, the Edge updater,
+  our own agent and a FanAir path all stay clean. The file scan pre-filters with one combined pattern, so a
+  path costs one comparison instead of 28.
+* /auto on NetworkDoctor.cmd: no prompt, no key at the end. It deliberately removes LESS than a person
+  would approve - only a Something-<guid>/hex folder, a program whose file was deleted while running, and
+  whatever points into one of those. Everything else is reported and LEFT ALONE. After BRIJESH, unattended
+  is exactly where a wide rule must not run.
+* The three scripts now also append their output into %ProgramData%\NetworkDoctor\agent\report-<PC>.txt,
+  which the agent already uploads - so a pen-drive run appears in the app and on the phone by itself.
+1301 tests pass.
+
+NEXT (not built): approve-from-phone for the findings /auto leaves alone. The app already has a
+pending_approval queue with ntfy push, but it is filtered to alerts with a ROUTER fix; routing PC-side
+quarantines through it needs the agent to gain a quarantine job plus an Approve button that writes it.
+
 ## v6.6 + agent 2.3.0 - the agent writes the report itself, and the phone can fetch it (1 Dec)
 
 Rakesh: "make a inbuilt app with all these functions and connect it with network doctor agent so everything
