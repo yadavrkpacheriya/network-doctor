@@ -957,3 +957,89 @@ class UpdatesNoLongerNeedTheWindowsShare(unittest.TestCase):
     def test_it_does_nothing_without_a_key(self):
         body = self.ps1.split("function Update-Over-Http {", 1)[1].split("\nfunction ", 1)[0]
         self.assertIn("if (-not $RepKey -or -not $RepUrls) { return $false }", body)
+
+
+class OneVisibleFolderForEveryReport(unittest.TestCase):
+    """Rakesh, 1 Dec: "all reports should be shared in folder just created in downloads folder.
+    No leak or anything else folder." """
+
+    def test_the_default_is_downloads_networkdoctor_on_windows(self):
+        import nd_endpoint as EP, nd_core
+        if not nd_core.IS_WIN:
+            self.skipTest("Windows-only path")
+        self.assertTrue(EP.reports_dir("").endswith(os.path.join("Downloads", "NetworkDoctor")))
+
+    def test_a_configured_folder_still_wins(self):
+        import nd_endpoint as EP
+        self.assertEqual(EP.reports_dir(os.path.join("X", "Y")), os.path.join("X", "Y"))
+
+    def test_adopt_moves_report_files_and_leaves_everything_else(self):
+        import nd_endpoint as EP, tempfile
+        src, dst = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for n in ("conn-ABC-202612.csv", "pc-ABC.json", "report-ABC.txt", "notes.docx", "pc-ABC.csv"):
+            open(os.path.join(src, n), "w").write("x")
+        self.assertEqual(EP.adopt_into(dst, [src]), 3)
+        self.assertTrue(os.path.exists(os.path.join(dst, "conn-ABC-202612.csv")))
+        self.assertTrue(os.path.exists(os.path.join(src, "notes.docx")))   # untouched
+        self.assertTrue(os.path.exists(os.path.join(src, "pc-ABC.csv")))   # wrong shape, untouched
+
+    def test_adopt_never_overwrites_a_newer_copy(self):
+        import nd_endpoint as EP, tempfile, time as _t
+        src, dst = tempfile.mkdtemp(), tempfile.mkdtemp()
+        open(os.path.join(src, "pc-A.json"), "w").write("old")
+        _t.sleep(0.01)
+        open(os.path.join(dst, "pc-A.json"), "w").write("new")
+        self.assertEqual(EP.adopt_into(dst, [src]), 0)
+        self.assertEqual(open(os.path.join(dst, "pc-A.json")).read(), "new")
+
+    def test_adopt_is_a_no_op_onto_itself(self):
+        import nd_endpoint as EP, tempfile
+        d = tempfile.mkdtemp()
+        open(os.path.join(d, "pc-A.json"), "w").write("x")
+        self.assertEqual(EP.adopt_into(d, [d]), 0)
+
+    def test_drops_are_written_to_that_folder(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("nd_agentdrop.accept(EP.reports_dir(", src)
+
+    def test_the_old_folders_are_still_read(self):
+        import nd_endpoint as EP
+        dirs = [os.path.normcase(d) for d in EP.default_dirs("")]
+        self.assertIn(os.path.normcase(EP.agent_local_dir()), dirs)
+
+
+class OneCumulativeFilePerPc(unittest.TestCase):
+    """Rakesh, 1 Dec: he wants NetworkDoctor-<PC>.txt from every PC, growing with each scan, arriving in his
+    one folder by itself - "no need to upload many files again and again for every user"."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                        encoding="utf-8").read()
+
+    def test_the_deep_check_ships_with_the_agent(self):
+        import nd_agent
+        self.assertIn("nd-incident-check.ps1", nd_agent.FILES)
+
+    def test_the_agent_appends_it_on_every_fix_run(self):
+        self.assertIn("Write-FullReport -Force", self.ps1)
+
+    def test_and_once_a_day_on_its_own(self):
+        self.assertIn("{ Write-FullReport }", self.ps1)
+        body = self.ps1.split("function Write-FullReport {", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("AddHours(24)", body)
+        self.assertIn("Pc-Is-Idle", body)
+
+    def test_the_stamp_is_written_before_the_work_not_after(self):
+        body = self.ps1.split("function Write-FullReport {", 1)[1].split("\nfunction ", 1)[0]
+        self.assertLess(body.index("Set-Content -LiteralPath $stamp"), body.index("-File $script"))
+
+    def test_it_is_uploaded_like_any_other_report(self):
+        self.assertIn("(report|NetworkDoctor)-.+\\.txt", self.ps1)
+
+    def test_the_app_accepts_that_name(self):
+        import nd_agentdrop
+        self.assertTrue(nd_agentdrop.valid_name("NetworkDoctor-RAKESH-IT.txt"))
+        self.assertTrue(nd_agentdrop.valid_name("NetworkDoctor-RUBI-QC.txt"))
+        self.assertFalse(nd_agentdrop.valid_name("NetworkDoctor-RAKESH-IT.json"))
+        self.assertFalse(nd_agentdrop.valid_name("../NetworkDoctor-X.txt"))

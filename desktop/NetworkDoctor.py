@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.9"
+VERSION = "7.0"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4628,6 +4628,16 @@ class App(tk.Tk):
         # With no endpoint_dir set the app published nothing, so NO PC could self-update - 9 agents were
         # reporting and agent-dist did not exist (Rakesh, 1 Dec). Fall back to the share the agents themselves
         # read, from this PC's central.txt, so a blank setting can never stop every update again.
+        # One visible folder for every report (Rakesh, 1 Dec). Done once per run: anything still sitting in
+        # the old hidden folders is moved in, so he has one place to look and one file set to send me.
+        if not getattr(self, "_reports_adopted", False):
+            self._reports_adopted = True
+            try:
+                dest = EP.reports_dir(share)
+                threading.Thread(target=lambda d=dest, s=share: EP.adopt_into(
+                    d, [x for x in EP.default_dirs(s) if x != d]), daemon=True).start()
+            except Exception:  # noqa: BLE001 - tidying must never break the tick
+                pass
         if getattr(self, "_agent_pub_share", None) != (share or "<central>"):
             self._agent_pub_share = share or "<central>"
             try:
@@ -6436,7 +6446,8 @@ class App(tk.Tk):
         app's own data folder, which _endpoint_check already reads. A new or changed pc-<NAME>.json makes the
         next tick read the reports at once, so a freshly set-up PC shows within seconds, not after 5 minutes."""
         import nd_agentdrop
-        code, ans = nd_agentdrop.accept(os.path.join(core.DATA_DIR, "agent"), name, offset, replace, body)
+        code, ans = nd_agentdrop.accept(EP.reports_dir(self._settings().get("endpoint_dir") or ""),
+                                        name, offset, replace, body)
         if code == 200 and str(name).startswith("pc-"):
             self._endpoint_t = 0
         return code, ans

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -143,7 +143,7 @@ function Sync-Http {
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|report-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -1030,6 +1030,35 @@ function Update-Over-Http {
     return $false
 }
 
+function Write-FullReport {
+    # The one cumulative file per PC: NetworkDoctor-<PC>.txt, the full read-only inspection, APPENDED each
+    # time so old and new scans live together in one file (Rakesh, 1 Dec: "all old and new data available at
+    # single file so that do not need to upload many files again and again"). Uploaded by Sync-Http like any
+    # other report, so it lands in his one folder without anyone visiting the PC. Heavy, so: at most once a
+    # day, only when the PC is idle, and always at a "Fix my PC" run.
+    param([switch]$Force)
+    try {
+        $script = Join-Path $DST "nd-incident-check.ps1"
+        if (-not (Test-Path -LiteralPath $script)) { return }
+        $stamp = Join-Path $local "fullreport.txt"
+        if (-not $Force) {
+            try {
+                if (Test-Path -LiteralPath $stamp) {
+                    $last = [datetime]::Parse((Get-Content -LiteralPath $stamp -TotalCount 1).Trim())
+                    if ((Get-Date) -lt $last.AddHours(24)) { return }
+                }
+            } catch {}
+            if (-not (Pc-Is-Idle)) { return }
+        }
+        # stamp BEFORE the work, never after: a crash mid-scan must not make it run again every minute
+        try { Set-Content -LiteralPath $stamp -Value ((Get-Date).ToString("s")) -Encoding ASCII } catch {}
+        $exe = Join-Path $PSHOME "powershell.exe"
+        if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $PSHOME "pwsh.exe" }
+        if (-not (Test-Path -LiteralPath $exe)) { return }
+        & $exe -NoProfile -ExecutionPolicy Bypass -File $script -OutDir $local 2>$null | Out-Null
+    } catch {}
+}
+
 function Update-Self {
     # Pull a newer agent that Network Doctor published to <share>\agent-dist\. Returns $true if it updated the
     # local files (the caller then relaunches so the new code runs). Never throws - an update must never break
@@ -1380,6 +1409,7 @@ Send-Passkey 720    # who asked this PC for a website passkey while the agent wa
 [void](Get-PcHealth) # what is wrong with this PC right now: drivers, disk, pending reboot, Windows Update
 [void](Scan-Rogue)  # and: is something hiding on this PC (2.2.0)
 Write-SelfReport    # and leave a full report the app and the phone can fetch (2.3.0)
+Write-FullReport -Force   # 2.3.2: append this run to the one cumulative NetworkDoctor-<PC>.txt
 Invoke-AutoCare     # and the weekly tidy-up, if it is due and nobody is working
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
@@ -1431,6 +1461,7 @@ while ($true) {
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 100 -eq 0) { [void](Scan-Rogue) }         # every ~5 min: is something hiding on this PC
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
+    if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

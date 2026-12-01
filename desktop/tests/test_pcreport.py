@@ -86,7 +86,7 @@ class ItArrivesLikeEverythingElse(unittest.TestCase):
             s = f.read()
         self.assertIn("function Write-SelfReport", s)
         self.assertIn('("report-" + $pc + ".txt")', s)
-        self.assertIn("report-.+\\.txt", s)              # included in the upload scan
+        self.assertIn("(report|NetworkDoctor)-.+\\.txt", s)   # included in the upload scan
         self.assertIn("Write-SelfReport    # and leave a full report", s)
         self.assertIn("(Pc-Is-Idle)) { Write-SelfReport }", s)  # regularly, while nobody is working
 

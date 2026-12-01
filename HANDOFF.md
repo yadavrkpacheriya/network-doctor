@@ -1463,3 +1463,17 @@ ever arrived over the app's LAN port (nd_agentdrop).
 - Updates now need no share at all. SMB remains a bonus route if it is ever fixed.
 - Tests: UpdatesNoLongerNeedTheWindowsShare (5). 1451 pass, selftest ERRORS: 0.
 
+## 2026-12-01 18:20 - one folder, one cumulative file per PC (app 7.0 / agent 2.3.3)
+Rakesh: every report into the folder in Downloads, and one NetworkDoctor-<PC>.txt per PC that grows with
+each scan so old and new data live together and he uploads nothing by hand.
+- nd_endpoint: `reports_dir()` defaults to <home>\Downloads\NetworkDoctor (configured setting still wins);
+  `adopt_into()` moves report files out of the old hidden folders into it, never overwriting a newer copy.
+  default_dirs still reads the old folders, so nothing is lost.
+- NetworkDoctor.py: agent drops are written to reports_dir(); adoption runs once per app start, off-thread.
+- agent 2.3.3: ships nd-incident-check.ps1 and runs it itself - `Write-FullReport`, forced on every "Fix my
+  PC" run and otherwise once a day when the PC is idle, stamped BEFORE the work. The script appends to
+  NetworkDoctor-<PC>.txt; Sync-Http uploads it with the append-resume logic it already uses.
+- nd_agentdrop accepts the NetworkDoctor-<PC>.txt name.
+- Tests: OneVisibleFolderForEveryReport (7), OneCumulativeFilePerPc (6). 1463 pass, selftest ERRORS: 0.
+- Note: `Want` (IT asking a PC to do a job) still goes through the dead share - move it to the LAN port next.
+

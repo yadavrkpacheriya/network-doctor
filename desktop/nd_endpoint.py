@@ -10,6 +10,8 @@ import csv
 import io
 import glob
 import os
+
+import shutil
 import time
 
 EVENTS = {"USB_IN": "USB drive connected", "USB_OUT": "USB drive removed",
@@ -25,13 +27,67 @@ def agent_local_dir():
     return os.path.join(base, "NetworkDoctor", "agent") if core.IS_WIN else os.path.join(core.DATA_DIR, "agent")
 
 
+def reports_dir(configured=""):
+    """The ONE folder every agent report lands in and is read from. Rakesh, 1 Dec: "all reports should be
+    shared in folder just created in downloads folder. No leak or anything else folder." So the default is a
+    plain, visible Downloads\\NetworkDoctor - not a hidden AppData folder and not the share, which has never
+    worked here. `configured` (Settings) still wins when it is set."""
+    if configured:
+        return configured
+    import nd_core as core
+    if core.IS_WIN:
+        home = os.path.expanduser("~")
+        if home and home != "~":
+            return os.path.join(home, "Downloads", "NetworkDoctor")
+    return os.path.join(core.DATA_DIR, "agent")
+
+
+def _is_report(name):
+    """Exactly the names an agent delivers - the same rule the receiver uses, so the two can never drift."""
+    try:
+        import nd_agentdrop
+        return nd_agentdrop.valid_name(name)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def adopt_into(dest, sources=()):
+    """Move report files the app already holds into `dest`, so there is one folder and not four. Never
+    overwrites a newer copy already there, never raises, returns how many it moved."""
+    moved = 0
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError:
+        return 0
+    for src in sources:
+        try:
+            if not src or os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dest)):
+                continue
+            if not os.path.isdir(src):
+                continue
+            for name in os.listdir(src):
+                if not _is_report(name):
+                    continue
+                a, b = os.path.join(src, name), os.path.join(dest, name)
+                try:
+                    if os.path.exists(b) and os.path.getmtime(b) >= os.path.getmtime(a):
+                        continue
+                    shutil.move(a, b)
+                    moved += 1
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return moved
+
+
 def default_dirs(configured=""):
     """Every folder to read agent logs from: the shared folder set in Settings (configured), this PC's own
     agent folder, and the old leakwatch folder. De-duplicated, existing or not (a reader skips a missing one)."""
     import nd_core as core
     out, seen = [], set()
-    for d in (configured, agent_local_dir(), os.path.join(core.DATA_DIR, "leakwatch"),
-              os.path.join(core.DATA_DIR, "agent")):
+    for d in (configured, reports_dir(configured), agent_local_dir(),
+              os.path.join(core.DATA_DIR, "leakwatch"), os.path.join(core.DATA_DIR, "agent")):
         key = os.path.normcase(os.path.abspath(d)) if d else ""
         if d and key not in seen:
             seen.add(key)
