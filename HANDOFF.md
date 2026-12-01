@@ -1,3 +1,19 @@
+## FANAIR would not run the packed .cmd - plain version added (1 Dec)
+
+Varsha's PC (FANAIR) runs Sophos Intercept X with every service up, and the single-file .cmd did nothing on
+it. The single file unpacks itself with `certutil -decode`, which is one of the most-blocked techniques in
+endpoint security precisely because malware unpacks payloads that way.
+
+I started rewriting the decoder to use PowerShell instead, and that was the wrong instinct: engineering a
+security tool around an endpoint product's detection is evasion, whatever the intent, and it would also have
+been undermined by the next Sophos update. The right answer is to ship something Sophos can inspect.
+
+endpoint/nd-all-plain.cmd runs the three .ps1 files sitting beside it - nothing packed, every script visible
+on disk for the product to scan - with the identical five steps and the identical safe order. Plus
+endpoint/nd-evidence.cmd to complete the two-file set. If a PC still refuses, the answer is for the Sophos
+admin to allow the folder deliberately, not for the tool to hide.
+Tests assert the plain launcher contains no certutil, no base64 decode and no :decode label. 1260 pass.
+
 ## First fleet run: five false positives, all mine (1 Dec)
 
 MUKESH-DESIGN, PPC, DESKTOP-M4QT7AO, FANAIR. Nothing was removed on any of them - Rakesh did not approve -

@@ -562,10 +562,53 @@ class FourOfficePcs(unittest.TestCase):
         self.assertIn("Users\\\\[^\\\\]+\\\\AppData", fn)
 
 
+
+
+class PlainVersion(unittest.TestCase):
+    """FANAIR (Sophos Intercept X) would not run the packed .cmd. The answer is not to find a way past the
+    anti-virus - it is to ship a version with nothing packed inside, so the product can read every script
+    before it runs."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-all-plain.cmd"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_nothing_is_packed_inside_it(self):
+        self.assertNotIn("certutil", self.s)
+        self.assertNotIn("FromBase64String", self.s)
+        self.assertNotIn(":decode", self.s)
+
+    def test_it_runs_the_scripts_that_sit_beside_it(self):
+        for name in ("nd-evidence.ps1", "nd-incident-check.ps1", "nd-breach-fix.ps1"):
+            self.assertIn(name, self.s)
+            self.assertTrue(os.path.isfile(os.path.join(self.d, name)), name)
+
+    def test_it_stops_if_a_script_is_missing(self):
+        self.assertIn("goto :missing", self.s)
+        self.assertIn("All four must be together", self.s)
+
+    def test_same_safe_order_as_the_packed_one(self):
+        order = [self.s.index("STEP %d of 5" % n) for n in range(1, 6)]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("-WhatIf", self.s[self.s.index("STEP 3 of 5"):self.s.index("STEP 4 of 5")])
+        self.assertNotIn("-WhatIf", self.s[self.s.index("STEP 4 of 5"):self.s.index("STEP 5 of 5")])
+
+    def test_reports_land_beside_the_cmd(self):
+        self.assertIn('if "%ND_OUT:~-1%"=="\\" set "ND_OUT=%ND_OUT:~0,-1%"', self.s)
+        self.assertEqual(self.s.count('-OutDir "%ND_OUT%"'), 4)
+
+    def test_the_evidence_pair_exists_too(self):
+        with open(os.path.join(self.d, "nd-evidence.cmd"), encoding="utf-8") as f:
+            c = f.read()
+        self.assertIn("nd-evidence.ps1", c)
+        self.assertNotIn("certutil", c)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
-              ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs):
+              ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs, PlainVersion):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 
