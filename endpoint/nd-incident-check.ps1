@@ -223,7 +223,26 @@ else { W "  not installed" }
 schtasks /Query /TN "NetworkDoctor Agent" /V /FO LIST 2>$null |
     Select-String "Status|Last Run|Last Result|Run As" | ForEach-Object { W ("  " + $_.Line.Trim()) }
 
-$lines | Set-Content -LiteralPath $out -Encoding UTF8
+# Write it, then CHECK it is really there. A pen drive can be write-protected, and with errors suppressed
+# the old version printed "Saved to..." either way - which is how a report can be reported and not exist.
+$saved = ""
+foreach ($try in @($out,
+                   (Join-Path ([Environment]::GetFolderPath("Desktop")) (Split-Path -Leaf $out)),
+                   (Join-Path $env:ProgramData (Split-Path -Leaf $out)),
+                   (Join-Path $env:TEMP (Split-Path -Leaf $out)))) {
+    try {
+        $lines | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+        if ((Test-Path -LiteralPath $try) -and (Get-Item -LiteralPath $try).Length -gt 0) { $saved = $try; break }
+    } catch {}
+}
 Write-Host ""
-Write-Host "  Saved to: $out" -ForegroundColor Green
-Write-Host "  Copy that file back and send it." -ForegroundColor Green
+if ($saved) {
+    Write-Host ("  Saved to: " + $saved) -ForegroundColor Green
+    if ($saved -ne $out) {
+        Write-Host "  (the first choice could not be written to - a write-protected pen drive does this)" -ForegroundColor Yellow
+    }
+    Write-Host "  Copy that file back and send it." -ForegroundColor Green
+} else {
+    Write-Host "  COULD NOT SAVE THE REPORT ANYWHERE. Nothing above was lost - scroll up and photograph it," -ForegroundColor Red
+    Write-Host "  or re-run from a pen drive that is not write-protected." -ForegroundColor Red
+}

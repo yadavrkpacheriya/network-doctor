@@ -39,6 +39,10 @@ if %errorlevel% neq 0 (
 )
 title Network Doctor - Rescue
 cd /d "%~dp0"
+REM %~dp0 ends with a backslash, and "...\" makes PowerShell treat the closing quote as escaped - the
+REM argument is then mangled and the report has nowhere to go. Strip it once, use it everywhere.
+set "ND_OUT=%~dp0"
+if "%ND_OUT:~-1%"=="\" set "ND_OUT=%ND_OUT:~0,-1%"
 set "ND_WORK=%TEMP%\nd-rescue"
 if not exist "%ND_WORK%" mkdir "%ND_WORK%"
 call :decode CHECK "%ND_WORK%\check.ps1"
@@ -48,13 +52,13 @@ echo.
 echo   ============================================================
 echo    STEP 1 of 4 - looking at this PC  (nothing is changed)
 echo   ============================================================
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\check.ps1" -OutDir "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\check.ps1" -OutDir "%ND_OUT%"
 
 echo.
 echo   ============================================================
 echo    STEP 2 of 4 - what would be cleaned up  (nothing is changed)
 echo   ============================================================
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\fix.ps1" -WhatIf -OutDir "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\fix.ps1" -WhatIf -OutDir "%ND_OUT%"
 
 echo.
 echo   ============================================================
@@ -64,7 +68,7 @@ echo   Nothing is deleted. Anything found is MOVED to
 echo   C:\ProgramData\NetworkDoctor\quarantine\, and an undo file is written
 echo   next to this one saying how to put every change back.
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\fix.ps1" -OutDir "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\fix.ps1" -OutDir "%ND_OUT%"
 
 echo.
 echo   ============================================================
@@ -91,7 +95,8 @@ echo   The agent files are not on this pen drive and the IT share is not reachab
 del /q "%ND_WORK%\check.ps1" "%ND_WORK%\fix.ps1" >nul 2>&1
 echo.
 echo   ============================================================
-echo    Done. The reports are next to this file on the pen drive.
+echo    Done. The reports are here:
+echo      %ND_OUT%
 echo    Send them on, and keep this PC off the network until a full
 echo    virus scan comes back clean.
 echo   ============================================================

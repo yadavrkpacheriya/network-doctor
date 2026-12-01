@@ -1,3 +1,16 @@
+## The report that went nowhere (1 Dec)
+
+Rakesh ran NetworkDoctor-Rescue.cmd from a folder on the PC and no incident-*.txt appeared. Two bugs, both
+mine, both fixed:
+  1. The launcher passed -OutDir "%~dp0". That ends in a backslash, so PowerShell read "...\" as an escaped
+     quote and the argument was mangled - the report had nowhere valid to go. Now ND_OUT is set once with
+     the trailing backslash stripped, and used for all three runs. The .cmd also prints the folder at the end.
+  2. $ErrorActionPreference was SilentlyContinue, so the failed write printed "Saved to ..." anyway. Both
+     scripts now write with -ErrorAction Stop, verify with Test-Path, fall back to Desktop then ProgramData,
+     say which one they actually used, and say loudly when none worked. In nd-breach-fix, Save-Beside moved
+     to the top so EVERY exit path (including -WhatIf and "nothing to do") uses the checked write.
+Tests in test_diskrescue_script.py pin both. 1222 pass.
+
 ## Incident check now answers "how did it get past Sophos" (1 Dec)
 
 Rakesh asked. No malware family matches the name "VirtuContainer" in public sources, so rather than guess,

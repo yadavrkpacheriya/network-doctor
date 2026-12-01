@@ -135,8 +135,14 @@ class IncidentCheck(unittest.TestCase):
             self.assertIn(trace, self.s)
 
     def test_it_saves_a_file_to_carry_back(self):
-        self.assertIn("Set-Content -LiteralPath $out", self.s)
         self.assertIn("$PSScriptRoot", self.s)      # next to itself on the pen drive, not on the sick PC
+
+    def test_a_write_protected_pen_drive_is_never_reported_as_saved(self):
+        # it used to print "Saved to..." whether or not the write worked, because errors were suppressed
+        self.assertIn("-ErrorAction Stop", self.s)
+        self.assertIn("Test-Path -LiteralPath $try", self.s)
+        self.assertIn("COULD NOT SAVE THE REPORT", self.s)
+        self.assertIn('GetFolderPath("Desktop")', self.s)      # falls back before giving up
 
     def test_the_launcher_elevates_and_runs_from_the_pen_drive(self):
         with open(os.path.join(self.d, "nd-incident-check.cmd"), encoding="utf-8") as f:
@@ -199,9 +205,18 @@ class BreachFix(unittest.TestCase):
     def test_it_cuts_the_connection_before_it_stops_the_process(self):
         self.assertLess(self.s.index("3 of 6 - blocking"), self.s.index("4 of 6 - stopping"))
 
+    def test_the_fix_also_checks_its_report_really_saved(self):
+        self.assertIn("function Save-Beside", self.s)
+        self.assertIn("COULD NOT SAVE THE UNDO FILE", self.s)
+        self.assertNotIn("Set-Content -LiteralPath $report", self.s)   # every exit path, not just the last
+        self.assertLess(self.s.index("function Save-Beside"), self.s.index("[void](Save-Beside"))
+        # every exit path, not only the last one: an unchecked Set-Content of the report must not remain
+        self.assertNotIn("Set-Content -LiteralPath $report", self.s)
+        self.assertLess(self.s.index("function Save-Beside"), self.s.index("[void](Save-Beside"))
+
     def test_it_writes_an_undo_file(self):
         self.assertIn("undo-", self.s)
-        self.assertIn("Set-Content -LiteralPath $undo", self.s)
+        self.assertIn("$u = Save-Beside $undoLines $undo", self.s)
         for restore in ("schtasks /Create", "sc.exe create", "reg add", "Move-Item -LiteralPath `\"$dst`\""):
             self.assertIn(restore, self.s)
 
@@ -266,10 +281,16 @@ class SingleFileRescue(unittest.TestCase):
         self.assertIn("-WhatIf", self.s[plan:act])          # step 2 really is the no-change run
         self.assertNotIn("-WhatIf", self.s[act:self.s.index("STEP 4 of 4")])
 
-    def test_reports_land_on_the_pen_drive_not_in_temp(self):
-        self.assertIn('-OutDir "%~dp0"', self.s)
-        self.assertIn("%TEMP%\\nd-rescue", self.s)          # the scripts are staged in temp...
-        self.assertEqual(self.s.count('-OutDir "%~dp0"'), 3)  # ...but all three runs write beside the .cmd
+    def test_reports_land_beside_the_cmd_not_in_temp(self):
+        self.assertIn("%TEMP%\\nd-rescue", self.s)              # the scripts are staged in temp...
+        self.assertEqual(self.s.count('-OutDir "%ND_OUT%"'), 3)   # ...but all three runs write beside the .cmd
+
+    def test_the_output_path_has_its_trailing_backslash_stripped(self):
+        # "%~dp0" ends in \, and "...\" makes PowerShell treat the closing quote as escaped - the argument
+        # is mangled and the report goes nowhere. This is how the first run produced no file at all.
+        self.assertIn('set "ND_OUT=%~dp0"', self.s)
+        self.assertIn('if "%ND_OUT:~-1%"=="\\" set "ND_OUT=%ND_OUT:~0,-1%"', self.s)
+        self.assertNotIn('-OutDir "%~dp0"', self.s)
 
     def test_it_elevates_and_cleans_up_after_itself(self):
         self.assertIn("RunAs", self.s)

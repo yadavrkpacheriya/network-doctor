@@ -36,6 +36,18 @@ function W($t, $c = "Gray") { [void]$log.Add($t); Write-Host $t -ForegroundColor
 function H($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "DarkGray" }
 function U($t) { [void]$undoLines.Add($t) }
 
+function Save-Beside($content, $first) {
+    foreach ($try in @($first,
+                       (Join-Path ([Environment]::GetFolderPath("Desktop")) (Split-Path -Leaf $first)),
+                       (Join-Path $env:ProgramData (Split-Path -Leaf $first)))) {
+        try {
+            $content | Set-Content -LiteralPath $try -Encoding UTF8 -ErrorAction Stop
+            if (Test-Path -LiteralPath $try) { return $try }
+        } catch {}
+    }
+    return ""
+}
+
 # Only these places. A path outside them is reported and left alone, always.
 # An empty entry would turn "\*" into a pattern that any UNC path matches, so empties are dropped and each
 # one has a literal fallback: an environment variable that is missing must never widen what this touches.
@@ -121,17 +133,17 @@ $ips = @($ips + $Block | Select-Object -Unique | Where-Object { $_ })
 # ---------------------------------------------------------------- the one question
 if (-not $bad -and -not $tasks -and -not $svcs -and -not $runHits -and -not $folders) {
     W ""; W "  Nothing to do on this PC." "Green"
-    $log | Set-Content -LiteralPath $report -Encoding UTF8
+    [void](Save-Beside $log $report)
     return
 }
 W ""
 W "  Everything above would be: cut off from the internet, stopped, un-registered, and MOVED to" "Yellow"
 W "  $quar" "Yellow"
 W "  Nothing is deleted, and $undo records how to put it all back." "Yellow"
-if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; $log | Set-Content -LiteralPath $report -Encoding UTF8; return }
+if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; [void](Save-Beside $log $report); return }
 W ""
 $ans = Read-Host "  Type YES to go ahead"
-if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; $log | Set-Content -LiteralPath $report -Encoding UTF8; return }
+if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report); return }
 
 # ---------------------------------------------------------------- 3. cut the line first
 H "3 of 6 - blocking its connections"
@@ -197,8 +209,10 @@ W "      not make it provably clean."
 W ""
 W "  To undo everything this script did: the commands are in $undo" "Green"
 
-$log | Set-Content -LiteralPath $report -Encoding UTF8
-$undoLines | Set-Content -LiteralPath $undo -Encoding UTF8
+$r = Save-Beside $log $report
+$u = Save-Beside $undoLines $undo
 Write-Host ""
-Write-Host "  Report: $report" -ForegroundColor Green
-Write-Host "  Undo  : $undo" -ForegroundColor Green
+if ($r) { Write-Host "  Report: $r" -ForegroundColor Green }
+else { Write-Host "  COULD NOT SAVE THE REPORT - scroll up and photograph it." -ForegroundColor Red }
+if ($u) { Write-Host "  Undo  : $u" -ForegroundColor Green }
+elseif ($undoLines.Count) { Write-Host "  COULD NOT SAVE THE UNDO FILE - photograph the screen before closing it." -ForegroundColor Red }
