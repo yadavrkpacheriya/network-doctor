@@ -1433,6 +1433,11 @@ window showed a static list with no movement.
   Denied. Both added; the shortcut is guarded on `%ND%\fix-launch.cmd` existing.
 - Every step now prints `[n/7]` so the window visibly moves; closing text names the Desktop button.
 - Tests: `OneFileSetupMakesTheDesktopButton` (6 cases). 1438 pass, selftest ERRORS: 0.
+- Agent 2.3.1 `Self-Heal` now restores the button ON THE PC: Fix task, the GRGX;;;AU ACE that lets a
+  standard user start it, and the Desktop shortcut - all checked, not rewritten, every ~60s. This is what
+  reaches the PCs already on 2.3.0, because a self-update replaces the .ps1 only and never re-runs setup.
+  Path: app 6.7 starts -> nd_agent.publish() writes agent-dist to the share -> each PC self-updates (~2 min)
+  -> Self-Heal puts the icon up (~60s). No per-PC visit.
 - Regenerated: nd_agent.py, NetworkDoctor.cmd, -All, -Rescue, -Evidence.
 - Open: Getintopc cracked installers on \\192.168.0.70\Software (Office archive dated 4 May 2026, one day
   before patient zero on RAHUL-ACCOUNTS) - likely infection vector, flagged to Rakesh, not yet removed.

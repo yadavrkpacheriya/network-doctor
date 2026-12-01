@@ -1047,6 +1047,51 @@ function Self-Heal {
         # the folder lock-down (standard users: read+execute only)
         icacls $DST /inheritance:r 2>$null | Out-Null
         icacls $DST /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" 2>$null | Out-Null
+
+        # The "Fix my PC" button (agent 2.3.1). PCs set up by an older one-file setup never got it, and a
+        # self-update only replaces this script - it never re-runs the setup. So the agent puts the button
+        # back itself: the Fix task, the right for an ordinary user to START that task (without the ACE a
+        # non-admin click gets Access Denied), and the Desktop shortcut. All three are checked, not rewritten,
+        # so a healthy PC pays nothing. Rakesh, 1 Dec.
+        $fixCmd = Join-Path $DST "fix-launch.cmd"
+        if (Test-Path -LiteralPath $fixCmd) {
+            if (-not (schtasks /Query /TN $FixName 2>$null)) {
+                schtasks /Create /TN $FixName /TR (Agent-RunLine "fix") /RU SYSTEM /RL HIGHEST /F /SC ONCE /ST 00:00 2>$null | Out-Null
+            }
+            # let any logged-on user start it (read+execute); only admins/SYSTEM may change it
+            try {
+                $sch = New-Object -ComObject Schedule.Service
+                $sch.Connect()
+                $task = $sch.GetFolder('\').GetTask($FixName)
+                if ($task.GetSecurityDescriptor(4) -notmatch 'GRGX;;;AU') {
+                    $task.SetSecurityDescriptor('D:(A;;GA;;;BA)(A;;GA;;;SY)(A;;GRGX;;;AU)', 0)
+                }
+            } catch {}
+            $lnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Fix my PC.lnk'
+            if (-not (Test-Path -LiteralPath $lnk)) {
+                try {
+                    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+                    $sc.TargetPath   = $fixCmd
+                    $sc.IconLocation = 'shell32.dll,222'
+                    $sc.WindowStyle  = 7
+                    $sc.Description  = 'Clean and speed up this PC'
+                    $sc.Save()
+                } catch {}
+            }
+        }
+        $rescue = Join-Path $DST "disk-rescue.cmd"
+        if (Test-Path -LiteralPath $rescue) {
+            $rl = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Disk Rescue.lnk'
+            if (-not (Test-Path -LiteralPath $rl)) {
+                try {
+                    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($rl)
+                    $sc.TargetPath   = $rescue
+                    $sc.IconLocation = 'shell32.dll,8'
+                    $sc.Description  = 'A disk that died mid-format, shows as RAW, or has vanished'
+                    $sc.Save()
+                } catch {}
+            }
+        }
     } catch {}
 }
 

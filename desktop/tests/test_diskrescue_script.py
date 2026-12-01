@@ -852,3 +852,32 @@ class OneFileSetupMakesTheDesktopButton(unittest.TestCase):
         one = nd_deploy.single_file_enabler(r"\\192.168.0.70\Software", "# agent", "@echo off",
                                             "secret", agent_version="2.3.1")
         self.assertIn("Fix my PC.lnk", one)
+
+
+class AgentPutsTheButtonBackItself(unittest.TestCase):
+    """A PC on 2.3.0 self-updates the agent but never re-runs the setup, so the Desktop button
+    fix would never reach it. Self-Heal restores it on the running PC instead."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                        encoding="utf-8").read()
+        self.heal = self.ps1.split("function Self-Heal {", 1)[1].split("\nfunction ", 1)[0]
+
+    def test_self_heal_creates_the_desktop_shortcut(self):
+        self.assertIn("'Fix my PC.lnk'", self.heal)
+        self.assertIn("shell32.dll,222", self.heal)
+
+    def test_self_heal_grants_users_the_right_to_start_the_fix_task(self):
+        self.assertIn("GRGX;;;AU", self.heal)
+
+    def test_it_only_acts_when_something_is_missing(self):
+        # a healthy PC must not rewrite the shortcut or the ACL every 60 seconds
+        self.assertIn("if (-not (Test-Path -LiteralPath $lnk))", self.heal)
+        self.assertIn("-notmatch 'GRGX;;;AU'", self.heal)
+
+    def test_the_task_folder_is_the_root_not_an_escaped_pair(self):
+        self.assertIn("GetFolder('\\')", self.heal)
+
+    def test_no_shortcut_without_a_target(self):
+        self.assertIn('if (Test-Path -LiteralPath $fixCmd) {', self.heal)
