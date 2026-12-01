@@ -40,6 +40,18 @@ if "%ND_OUT:~-1%"=="\" set "ND_OUT=%ND_OUT:~0,-1%"
 set "ND_WORK=%TEMP%\nd-evidence"
 if not exist "%ND_WORK%" mkdir "%ND_WORK%"
 call :decode EVID "%ND_WORK%\evidence.ps1"
+if not exist "%ND_WORK%\evidence.ps1" goto :nodecode
+goto :decoded
+:nodecode
+echo.
+echo   COULD NOT UNPACK THE TOOLS ON THIS PC.
+echo   This file carries its PowerShell inside itself and unpacks it with certutil, which is
+echo   part of Windows. If certutil is missing or blocked by policy here, nothing can run.
+echo   Tell Rakesh which PC this is - there is a separate 2-file version for exactly this case.
+echo.
+pause
+exit /b 1
+:decoded
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ND_WORK%\evidence.ps1" -OutDir "%ND_OUT%" -Share "%~1"
 del /q "%ND_WORK%\evidence.ps1" >nul 2>&1
 echo.

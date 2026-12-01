@@ -60,6 +60,9 @@ function In-Scope($path) {
     if (-not $path) { return $false }
     if ($OURS -and $path -like ($OURS + "\*")) { return $false }
     foreach ($s in $SAFE) { if ($path -like ($s + "\*")) { return $true } }
+    # ANY user's profile, not only the one running this. On MUKESH-DESIGN the loader sat in the
+    # Administrator profile while the script ran as another user, so it was out of scope and invisible.
+    if ($path -match '(?i)^[A-Za-z]:\\Users\\[^\\]+\\AppData\\') { return $true }
     return ($path -match '^[A-Za-z]:\\[^\\]+\.(exe|dll|ps1|bat|vbs|js)$')   # dropped at a drive root
 }
 # 1 Dec, learnt the hard way on RAHUL-ACCOUNTS: this script removed WinDefend, WdNisSvc and MDCoreSvc,
@@ -71,7 +74,9 @@ $PROTECTED = @(
     '\\ProgramData\\Sophos\\',             # the anti-virus that is actually guarding these PCs
     '\\ProgramData\\Package Cache\\',      # Microsoft installer cache
     '\\ProgramData\\NetworkDoctor\\',      # ours
-    '\\AppData\\Local\\Microsoft\\(Edge|OneDrive|Teams|WindowsApps)\\'
+    '\\AppData\\Local\\Microsoft\\(Edge|EdgeUpdate|EdgeCore|OneDrive|Teams|WindowsApps)',
+    '\\AppData\\Local\\Package Cache\\',     # the installer cache lives here as well as in ProgramData
+    '\\AppData\\Local\\Programs\\(Autodesk|Lenovo|Microsoft|Python|Git)\\'
 )
 # NOT a vendor name under AppData. On RAHUL-ACCOUNTS there were two "Opera scheduled Autoupdate" tasks and
 # Opera was not installed at all - trusting the folder name would have shielded exactly what mattered.
@@ -127,6 +132,10 @@ $bad = @()
 foreach ($p in @(Get-CimInstance Win32_Process)) {
     $exe = $p.ExecutablePath
     if (-not (In-Scope $exe) -or (Never-Touch $exe)) { continue }
+    # 1 Dec, from four office PCs: being in AppData is not evidence. Autodesk Genuine Service, Lenovo
+    # Service Bridge and Windows' own DismHost all live there, all signed, all fine. A process has to look
+    # planted - deleted file, GUID/hex folder, or no valid signature - exactly like a task or a service.
+    if (-not (Looks-Planted $exe)) { continue }
     $gone = -not (Test-Path -LiteralPath $exe)
     $conns = @(Get-NetTCPConnection -OwningProcess $p.ProcessId -State Established)
     $bad += [pscustomobject]@{ Pid = $p.ProcessId; Name = $p.Name; Path = $exe; Gone = $gone

@@ -1,3 +1,25 @@
+## First fleet run: five false positives, all mine (1 Dec)
+
+MUKESH-DESIGN, PPC, DESKTOP-M4QT7AO, FANAIR. Nothing was removed on any of them - Rakesh did not approve -
+but the plans listed: Autodesk Genuine Service, Lenovo Service Bridge, Windows' own DismHost (Temp\<guid>),
+the Microsoft Edge updater, and the AppData Package Cache. Causes and fixes:
+ * the RUNNING-PROCESS list applied no evidence test at all - being in AppData was treated as enough. It now
+   requires Looks-Planted, exactly like tasks, services and folders.
+ * '\AppData\Local\Microsoft\(Edge|...)\' never matched '...\EdgeUpdate\' - the trailing backslash.
+   Now Edge|EdgeUpdate|EdgeCore, no trailing slash.
+ * Package Cache exists under AppData\Local as well as ProgramData; both protected now.
+ * AppData\Local\Programs\(Autodesk|Lenovo|Microsoft|Python|Git) protected.
+ * In-Scope only covered the CURRENT user's profile, so the hex folder in the Administrator profile on
+   MUKESH-DESIGN was invisible. Any C:\Users\<anyone>\AppData\ is in scope now.
+
+REAL findings to chase on MUKESH-DESIGN: task \full-screen-S-1-5-...-500 running msiexec (same shape as
+RAHUL's "worldview"), and C:\Users\Administrator\AppData\Local\Programs\3df99901bad7 (hex folder).
+On PPC: C:\ProgramData\Krueger and the \WeeklyTempCleanup task, both unexplained so far.
+
+Also: one PC ran the .cmd and nothing happened. The launcher never checked that certutil had written the
+scripts. All three generated .cmds now verify each decoded file exists and stop with a plain message naming
+the separate 2-file version if not. 1254 tests pass.
+
 ## NetworkDoctor-All.cmd - one file for every PC (1 Dec)
 
 tools/gen_all_cmd.py embeds nd-evidence.ps1, nd-incident-check.ps1 and nd-breach-fix.ps1 into one 64 KB .cmd:

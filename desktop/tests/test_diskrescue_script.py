@@ -503,6 +503,14 @@ class AllInOne(unittest.TestCase):
         self.assertIn("Safe to run on every PC", self.s)
         self.assertIn("UNPLUG THE NETWORK CABLE FIRST", self.s)
 
+    def test_it_says_so_when_it_cannot_unpack_itself(self):
+        # one office PC ran the .cmd and nothing happened: certutil could not write the scripts and the
+        # launcher went on regardless, handing PowerShell files that were not there
+        self.assertIn("goto :nodecode", self.s)
+        self.assertIn("COULD NOT UNPACK THE TOOLS ON THIS PC", self.s)
+        self.assertLess(self.s.index(":nodecode"), self.s.index("STEP 1 of 5"))
+        self.assertIn("exit /b 1", self.s)
+
     def test_it_cleans_up_its_staged_scripts(self):
         self.assertIn('del /q "%ND_WORK%\\evidence.ps1"', self.s)
 
@@ -518,10 +526,46 @@ class AllInOne(unittest.TestCase):
         self.assertLess(max(len(x) for x in b.split(b"\r\n")), 8000)
 
 
+
+
+class FourOfficePcs(unittest.TestCase):
+    """1 Dec, the first run across MUKESH-DESIGN, PPC, DESKTOP-M4QT7AO and FANAIR listed Autodesk Genuine
+    Service, Lenovo Service Bridge, Windows' own DismHost, the Microsoft Edge updater and the installer
+    cache as suspect. Nothing was removed - none of them was approved - but every one of those was my bug."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-breach-fix.ps1"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_a_running_program_must_also_look_planted(self):
+        # the process list applied no evidence test at all - being in AppData was treated as enough
+        blk = self.s[self.s.index("foreach ($p in @(Get-CimInstance Win32_Process))"):
+                     self.s.index("foreach ($pidWanted in $TargetPid)")]
+        self.assertIn("if (-not (Looks-Planted $exe)) { continue }", blk)
+
+    def test_the_installer_cache_is_protected_under_appdata_too(self):
+        prot = self.s[self.s.index("$PROTECTED = @("):self.s.index("$PROTECTED_NAMES")]
+        self.assertIn("AppData\\\\Local\\\\Package Cache", prot)
+
+    def test_the_edge_updater_folder_matches(self):
+        prot = self.s[self.s.index("$PROTECTED = @("):self.s.index("$PROTECTED_NAMES")]
+        self.assertIn("EdgeUpdate", prot)      # 'Edge\\' did not match 'EdgeUpdate\\'
+
+    def test_vendor_folders_under_programs_are_protected(self):
+        prot = self.s[self.s.index("$PROTECTED = @("):self.s.index("$PROTECTED_NAMES")]
+        for vendor in ("Autodesk", "Lenovo"):
+            self.assertIn(vendor, prot)
+
+    def test_every_user_profile_is_in_scope_not_only_the_current_one(self):
+        fn = self.s[self.s.index("function In-Scope"):self.s.index("# 1 Dec, learnt the hard way")]
+        self.assertIn("Users\\\\[^\\\\]+\\\\AppData", fn)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
     for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir,
-              ProtectedFromItself, EvidenceCollector, AllInOne):
+              ProtectedFromItself, EvidenceCollector, AllInOne, FourOfficePcs):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

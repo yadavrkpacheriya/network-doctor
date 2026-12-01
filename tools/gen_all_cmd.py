@@ -54,6 +54,20 @@ if not exist "%ND_WORK%" mkdir "%ND_WORK%"
 call :decode EVID  "%ND_WORK%\evidence.ps1"
 call :decode CHECK "%ND_WORK%\check.ps1"
 call :decode FIX   "%ND_WORK%\fix.ps1"
+if not exist "%ND_WORK%\evidence.ps1" goto :nodecode
+if not exist "%ND_WORK%\check.ps1" goto :nodecode
+if not exist "%ND_WORK%\fix.ps1" goto :nodecode
+goto :decoded
+:nodecode
+echo.
+echo   COULD NOT UNPACK THE TOOLS ON THIS PC.
+echo   This file carries its PowerShell inside itself and unpacks it with certutil, which is
+echo   part of Windows. If certutil is missing or blocked by policy here, nothing can run.
+echo   Tell Rakesh which PC this is - there is a separate 2-file version for exactly this case.
+echo.
+pause
+exit /b 1
+:decoded
 
 echo.
 echo   ==========================================================
