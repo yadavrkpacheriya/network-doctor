@@ -923,3 +923,37 @@ class PublishingNeverDependsOnOneBlankSetting(unittest.TestCase):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertNotIn('if share and getattr(self, "_agent_pub_share"', src)
         self.assertIn('share or "<central>"', src)
+
+
+class UpdatesNoLongerNeedTheWindowsShare(unittest.TestCase):
+    """Rakesh, 1 Dec: the evidence tool run ON RAKESH-IT printed "(cannot reach \\\\RAKESH-IT\\LeakLog)".
+    The share has never worked on this network - which is why every agent sat on its installed version.
+    Reports already travel over the app's LAN port; updates now travel the same way."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                        encoding="utf-8").read()
+
+    def test_the_app_serves_the_agent_files_over_the_lan_port(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        self.assertIn('path == "/api/agent-dist"', src)
+        self.assertIn("def _agent_dist", src)
+
+    def test_that_route_needs_the_report_key_and_the_lan(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        body = src.split("def _agent_dist", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("_lan_only(client)", body)
+        self.assertIn("hmac.compare_digest", body)
+
+    def test_the_agent_falls_back_to_http_when_the_share_has_no_version(self):
+        self.assertIn("return (Update-Over-Http)", self.ps1)
+
+    def test_it_refuses_a_truncated_or_mislabelled_download(self):
+        body = self.ps1.split("function Update-Over-Http {", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("$body.Length -lt 4000", body)
+        self.assertIn("[regex]::Escape($remote)", body)   # the file must really carry that version
+
+    def test_it_does_nothing_without_a_key(self):
+        body = self.ps1.split("function Update-Over-Http {", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("if (-not $RepKey -or -not $RepUrls) { return $false }", body)

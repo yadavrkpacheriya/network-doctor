@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -989,6 +989,47 @@ if ($Mode -eq "fix") {
 
 # ================================ SELF-UPDATE (silent, from the IT share - no internet, no per-PC reinstall) ===
 $DST = Split-Path $local    # %ProgramData%\NetworkDoctor  (where the installed agent + launcher live)
+function Http-Get($url) {
+    # Plain GET against the app's LAN port, with the report key. Returns the body as text, or $null.
+    try {
+        $rq = [System.Net.HttpWebRequest]::Create($url)
+        $rq.Method = "GET"; $rq.Timeout = 5000; $rq.ReadWriteTimeout = 15000; $rq.Proxy = $null
+        $rq.KeepAlive = $false
+        $rq.Headers.Add("X-ND-Report", $RepKey)
+        $rs = $rq.GetResponse()
+        $rd = New-Object IO.StreamReader($rs.GetResponseStream())
+        $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
+        return $txt
+    } catch { return $null }
+}
+
+function Update-Over-Http {
+    # The update route that does NOT need the Windows share. The share has never worked on this network -
+    # even the IT PC cannot reach its own \\RAKESH-IT\LeakLog - so every agent sat on the version it was
+    # installed with. Reports already travel over this same port and key, so updates travel with them now.
+    # Returns $true when newer files were written (the caller relaunches). Rakesh, 1 Dec.
+    if (-not $RepKey -or -not $RepUrls) { return $false }
+    foreach ($u in $RepUrls) {
+        $info = Http-Get ($u + "/api/agent-dist")
+        if (-not $info) { continue }
+        if ($info -notmatch '"version"\s*:\s*"([0-9.]+)"') { continue }
+        $remote = $Matches[1]
+        try { if ([version]$remote -le [version]$AgentVersion) { return $false } } catch { return $false }
+        $body = Http-Get ($u + "/api/agent-dist?f=networkdoctor-agent.ps1")
+        if (-not $body -or $body.Length -lt 4000) { return $false }   # never overwrite with a truncated file
+        if ($body -notmatch '\$AgentVersion\s*=\s*"' + [regex]::Escape($remote) + '"') { return $false }
+        try {
+            Set-Content -LiteralPath (Join-Path $DST "networkdoctor-agent.ps1") -Value $body -Encoding UTF8
+        } catch { return $false }
+        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd")) {
+            $t = Http-Get ($u + "/api/agent-dist?f=" + $extra)
+            if ($t) { try { Set-Content -LiteralPath (Join-Path $DST $extra) -Value $t -Encoding UTF8 } catch {} }
+        }
+        return $true
+    }
+    return $false
+}
+
 function Update-Self {
     # Pull a newer agent that Network Doctor published to <share>\agent-dist\. Returns $true if it updated the
     # local files (the caller then relaunches so the new code runs). Never throws - an update must never break
@@ -996,7 +1037,7 @@ function Update-Self {
     try {
         $dist = Join-Path $Central "agent-dist"
         $verFile = Join-Path $dist "version.txt"
-        if (-not (Test-Path $verFile)) { return $false }
+        if (-not (Test-Path $verFile)) { return (Update-Over-Http) }
         $remote = (Get-Content -LiteralPath $verFile -TotalCount 1).Trim()
         if (-not $remote) { return $false }
         if ([version]$remote -le [version]$AgentVersion) { return $false }

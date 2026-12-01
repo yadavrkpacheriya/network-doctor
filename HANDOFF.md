@@ -1452,3 +1452,14 @@ FIX: `nd_agent.central_share()` reads this PC's own central.txt and `publish()` 
 publishes even with a blank setting. Also noted: `last_care` empty on all 9 (auto-care has not recorded a
 run yet - PCs in use), and no report-*.txt for RAHUL-ACCOUNTS or RUBI-QC.
 
+## 2026-12-01 18:10 - the share is dead; updates moved onto the LAN port (app 6.9 / agent 2.3.2)
+Evidence run ON RAKESH-IT printed "(cannot reach \\RAKESH-IT\LeakLog)" - the IT PC cannot reach its own
+share, so SMB has never worked for any PC. That is the real reason no agent ever self-updated; reports only
+ever arrived over the app's LAN port (nd_agentdrop).
+- nd_share: new `GET /api/agent-dist` (LAN only + report key, same gate as the report upload). No ?f= returns
+  {version, files}; ?f=<name> returns that file from nd_agent.FILES.
+- agent: `Http-Get` + `Update-Over-Http`; `Update-Self` falls back to it when the share has no version.txt.
+  Refuses a body under 4000 chars or one whose $AgentVersion does not match the version offered.
+- Updates now need no share at all. SMB remains a bonus route if it is ever fixed.
+- Tests: UpdatesNoLongerNeedTheWindowsShare (5). 1451 pass, selftest ERRORS: 0.
+

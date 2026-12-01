@@ -229,6 +229,8 @@ class ShareServer:
                 return self._report(h, client)
             if path == "/api/agent" and method == "POST":
                 return self._agent(h, client)
+            if path == "/api/agent-dist" and method == "GET":
+                return self._agent_dist(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
             if not self._authorised(h):
@@ -382,6 +384,30 @@ class ShareServer:
         code, ans = self.agent_fn((q.get("name") or [""])[0], (q.get("offset") or ["0"])[0],
                                   (q.get("replace") or ["0"])[0] == "1", body)
         return self._send(h, code, ans)
+
+    def _agent_dist(self, h, client):
+        """Hand a PC agent the newest agent files over this same LAN port - the update route that does not
+        need the Windows share. The share has never worked here: even on the IT PC itself
+        \\\\RAKESH-IT\\LeakLog is unreachable, so no agent could ever see a new version (Rakesh, 1 Dec).
+        Same gate as a report upload: LAN only, report key required. ?f= names one published file; with no
+        ?f= it answers the version, so an agent asks one tiny question before downloading anything."""
+        key = h.headers.get("X-ND-Report", "")
+        if not _lan_only(client) or not key \
+                or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            return self._send(h, 403, {"error": "not accepted"})
+        try:
+            import nd_agent
+        except Exception:  # noqa: BLE001 - never take the port down over this
+            return self._send(h, 500, {"error": "no agent available"})
+        from urllib.parse import parse_qs, urlsplit
+        want = (parse_qs(urlsplit(h.path).query).get("f") or [""])[0]
+        if not want:
+            return self._send(h, 200, {"version": nd_agent.AGENT_VERSION,
+                                       "files": sorted(nd_agent.FILES)})
+        text = nd_agent.FILES.get(want)
+        if text is None:
+            return self._send(h, 404, {"error": "no such file"})
+        return self._send_file(h, want, text, "application/octet-stream")
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised
