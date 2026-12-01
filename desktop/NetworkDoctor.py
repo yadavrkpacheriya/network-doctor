@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.7"
+VERSION = "6.8"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4625,8 +4625,11 @@ class App(tk.Tk):
         share = self._settings().get("endpoint_dir") or ""
         # Publish the newest PC agent to the share so every office PC self-updates (no per-PC reinstall).
         # Once per distinct share per run, off-thread - a slow network share must never block the tick/UI.
-        if share and getattr(self, "_agent_pub_share", None) != share:
-            self._agent_pub_share = share
+        # With no endpoint_dir set the app published nothing, so NO PC could self-update - 9 agents were
+        # reporting and agent-dist did not exist (Rakesh, 1 Dec). Fall back to the share the agents themselves
+        # read, from this PC's central.txt, so a blank setting can never stop every update again.
+        if getattr(self, "_agent_pub_share", None) != (share or "<central>"):
+            self._agent_pub_share = share or "<central>"
             try:
                 import nd_agent
                 threading.Thread(target=lambda s=share: nd_agent.publish(s), daemon=True).start()

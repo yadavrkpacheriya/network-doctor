@@ -881,3 +881,45 @@ class AgentPutsTheButtonBackItself(unittest.TestCase):
 
     def test_no_shortcut_without_a_target(self):
         self.assertIn('if (Test-Path -LiteralPath $fixCmd) {', self.heal)
+
+
+class PublishingNeverDependsOnOneBlankSetting(unittest.TestCase):
+    """Rakesh, 1 Dec: 9 agents reporting, agent-dist missing from the share, RAHUL-ACCOUNTS stuck on
+    2.2.0. Cause: endpoint_dir was never set, so the app published nothing and no PC could self-update."""
+
+    def test_publish_falls_back_to_central_txt(self):
+        import nd_agent, tempfile, os as _os
+        d = tempfile.mkdtemp()
+        pd = _os.path.join(d, "pd")
+        _os.makedirs(_os.path.join(pd, "NetworkDoctor"))
+        share = _os.path.join(d, "share")
+        _os.makedirs(share)
+        with open(_os.path.join(pd, "NetworkDoctor", "central.txt"), "w", encoding="utf-8") as f:
+            f.write(share + "\n")
+        old = _os.environ.get("ProgramData")
+        _os.environ["ProgramData"] = pd
+        try:
+            self.assertEqual(nd_agent.publish(""), nd_agent.AGENT_VERSION)
+        finally:
+            if old is None:
+                _os.environ.pop("ProgramData", None)
+            else:
+                _os.environ["ProgramData"] = old
+        self.assertTrue(_os.path.exists(_os.path.join(share, "agent-dist", "version.txt")))
+
+    def test_publish_still_returns_none_with_nothing_to_go_on(self):
+        import nd_agent, tempfile, os as _os
+        old = _os.environ.get("ProgramData")
+        _os.environ["ProgramData"] = tempfile.mkdtemp()
+        try:
+            self.assertIsNone(nd_agent.publish(""))
+        finally:
+            if old is None:
+                _os.environ.pop("ProgramData", None)
+            else:
+                _os.environ["ProgramData"] = old
+
+    def test_the_app_no_longer_skips_publishing_when_the_setting_is_blank(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertNotIn('if share and getattr(self, "_agent_pub_share"', src)
+        self.assertIn('share or "<central>"', src)

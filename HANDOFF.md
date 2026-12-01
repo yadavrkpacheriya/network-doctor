@@ -1441,3 +1441,14 @@ window showed a static list with no movement.
 - Regenerated: nd_agent.py, NetworkDoctor.cmd, -All, -Rescue, -Evidence.
 - Open: Getintopc cracked installers on \\192.168.0.70\Software (Office archive dated 4 May 2026, one day
   before patient zero on RAHUL-ACCOUNTS) - likely infection vector, flagged to Rakesh, not yet removed.
+
+## 2026-12-01 17:55 - why no PC was self-updating (app 6.8)
+Checked rakesh-it live. 9 agents reporting, all within minutes: 3D-EXPERIENCES, GOVIND, HITESH-PRODUCTI,
+HR, MAYANK, RAHUL-ACCOUNTS, RAJANI, RUBI-QC, VIPIN-PC. Eight on 2.3.0, RAHUL-ACCOUNTS on 2.2.0.
+ROOT CAUSE: settings `endpoint_dir` was None, so `_endpoint_check` never called `nd_agent.publish()`;
+`\\RAKESH-IT\LeakLog` held no `agent-dist`, so every agent's `Update-Self` returned false. Auto-update has
+never actually run - the 2.3.0 PCs are all hand-installed. Reports arrive over the HTTP route, not the share.
+FIX: `nd_agent.central_share()` reads this PC's own central.txt and `publish()` falls back to it; the app
+publishes even with a blank setting. Also noted: `last_care` empty on all 9 (auto-care has not recorded a
+run yet - PCs in use), and no report-*.txt for RAHUL-ACCOUNTS or RUBI-QC.
+

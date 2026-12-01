@@ -15,11 +15,26 @@ FILES = {
     'disk-rescue.cmd': '@echo off\nREM Network Doctor - Disk Rescue. Put this and disk-rescue.ps1 on a pen drive and double-click this file.\nREM It asks for Administrator itself; the disk cannot be read or repaired without it.\nnet session >nul 2>&1\nif %errorlevel% neq 0 (\n    powershell -NoProfile -Command "Start-Process -FilePath \'%~f0\' -Verb RunAs"\n    exit /b\n)\ntitle Network Doctor - Disk Rescue\ncd /d "%~dp0"\npowershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0disk-rescue.ps1"\necho.\npause\n',
 }
 
+def central_share():
+    """The folder the installed agents actually read, taken from this PC's own central.txt (line 1) - the same
+    file every agent reads. Used when the app has no endpoint_dir set: without it nothing is ever published to
+    agent-dist and NO PC can self-update, which is exactly what happened here (Rakesh, 1 Dec: 9 agents
+    reporting, agent-dist missing, RAHUL-ACCOUNTS stuck on 2.2.0). Returns "" when it cannot be read."""
+    try:
+        cfg = os.path.join(os.environ.get("ProgramData") or "C:/ProgramData", "NetworkDoctor", "central.txt")
+        with open(cfg, "r", encoding="utf-8", errors="ignore") as f:
+            return (f.readline() or "").strip()
+    except OSError:
+        return ""
+
+
 def publish(endpoint_dir):
     """Write the embedded agent + a version.txt into <endpoint_dir>/agent-dist/ so every PC's agent self-updates
     to this version. Overwrites only when this version is newer or the files are missing/changed. Best-effort:
-    returns the version written, or None if the folder is not writable. Never raises."""
+    returns the version written, or None if the folder is not writable. Never raises.
+    With no endpoint_dir, falls back to central.txt so a blank setting can never silently stop every update."""
     try:
+        endpoint_dir = endpoint_dir or central_share()
         if not endpoint_dir:
             return None
         dist = os.path.join(endpoint_dir, "agent-dist")
