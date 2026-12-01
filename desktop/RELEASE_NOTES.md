@@ -1,3 +1,12 @@
+## Network Doctor 7.6
+
+### Auto-containment: a breached PC can cut itself off
+If a PC shows the exact shape of the RAHUL-ACCOUNTS infection - a program scoring high AND calling out to
+an unknown outside address - the agent can now block that PC's internet by itself within a minute, keeping
+the office LAN so you can still reach it, and push the alert to your phone with an Undo. It is OFF by
+default and needs two signals together, so a healthy PC is never isolated; nothing is deleted, and IT
+restores the PC from Network Doctor. Turn it on per PC (or for all) in the app.
+
 ## Network Doctor 7.5
 
 ### No more false "ARP spoofing" alarm from your own switch

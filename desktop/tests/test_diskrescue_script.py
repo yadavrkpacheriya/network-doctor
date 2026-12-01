@@ -1057,3 +1057,72 @@ class ReleaseNotesMatchTheRelease(unittest.TestCase):
         first = notes.strip().splitlines()[0].strip()
         self.assertEqual(first, "## Network Doctor " + version,
                          "RELEASE_NOTES.md must open with the version it ships with")
+
+
+class AutoContainmentIsSafeAndUndoable(unittest.TestCase):
+    """Rakesh, 1 Dec: if a breach happens again the agent should cut the PC off itself. Built to never
+    isolate a healthy PC: off by default, needs TWO signals (high score AND an external beacon), keeps the
+    LAN, and is undoable from the app."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                        encoding="utf-8").read()
+        self.contain = self.ps1.split("function Contain-IfBreached", 1)[1].split("\nfunction ", 1)[0]
+
+    def test_off_by_default_requires_netshield_token(self):
+        self.assertIn("if (-not (NetShield-Wanted)) { return }", self.contain)
+
+    def test_needs_both_a_high_score_and_a_beacon(self):
+        self.assertIn("$_.Score -ge 6 -and $_.Beacon", self.contain)
+
+    def test_it_blocks_outbound_internet_but_keeps_the_lan(self):
+        # the allow rule lists the private ranges; the block rule is all of 0.0.0.0/0 outbound
+        self.assertIn("action=allow remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", self.contain)
+        self.assertIn("action=block remoteip=0.0.0.0/0", self.contain)
+
+    def test_it_does_not_re_apply_every_cycle(self):
+        self.assertIn('if ($already -eq "on") { return }', self.contain)
+
+    def test_nothing_is_deleted(self):
+        self.assertNotIn("Remove-Item", self.contain)
+        self.assertNotIn("del ", self.contain.lower())
+
+    def test_it_is_undoable_from_the_app(self):
+        self.assertIn("function Lift-Containment", self.ps1)
+        lift = self.ps1.split("function Lift-Containment", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn('Want "uncontain"', lift)
+        self.assertIn('delete rule name="NetworkDoctor Quarantine"', lift)
+
+    def test_a_known_tally_style_ip_is_not_a_beacon(self):
+        # the beacon flag excludes $knownIps, so a whitelisted business server never counts
+        sr = self.ps1.split("function Scan-Rogue", 1)[1].split("function NetShield-Wanted", 1)[0]
+        self.assertIn("$knownIps -notcontains $c[0]", sr)
+
+
+class ContainmentControlTravelsOverTheLanPort(unittest.TestCase):
+    """The share is dead, so netshield on/off and uncontain must reach the PC over the app's LAN port, the
+    same route reports use - otherwise 'undo' would never arrive."""
+
+    def test_the_app_serves_queued_jobs(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        self.assertIn('path == "/api/agent-want"', src)
+        self.assertIn("def _agent_want", src)
+
+    def test_that_route_needs_the_report_key(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        body = src.split("def _agent_want", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("_lan_only(client)", body)
+        self.assertIn("hmac.compare_digest", body)
+
+    def test_the_agent_want_reads_http_not_only_the_share(self):
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                   encoding="utf-8").read()
+        want = ps1.split("function Want($what)", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("/api/agent-want?pc=", want)
+
+    def test_the_app_can_queue_and_clear_a_job(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("def queue_agent_want", src)
+        self.assertIn("def _agent_want_token", src)

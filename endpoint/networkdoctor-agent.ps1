@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -442,11 +442,60 @@ function Scan-Rogue {
             Health-Row "rogue_program" $sev "$($p.Name)  ($exe)" (($why -join "; ") + " [score $score]")
             if ($sev -eq "critical") { Sync-Http }     # do not wait for the next cycle to tell the app
         }
+        $beacon = $false
+        foreach ($c in @($conns[[int]$p.ProcessId])) { if ($c -and ($knownIps -notcontains $c[0])) { $beacon = $true; break } }
         if ($score -gt 0) {
-            $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why }
+            $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why; Beacon = $beacon; Pid = [int]$p.ProcessId }
         }
     }
+    # 2.3.6: auto-containment. A PC that shows the find.exe shape (a high score AND a live call out to an
+    # unknown outside address) is cut off from the INTERNET at once - LAN kept, so IT still reaches it - and
+    # the kill is reported + pushed to the phone with an undo. Off by default; IT turns it on from Network
+    # Doctor (want\netshield). One signal never triggers it; it needs score >= 6 together with a beacon, the
+    # exact shape find.exe had (score 13 + 46.8.127.244). Nothing is deleted.
+    Contain-IfBreached $found
     return $found
+}
+
+function NetShield-Wanted {
+    # IT switched auto-containment ON from Network Doctor (a want\netshield\<pc>.txt or \ALL.txt token).
+    # Off unless that token exists, so a PC never isolates itself unless IT asked for the feature.
+    if (Want "netshield") { Set-Content -LiteralPath (Join-Path $local "netshield.on") -Value "1" -Encoding ASCII }
+    if (Want "netshield-off") { Remove-Item -LiteralPath (Join-Path $local "netshield.on") -Force -ErrorAction SilentlyContinue }
+    return (Test-Path -LiteralPath (Join-Path $local "netshield.on"))
+}
+
+function Contain-IfBreached($found) {
+    try {
+        if (-not (NetShield-Wanted)) { return }
+        $hit = @($found | Where-Object { $_.Score -ge 6 -and $_.Beacon }) | Sort-Object Score -Descending | Select-Object -First 1
+        if (-not $hit) { return }
+        $stamp = Join-Path $local "contained.txt"
+        $already = ""
+        try { if (Test-Path -LiteralPath $stamp) { $already = (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } } catch {}
+        if ($already -eq "on") { return }          # already contained - do not re-apply every cycle
+        # Block OUTBOUND internet, keep the LAN: allow the private ranges, drop everything else outbound.
+        netsh advfirewall firewall delete rule name="NetworkDoctor Quarantine" 2>$null | Out-Null
+        netsh advfirewall firewall add rule name="NetworkDoctor Quarantine" dir=out action=allow remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8 2>$null | Out-Null
+        netsh advfirewall firewall add rule name="NetworkDoctor Quarantine" dir=out action=block remoteip=0.0.0.0/0 2>$null | Out-Null
+        # Stop the offending process too (its file, not the PC).
+        try { Stop-Process -Id $hit.Pid -Force -ErrorAction SilentlyContinue } catch {}
+        Set-Content -LiteralPath $stamp -Value "on" -Encoding ASCII
+        $msg = "QUARANTINED this PC's internet: $($hit.Name) (score $($hit.Score)) was calling out. LAN kept so IT can still reach it. Undo from Network Doctor."
+        Health-Row "contained" "critical" "Auto-containment" $msg
+        Sync-Http
+    } catch {}
+}
+
+function Lift-Containment {
+    # IT cleared the PC from Network Doctor (want\uncontain) -> remove the block and clear the stamp.
+    try {
+        if (-not (Want "uncontain")) { return }
+        netsh advfirewall firewall delete rule name="NetworkDoctor Quarantine" 2>$null | Out-Null
+        Remove-Item -LiteralPath (Join-Path $local "contained.txt") -Force -ErrorAction SilentlyContinue
+        Health-Row "contained" "ok" "Auto-containment" "Internet restored on this PC by IT."
+        Sync-Http
+    } catch {}
 }
 
 function Write-SelfReport {
@@ -594,14 +643,24 @@ function Evacuate-Data {
 }
 
 function Want($what) {
-    # The app asks a PC to do something by putting a file in the share; the agent only READS it (a PC that
-    # cannot write to the share can still be asked). A local stamp stops it repeating until IT asks again.
-    if (-not $Central) { return $false }
-    $flag = Join-Path $Central "want\$what\$pc.txt"
-    if (-not (Test-Path -LiteralPath $flag)) { return $false }
-    $stamp = Join-Path $local "want-$what.txt"
+    # The app asks a PC to do a job (ramtest, evacuate, netshield, uncontain...). It can come two ways:
+    #   1. a token file in the share  <central>\want\<what>\<pc>.txt  (works when the share is reachable), or
+    #   2. the app's LAN port  GET /api/agent-want?pc=<pc>&what=<what>  -> {"when":"<ticks or stamp>"} (the route
+    #      that works when the share does not - which here it never does; this is how uncontain reliably arrives).
+    # A local stamp (the job's own timestamp) stops it repeating until IT asks again.
     $when = ""
-    try { $when = (Get-Item -LiteralPath $flag).LastWriteTimeUtc.Ticks.ToString() } catch { return $false }
+    if ($Central) {
+        $flag = Join-Path $Central "want\$what\$pc.txt"
+        try { if (Test-Path -LiteralPath $flag) { $when = (Get-Item -LiteralPath $flag).LastWriteTimeUtc.Ticks.ToString() } } catch {}
+    }
+    if (-not $when -and $RepKey -and $RepUrls) {
+        foreach ($u in $RepUrls) {
+            $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=" + [uri]::EscapeDataString($what))
+            if ($body -and $body -match '"when"\s*:\s*"([^"]+)"') { $when = $Matches[1]; break }
+        }
+    }
+    if (-not $when) { return $false }
+    $stamp = Join-Path $local "want-$what.txt"
     $done = ""
     try { if (Test-Path -LiteralPath $stamp) { $done = (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } } catch {}
     if ($done -eq $when) { return $false }
@@ -1468,6 +1527,7 @@ while ($true) {
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
+    if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
     if ($tick % 100 -eq 0) { [void](Scan-Rogue) }         # every ~5 min: is something hiding on this PC
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day

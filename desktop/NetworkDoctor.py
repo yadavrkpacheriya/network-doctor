@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.5"
+VERSION = "7.6"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5017,6 +5017,31 @@ class App(tk.Tk):
     AUTO_FIX_AFTER = 1
     POLL_BUDGET = 40        # max queue messages handled per 100ms UI tick (keeps the window responsive)
 
+    def _agent_want_jobs(self):
+        return self._settings().setdefault("agent_wants", {})   # {pc_upper: {what: token}}
+
+    def _agent_want_token(self, pc, what):
+        """Serve a queued job to the agent over the LAN port. Returns a token string (so the agent runs it once)
+        or None. A job cleared by IT returns None, which is how 'uncontain' and 'netshield off' reach the PC."""
+        if not pc or not what:
+            return None
+        jobs = self._agent_want_jobs().get(str(pc).upper()) or {}
+        return jobs.get(what)
+
+    def queue_agent_want(self, pc, what, on=True):
+        """Queue (on=True) or clear (on=False) a job for one PC (or 'ALL'). Used for auto-containment control:
+        netshield on/off and uncontain. Stored in settings so it survives a restart and is served over
+        /api/agent-want."""
+        import time as _t
+        jobs = self._agent_want_jobs()
+        key = str(pc).upper()
+        d = jobs.setdefault(key, {})
+        if on:
+            d[what] = str(int(_t.time()))     # a fresh token => the agent runs it once
+        else:
+            d.pop(what, None)
+        self._save_settings()
+
     def _refresh_trusted_router_macs(self):
         """Tell the live monitor which MACs are legitimate network equipment (managed switches / APs), so a
         switch that answers ARP for the router IP is never flagged as ARP spoofing / a hacking tool. Taken
@@ -6534,7 +6559,7 @@ class App(tk.Tk):
             store = self._settings().setdefault("share", {})
             self.share = SH.ShareServer(APP, VERSION, self._snapshot, self._remote_cmd, store, self._save_settings,
                                         report_fn=lambda client, data: self.q.put(("pc_report", client, data)),
-                                        auth=getattr(self, "accounts", None), agent_fn=self._agent_drop)
+                                        auth=getattr(self, "accounts", None), agent_fn=self._agent_drop, want_fn=self._agent_want_token)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
             self._save_settings()
             if not self.share.start():

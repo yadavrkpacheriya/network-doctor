@@ -58,8 +58,9 @@ class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
     def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None,
-                 agent_fn=None):
+                 agent_fn=None, want_fn=None):
         self.agent_fn = agent_fn        # (name, offset, replace, body) -> (status, answer); None = not offered
+        self.want_fn = want_fn          # (pc, what) -> token-or-None; queued agent jobs over the LAN port
         self.app_name, self.version = app_name, version
         self.snapshot_fn, self.command_fn = snapshot_fn, command_fn
         self.auth = auth  # nd_auth.Accounts (Pro): sign-in + per-action roles. None = no accounts (old behaviour)
@@ -231,6 +232,8 @@ class ShareServer:
                 return self._agent(h, client)
             if path == "/api/agent-dist" and method == "GET":
                 return self._agent_dist(h, client)
+            if path == "/api/agent-want" and method == "GET":
+                return self._agent_want(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
             if not self._authorised(h):
@@ -408,6 +411,26 @@ class ShareServer:
         if text is None:
             return self._send(h, 404, {"error": "no such file"})
         return self._send_file(h, want, text, "application/octet-stream")
+
+    def _agent_want(self, h, client):
+        """A PC agent asks whether IT has queued a job for it (netshield on/off, uncontain, ...). LAN only +
+        report key, same gate as a report upload. Answers {"when":"<token>"} when a job is pending for this PC,
+        or {} when none. `want_fn(pc, what) -> token-or-None` is provided by the app. This is the reliable
+        channel for auto-containment control, since the Windows share has never worked here."""
+        key = h.headers.get("X-ND-Report", "")
+        if not self.want_fn or not _lan_only(client) or not key \
+                or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            return self._send(h, 403, {"error": "not accepted"})
+        from urllib.parse import parse_qs, urlsplit
+        q = parse_qs(urlsplit(h.path).query)
+        pc = (q.get("pc") or [""])[0]
+        what = (q.get("what") or [""])[0]
+        token = None
+        try:
+            token = self.want_fn(pc, what)
+        except Exception:  # noqa: BLE001
+            token = None
+        return self._send(h, 200, {"when": token} if token else {})
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised

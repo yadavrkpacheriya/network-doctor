@@ -1527,3 +1527,18 @@ starts. A genuine impostor still fires. Tests: TrustedSwitchIsNotArpSpoofing (3)
 NOTE: harden the ES216G itself (loop protection / storm control) - a flat net with cameras+PCs on one
 switch is the likely root of the earlier "everything slow / woke up late" lag.
 
+## 2026-12-01 19:35 - auto-containment of a breached PC (app 7.6 / agent 2.3.6)
+Rakesh: "if breach occurs again can agent quarantine the PC / save the network" - was NO, now built.
+Agent Contain-IfBreached (called at the end of Scan-Rogue): if a rogue scores >= 6 AND beacons to an
+unknown external IP (the find.exe shape: score 13 + 46.8.127.244), it blocks OUTBOUND internet via Windows
+Firewall (allow private ranges, block 0.0.0.0/0), stops the process, stamps contained.txt, Health-Row
+"contained" critical + Sync-Http. SAFETY: OFF by default (needs a netshield want-token), needs BOTH signals,
+keeps the LAN, deletes nothing, idempotent (contained.txt stops re-apply), $knownIps excluded from beacon.
+Lift-Containment (want "uncontain") removes the rule. Control travels over the LAN port, not the dead share:
+new GET /api/agent-want (LAN + report key); app queue_agent_want/_agent_want_token store jobs in
+settings["agent_wants"]; agent Want() now reads HTTP too. Tests: AutoContainmentIsSafeAndUndoable (7) +
+ContainmentControlTravelsOverTheLanPort (4). 1489 pass, selftest 0.
+STILL TO DO (UI): a desktop/phone button to turn netshield on per-PC and an Approve/Undo on the contained
+alert - the backend (queue_agent_want) is ready; only the button is missing. The contained Health-Row
+already pushes to the phone via the 7.4 serious-alert push.
+
