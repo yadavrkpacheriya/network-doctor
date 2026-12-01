@@ -1,0 +1,197 @@
+<#
+  Network Doctor - Breach fix (contained, reversible)
+  --------------------------------------------------------------------------------------------------
+  Runs AFTER nd-incident-check. It cuts the intruder off, stops it, removes what restarts it, and puts
+  its files in quarantine - and it can all be undone, because:
+
+    * nothing is deleted. Files are MOVED to C:\ProgramData\NetworkDoctor\quarantine\<date>\.
+    * every change is written to an undo file next to the report, so a mistake can be put back.
+    * only these places are ever touched: ProgramData, AppData, Temp, Users\Public, and a drive root.
+      C:\Windows and C:\Program Files are never touched by this script, whatever is found there.
+    * nothing happens until you type YES. Run it with -WhatIf to see the plan and change nothing.
+
+  Built 1 Dec 2026 for RAHUL's PC: find.exe from C:\ProgramData\VirtuContainer-<guid>\, its file deleted
+  from disk while running, 0% CPU but a TLS session held open to 46.8.127.244:443 in Amsterdam.
+
+  What this CANNOT do, said plainly: it cannot prove a PC is clean afterwards. Something that deleted its
+  own file may have left more behind than any script can find. For a PC that holds accounts data, the only
+  certain answer is to copy the data off and rebuild Windows from clean media. This buys you a safe PC to
+  work on today and the evidence to decide that.
+#>
+[CmdletBinding()]
+# NB: not $Pid - PowerShell owns that name and assigning it fails at launch.
+param([switch]$WhatIf, [int[]]$TargetPid = @(), [string[]]$Block = @())
+
+$ErrorActionPreference = "SilentlyContinue"
+$ProgressPreference = "SilentlyContinue"
+$stamp = Get-Date -Format "yyyyMMdd-HHmm"
+$report = Join-Path $PSScriptRoot ("breachfix-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
+$undo = Join-Path $PSScriptRoot ("undo-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
+$quar = Join-Path $env:ProgramData ("NetworkDoctor\quarantine\" + $stamp)
+$log = New-Object System.Collections.ArrayList
+$undoLines = New-Object System.Collections.ArrayList
+
+function W($t, $c = "Gray") { [void]$log.Add($t); Write-Host $t -ForegroundColor $c }
+function H($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "DarkGray" }
+function U($t) { [void]$undoLines.Add($t) }
+
+# Only these places. A path outside them is reported and left alone, always.
+$SAFE = @("$env:ProgramData", "$env:LOCALAPPDATA", "$env:APPDATA",
+          "$env:TEMP", "$env:windir\Temp", "C:\Users\Public")
+function In-Scope($path) {
+    if (-not $path) { return $false }
+    foreach ($s in $SAFE) { if ($path -like ($s + "\*")) { return $true } }
+    return ($path -match '^[A-Za-z]:\\[^\\]+\.(exe|dll|ps1|bat|vbs|js)$')   # dropped at a drive root
+}
+function Never-Touch($path) {
+    return ($path -match '^[A-Za-z]:\\Windows\\' -or $path -match '^[A-Za-z]:\\Program Files')
+}
+
+W "Network Doctor - breach fix"
+W "PC   : $env:COMPUTERNAME"
+W "When : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+if ($WhatIf) { W "MODE : plan only - nothing on this PC will be changed" "Yellow" }
+
+# ---------------------------------------------------------------- 1. what is there
+H "1 of 6 - what is running from a place programs do not normally live"
+$bad = @()
+foreach ($p in @(Get-CimInstance Win32_Process)) {
+    $exe = $p.ExecutablePath
+    if (-not (In-Scope $exe) -or (Never-Touch $exe)) { continue }
+    $gone = -not (Test-Path -LiteralPath $exe)
+    $conns = @(Get-NetTCPConnection -OwningProcess $p.ProcessId -State Established)
+    $bad += [pscustomobject]@{ Pid = $p.ProcessId; Name = $p.Name; Path = $exe; Gone = $gone
+                               Conns = $conns; Dir = (Split-Path -Parent $exe) }
+}
+foreach ($pidWanted in $TargetPid) {
+    if ($bad.Pid -notcontains $pidWanted) {
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$pidWanted"
+        if ($p) { $bad += [pscustomobject]@{ Pid = $p.ProcessId; Name = $p.Name; Path = $p.ExecutablePath
+                                             Gone = (-not (Test-Path -LiteralPath $p.ExecutablePath))
+                                             Conns = @(Get-NetTCPConnection -OwningProcess $p.ProcessId -State Established)
+                                             Dir = (Split-Path -Parent $p.ExecutablePath) } }
+    }
+}
+if (-not $bad) { W "  nothing found" "Green" }
+foreach ($b in $bad) {
+    W ("  PID {0}  {1}" -f $b.Pid, $b.Name) "Yellow"
+    W ("     path : " + $b.Path)
+    if ($b.Gone) { W "     *** its file is GONE from disk while it is still running" "Red" }
+    foreach ($c in $b.Conns) { W ("     talks to : {0}:{1}" -f $c.RemoteAddress, $c.RemotePort) "Red" }
+}
+
+H "2 of 6 - what would start it again"
+$tasks = @(Get-ScheduledTask | Where-Object {
+    ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -match
+    'ProgramData\\[^\\]*-[0-9a-f]{8}|VirtuContainer|\\AppData\\|\\Temp\\' })
+foreach ($t in $tasks) { W ("  task    : {0}{1}  ->  {2}" -f $t.TaskPath, $t.TaskName, ($t.Actions[0].Execute)) "Yellow" }
+$svcs = @(Get-CimInstance Win32_Service | Where-Object { (In-Scope ($_.PathName -replace '^"|".*$','')) })
+foreach ($s in $svcs) { W ("  service : {0}  ->  {1}" -f $s.Name, $s.PathName) "Yellow" }
+$runHits = @()
+foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+                 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run',
+                 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
+                 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce')) {
+    $v = Get-ItemProperty -Path $k
+    if (-not $v) { continue }
+    $v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object {
+        $val = [string]$_.Value
+        if ((In-Scope ($val -replace '^"|".*$','')) -and -not (Never-Touch $val)) {
+            $runHits += [pscustomobject]@{ Key = $k; Name = $_.Name; Value = $val }
+            W ("  run key : {0}\{1} = {2}" -f $k, $_.Name, $val) "Yellow"
+        }
+    }
+}
+$folders = @(Get-ChildItem "$env:ProgramData" -Directory -Force |
+             Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match 'VirtuContainer' })
+foreach ($f in $folders) { W ("  folder  : " + $f.FullName) "Yellow" }
+if (-not ($tasks -or $svcs -or $runHits -or $folders)) { W "  nothing found" "Green" }
+
+$ips = @()
+foreach ($b in $bad) { foreach ($c in $b.Conns) { if ($c.RemoteAddress -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|0\.0\.0\.0|::)') { $ips += $c.RemoteAddress } } }
+$ips = @($ips + $Block | Select-Object -Unique | Where-Object { $_ })
+
+# ---------------------------------------------------------------- the one question
+if (-not $bad -and -not $tasks -and -not $svcs -and -not $runHits -and -not $folders) {
+    W ""; W "  Nothing to do on this PC." "Green"
+    $log | Set-Content -LiteralPath $report -Encoding UTF8
+    return
+}
+W ""
+W "  Everything above would be: cut off from the internet, stopped, un-registered, and MOVED to" "Yellow"
+W "  $quar" "Yellow"
+W "  Nothing is deleted, and $undo records how to put it all back." "Yellow"
+if ($WhatIf) { W ""; W "  -WhatIf: stopping here, nothing changed." "Yellow"; $log | Set-Content -LiteralPath $report -Encoding UTF8; return }
+W ""
+$ans = Read-Host "  Type YES to go ahead"
+if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; $log | Set-Content -LiteralPath $report -Encoding UTF8; return }
+
+# ---------------------------------------------------------------- 3. cut the line first
+H "3 of 6 - blocking its connections"
+foreach ($ip in $ips) {
+    $rule = "ND-breach-$stamp-$ip"
+    netsh advfirewall firewall add rule name="$rule" dir=out action=block remoteip=$ip | Out-Null
+    netsh advfirewall firewall add rule name="$rule-in" dir=in action=block remoteip=$ip | Out-Null
+    U "netsh advfirewall firewall delete rule name=`"$rule`""
+    U "netsh advfirewall firewall delete rule name=`"$rule-in`""
+    W ("  blocked " + $ip) "Green"
+}
+if (-not $ips) { W "  no outside addresses to block" }
+
+H "4 of 6 - stopping it"
+foreach ($b in $bad) {
+    Stop-Process -Id $b.Pid -Force
+    W ("  stopped PID {0} ({1})" -f $b.Pid, $b.Name) "Green"
+}
+
+H "5 of 6 - removing what would start it again"
+New-Item -ItemType Directory -Force -Path $quar | Out-Null
+foreach ($t in $tasks) {
+    $x = Join-Path $quar ("task-" + $t.TaskName + ".xml")
+    Export-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath | Set-Content -LiteralPath $x -Encoding UTF8
+    Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false
+    U "schtasks /Create /TN `"$($t.TaskPath)$($t.TaskName)`" /XML `"$x`""
+    W ("  removed task " + $t.TaskName + "  (saved as " + $x + ")") "Green"
+}
+foreach ($s in $svcs) {
+    U "sc.exe create $($s.Name) binPath= `"$($s.PathName)`" start= $($s.StartMode)"
+    Stop-Service -Name $s.Name -Force
+    sc.exe delete $s.Name | Out-Null
+    W ("  removed service " + $s.Name) "Green"
+}
+foreach ($r in $runHits) {
+    U "reg add `"$($r.Key -replace '^HK(CU|LM):','HKEY_' + $(if($r.Key -like 'HKCU*'){'CURRENT_USER'}else{'LOCAL_MACHINE'}))`" /v `"$($r.Name)`" /d `"$($r.Value)`" /f"
+    Remove-ItemProperty -Path $r.Key -Name $r.Name
+    W ("  removed run key " + $r.Name) "Green"
+}
+foreach ($f in $folders) {
+    if (Never-Touch $f.FullName) { W ("  REFUSING to touch " + $f.FullName) "Red"; continue }
+    $dst = Join-Path $quar $f.Name
+    Move-Item -LiteralPath $f.FullName -Destination $dst -Force
+    U "Move-Item -LiteralPath `"$dst`" -Destination `"$($f.FullName)`""
+    W ("  quarantined " + $f.FullName + "  ->  " + $dst) "Green"
+}
+
+H "6 of 6 - a full virus scan, and what is left for you"
+if (Get-Command Start-MpScan -ErrorAction SilentlyContinue) {
+    Start-MpScan -ScanType FullScan -AsJob | Out-Null
+    W "  Windows Defender full scan started in the background" "Green"
+}
+$sophos = "C:\Program Files\Sophos\Sophos Anti-Virus\SAV32CLI.exe"
+if (Test-Path $sophos) { W "  Sophos is installed - start a full scan from its own window too" "Yellow" }
+W ""
+W "  Still yours to do, and none of it is optional:" "Yellow"
+W "   1. Change every password typed on this PC - ERP, e-mail, banking, Tally. Assume they were read."
+W "   2. Keep this PC off the network until the scan is clean."
+W "   3. Send $report and $quar to whoever handles your security, and to Sophos - they missed this."
+W "   4. For a PC holding accounts data: copy the data off and rebuild Windows. A script cannot prove"
+W "      a PC is clean after something deleted its own file. This made it safe to use today; it did"
+W "      not make it provably clean."
+W ""
+W "  To undo everything this script did: the commands are in $undo" "Green"
+
+$log | Set-Content -LiteralPath $report -Encoding UTF8
+$undoLines | Set-Content -LiteralPath $undo -Encoding UTF8
+Write-Host ""
+Write-Host "  Report: $report" -ForegroundColor Green
+Write-Host "  Undo  : $undo" -ForegroundColor Green

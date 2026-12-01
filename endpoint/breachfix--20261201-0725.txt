@@ -1,0 +1,8 @@
+Network Doctor - breach fix
+PC   : 
+When : 2026-12-01 07:25:25
+MODE : plan only - nothing on this PC will be changed
+  nothing found
+  nothing found
+
+  Nothing to do on this PC.

@@ -143,9 +143,82 @@ class IncidentCheck(unittest.TestCase):
         self.assertIn("schtasks /Run", c)
 
 
+
+
+class BreachFix(unittest.TestCase):
+    """The pen-drive fix for the 1 Dec intrusion. It changes a PC, so its limits are the tests."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "nd-breach-fix.ps1"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def test_it_never_uses_the_reserved_pid_variable(self):
+        # $Pid is PowerShell's own; assigning it makes the script fail the moment it starts
+        self.assertNotRegex(self.s, r"param\([^)]*\$Pid\b")
+        self.assertIn("$TargetPid", self.s)
+
+    def test_nothing_is_deleted_only_moved_to_quarantine(self):
+        self.assertNotIn("Remove-Item -", self.s)
+        self.assertIn("Move-Item -LiteralPath", self.s)
+        self.assertIn("quarantine", self.s)
+
+    def test_windows_and_program_files_are_refused(self):
+        self.assertIn("function Never-Touch", self.s)
+        self.assertIn(r"^[A-Za-z]:\\Windows\\", self.s)
+        self.assertIn("Program Files", self.s)
+        body = self.s[self.s.index("foreach ($f in $folders) {", self.s.index("5 of 6")):]
+        self.assertIn("REFUSING to touch", body[:400])
+
+    def test_it_only_looks_inside_the_places_a_dropper_uses(self):
+        safe = self.s[self.s.index("$SAFE = @("):self.s.index("function In-Scope")]
+        for place in ("ProgramData", "LOCALAPPDATA", "APPDATA", "TEMP", "Users\\Public"):
+            self.assertIn(place, safe)
+
+    def test_it_asks_before_changing_anything(self):
+        ask = self.s.index('Read-Host "  Type YES to go ahead"')
+        for change in ("Stop-Process -Id $b.Pid", "Unregister-ScheduledTask", "sc.exe delete",
+                       "Remove-ItemProperty", "Move-Item -LiteralPath $f.FullName"):
+            self.assertLess(ask, self.s.index(change), f"{change} runs before the question")
+
+    def test_a_plan_run_changes_nothing(self):
+        self.assertIn("if ($WhatIf)", self.s)
+        plan = self.s.index("-WhatIf: stopping here")
+        self.assertLess(plan, self.s.index("netsh advfirewall firewall add rule"))
+
+    def test_it_cuts_the_connection_before_it_stops_the_process(self):
+        self.assertLess(self.s.index("3 of 6 - blocking"), self.s.index("4 of 6 - stopping"))
+
+    def test_it_writes_an_undo_file(self):
+        self.assertIn("undo-", self.s)
+        self.assertIn("Set-Content -LiteralPath $undo", self.s)
+        for restore in ("schtasks /Create", "sc.exe create", "reg add", "Move-Item -LiteralPath `\"$dst`\""):
+            self.assertIn(restore, self.s)
+
+    def test_it_admits_what_it_cannot_do(self):
+        low = self.s.lower()
+        self.assertIn("cannot prove", low)
+        self.assertIn("rebuild", low)
+
+    def test_the_private_network_is_not_blocked_by_accident(self):
+        self.assertIn("192\\.168\\.", self.s)       # office addresses are excluded from the firewall block
+
+    def test_the_launcher_offers_a_plan_mode(self):
+        with open(os.path.join(self.d, "nd-breach-fix.cmd"), encoding="utf-8") as f:
+            c = f.read()
+        self.assertIn("/plan", c)
+        self.assertIn("-WhatIf", c)
+
+    def test_the_readme_puts_the_check_before_the_fix(self):
+        with open(os.path.join(self.d, "README-PENDRIVE.txt"), encoding="utf-8") as f:
+            r = f.read()
+        self.assertLess(r.index("nd-incident-check.cmd"), r.index("nd-breach-fix.cmd"))
+        self.assertIn("UNPLUG THE NETWORK CABLE FIRST", r)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (Shipped, Guards, Parses, IncidentCheck):
+    for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

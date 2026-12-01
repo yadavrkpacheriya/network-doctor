@@ -1,3 +1,16 @@
+## Pen-drive breach toolkit (1 Dec)
+
+endpoint/ is now a complete pen-drive kit with README-PENDRIVE.txt: nd-incident-check (read-only),
+nd-breach-fix (+ /plan = -WhatIf), update-agent-now, install-agent, disk-rescue.
+nd-breach-fix: blocks the C2 addresses, stops the process, un-registers tasks/services/run keys and MOVES
+folders to C:\ProgramData\NetworkDoctor\quarantine\<stamp>\. Nothing is deleted; undo-<PC>-<stamp>.txt
+holds the commands to put every change back. Scope is ProgramData/AppData/Temp/Users\Public/drive root
+only; C:\Windows and C:\Program Files are refused by Never-Touch. Nothing runs before the typed YES.
+Caught before shipping: the param was $Pid, which PowerShell owns - the script would have died at launch.
+Now $TargetPid, with a test.
+It tells the user plainly it cannot prove a PC clean and that an accounts PC should be rebuilt.
+Tests: tests/test_diskrescue_script.py::BreachFix (12).
+
 ## Pen-drive incident tools (1 Dec)
 
 Rakesh could not paste commands onto the compromised PC without the network he had just been told to unplug.
