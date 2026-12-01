@@ -30,7 +30,9 @@ $quarRoot = Join-Path $env:ProgramData "NetworkDoctor\quarantine"
 if (Test-Path $quarRoot) {
     foreach ($d in (Get-ChildItem $quarRoot -Directory -Recurse -Depth 1)) {
         $n = ($d.Name -split '-')[0]
-        if ($n -and $n.Length -gt 3 -and $SUSPECT -notcontains $n) { $SUSPECT += $n }
+        # skip the quarantine's own date folders (20261201) and anything purely numeric - they match
+        # dates in filenames and would drag in unrelated lines
+        if ($n -and $n.Length -gt 3 -and $n -notmatch '^\d+$' -and $SUSPECT -notcontains $n) { $SUSPECT += $n }
     }
 }
 

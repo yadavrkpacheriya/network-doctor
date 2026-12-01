@@ -432,6 +432,10 @@ class EvidenceCollector(unittest.TestCase):
         self.assertIn("$quarRoot", self.ps)
         self.assertIn("$SUSPECT += $n", self.ps)
 
+    def test_it_does_not_learn_a_date_as_a_suspect_name(self):
+        # the quarantine folders are named 20261201-1400; that matched dates inside unrelated filenames
+        self.assertIn("$n -notmatch '^\\d+$'", self.ps)
+
     def test_it_states_that_byte_counts_do_not_exist(self):
         low = self.ps.lower()
         self.assertIn("never how many bytes", low)
