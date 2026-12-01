@@ -23,6 +23,9 @@ Key decisions:
   number is the one mistake that cannot be undone.
 - No pretending: a disk with no size is stated as unreachable by any software, with the lab/warranty route.
 
+Also `endpoint/disk-rescue.ps1` + `disk-rescue.cmd` - the same four steps as a standalone pen-drive tool
+for a PC with no Network Doctor (self-elevates, menu-driven, same serial gate); `tests/test_diskrescue_script.py`.
+
 Next: nothing pending in the app. Waiting on Rakesh: whether the drive appears after the power-only rebuild
 on a different SATA port.
 
