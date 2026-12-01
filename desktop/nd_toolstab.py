@@ -21,6 +21,7 @@ import nd_plugins
 import nd_snmp
 import nd_passkey as PK
 import nd_pchealth as PH
+import nd_progress as PG
 import nd_rescue as RES
 import nd_carve as CRV
 import nd_tabs
@@ -2116,7 +2117,15 @@ class ToolsTab:
             else:
                 jobs.pop(key, None)
         note = ("   Waiting for: " + "; ".join(waiting)) if waiting else ""
-        self.var_pch.set(PH.summary(issues) + note)
+        # A clean that is running now, with the step it is on and what is left (Rakesh, 1 Dec).
+        live = ""
+        try:
+            now = time.time()
+            lines = [PG.summary(p, now) for p in PG.read_all(folder, now)]
+            live = "   " + "   |   ".join([x for x in lines if x][:3])
+        except Exception:  # noqa: BLE001
+            live = ""
+        self.var_pch.set(PH.summary(issues) + note + (live if live.strip() else ""))
 
     def _pchealth_job(self, job):
         """Ask the selected PC's agent to do a job it cannot be told to do any other way: Windows' own memory

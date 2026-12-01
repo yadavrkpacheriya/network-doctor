@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.0.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.1.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -143,7 +143,7 @@ function Sync-Http {
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^(pc-.+\.json|(conn|leak|auth|key|health)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -702,7 +702,82 @@ if ($Mode -eq "fix") {
     $StatusDir = Join-Path $env:ProgramData "NetworkDoctor"
     try { if (-not (Test-Path $StatusDir)) { New-Item -ItemType Directory -Path $StatusDir -Force | Out-Null } } catch {}
     $StatusFile = Join-Path $StatusDir "fix-status.txt"
-    function Set-Status($line) { try { Set-Content -LiteralPath $StatusFile -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch {} }
+    # Rakesh, 1 Dec: "show live process of pc cleaning and how much time needed more for finish everything".
+    # Every step is numbered and timed, so the window on the PC and the app both say where it is and what is
+    # left. The times come from THIS PC's last run when there was one (saved below), never from an average of
+    # other people's PCs.
+    $FixPlan = [ordered]@{
+        "starting" = 2; "Temporary files" = 45; "Internet cache" = 25; "Crash dumps" = 5
+        "Chrome cache" = 30; "Edge cache" = 20; "Windows temp" = 40; "Windows Update leftovers" = 60
+        "Prefetch" = 5; "Windows disk cleanup" = 120; "Checking Windows health" = 90
+        "Repairing Windows (this can take 15-30 min)" = 1200; "Emptying Recycle Bin" = 15
+        "Flushing DNS" = 2; "Updating details" = 20
+    }
+    $HistFile = Join-Path $StatusDir "fix-times.json"
+    $FixHist = @{}
+    try { if (Test-Path $HistFile) { (Get-Content -LiteralPath $HistFile -Raw | ConvertFrom-Json).PSObject.Properties |
+          ForEach-Object { $FixHist[$_.Name] = [double]$_.Value } } } catch {}
+    $FixRun = @{}                      # what each step costs THIS time, saved at the end for the next run
+    $script:FixLabel = "starting"; $script:FixStepAt = Get-Date
+    $ProgFile = Join-Path $local ("prog-" + $pc + ".json")
+
+    function Fix-Left($label, $inStep) {
+        $keys = @($FixPlan.Keys); $i = $keys.IndexOf($label)
+        if ($i -lt 0) { return $null }
+        $left = 0.0
+        for ($j = $i; $j -lt $keys.Count; $j++) {
+            $k = $keys[$j]
+            $typ = if ($FixHist.ContainsKey($k)) { [double]$FixHist[$k] } else { [double]$FixPlan[$k] }
+            if ($j -eq $i) { $left += [math]::Max(0, $typ - $inStep) } else { $left += $typ }
+        }
+        return [int]$left
+    }
+
+    function Fix-Human($secs) {
+        if ($secs -eq $null) { return "" }
+        if ($secs -lt 45) { return "less than a minute left" }
+        if ($secs -lt 90) { return "about a minute left" }
+        if ($secs -lt 3600) { return "about $([math]::Round($secs / 60)) min left" }
+        return "about $([math]::Round($secs / 3600, 1)) hours left"
+    }
+
+    function Set-Status($line) {
+        $parts = $line -split '\|', 2
+        $state = $parts[0]
+        $label = if ($parts.Count -gt 1) { $parts[1] } else { "" }
+        $note = ""
+        $keys = @($FixPlan.Keys)
+        if ($state -eq "RUNNING" -and $keys -contains $label) {
+            if ($label -ne $script:FixLabel) {       # a step just ended: remember what it really cost
+                $spent = [math]::Round(((Get-Date) - $script:FixStepAt).TotalSeconds, 1)
+                if ($keys -contains $script:FixLabel) { $FixRun[$script:FixLabel] = $spent }
+                $script:FixLabel = $label; $script:FixStepAt = Get-Date
+            }
+            $inStep = ((Get-Date) - $script:FixStepAt).TotalSeconds
+            $n = $keys.IndexOf($label) + 1
+            $left = Fix-Left $label $inStep
+            $note = "step $n of $($keys.Count)  -  $(Fix-Human $left)"
+            $line = "$state|$label|$note"
+            try {
+                $j = @{ pc = $pc; state = "RUNNING"; label = $label; step = $n; total = $keys.Count
+                        in_step = [int]$inStep; left = $left; history = $FixHist
+                        updated = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress
+                Set-Content -LiteralPath $ProgFile -Value $j -Encoding ASCII -ErrorAction SilentlyContinue
+            } catch {}
+        } elseif ($state -eq "DONE" -or $state -eq "FAILED") {
+            try {
+                if ($keys -contains $script:FixLabel) {
+                    $FixRun[$script:FixLabel] = [math]::Round(((Get-Date) - $script:FixStepAt).TotalSeconds, 1)
+                }
+                ($FixRun | ConvertTo-Json -Compress) | Set-Content -LiteralPath $HistFile -Encoding ASCII -ErrorAction SilentlyContinue
+                $j = @{ pc = $pc; state = $state; label = ""; note = ($parts[1] -replace '\|', ' ')
+                        updated = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress
+                Set-Content -LiteralPath $ProgFile -Value $j -Encoding ASCII -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        try { Set-Content -LiteralPath $StatusFile -Value $line -Encoding ASCII -ErrorAction SilentlyContinue } catch {}
+        try { Sync-Http } catch {}      # so the app sees it move, not only this PC's own window
+    }
     Set-Status "RUNNING|starting"
     Write-Host "`n  Fixing and cleaning this PC... please wait.`n" -ForegroundColor Cyan
     function Purge($path, $label) {

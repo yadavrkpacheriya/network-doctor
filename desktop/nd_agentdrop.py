@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-NAME = re.compile(r"^(pc|conn|leak|auth|key|health)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv)$")
+NAME = re.compile(r"^(pc|prog|conn|leak|auth|key|health)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv)$")
 MAX_PIECE = 512 * 1024              # one request
 MAX_JSON = 256 * 1024
 MAX_CSV = 64 * 1024 * 1024          # one month of one PC is a few MB; 64 MB is a runaway sender

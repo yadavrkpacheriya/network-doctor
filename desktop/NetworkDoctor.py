@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.3"
+VERSION = "6.4"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2253,6 +2253,18 @@ class App(tk.Tk):
         st["passkey_allowed"] = sorted(cur)
         self._save_settings()
         self._pk_cache = None
+
+    def _cleaning_snapshot(self):
+        """Any PC being cleaned right now - which step, and how much longer. Cheap: a few small files."""
+        try:
+            import nd_progress as PG
+            folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+            now = time.time()
+            return [{"pc": p.get("pc", ""), "state": p.get("state", ""), "step": p.get("step"),
+                     "total": p.get("total"), "left": p.get("left"), "text": PG.summary(p, now)}
+                    for p in PG.read_all(folder, now)][:20]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _pchealth_snapshot(self, max_age=120):
         """What every PC's agent has found - drivers, disks, memory, backups - for the phone. Cached, because
@@ -7218,7 +7230,7 @@ class App(tk.Tk):
                          "active_alerts": [dict(v) for v in list(self.alerts_active.values())]},
                 "watch": [{"name": v.get("name"), "ip": v.get("ip"), "down": bool(v.get("down_since")),
                            "rtt": v.get("rtt"), "downs": v.get("downs", 0)} for v in list(self.watch_state.values())],
-                "pchealth": self._pchealth_snapshot()}
+                "pchealth": self._pchealth_snapshot(), "cleaning": self._cleaning_snapshot()}
         snap["checklist"] = list(getattr(self, "_checklist_cache", []))
         alerts = []
         for x in self.alert_log.recent(80):

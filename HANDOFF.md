@@ -1,3 +1,22 @@
+## v6.4 + agent 2.1.0 - live cleaning progress with a real time-left (1 Dec)
+
+Rakesh: "update the agent so it show live process of pc cleaning and how much time needed more for finish
+everything". New desktop/nd_progress.py (TYPICAL step table, step_of/seconds_left/human/line/parse/summary/
+read_all). The agent numbers every step, times it, and writes prog-<PC>.json next to its other reports;
+Sync-Http uploads it and nd_agentdrop accepts the new prog- prefix. Time-left prefers THIS PC's own timings
+from the last run (fix-times.json) over the typical table, and the Windows-repair step is named with its own
+15-30 min range rather than averaged away. A PC that stops writing for 3 min is reported as switched off, not
+left showing a step for ever. Shown on the PC health page and in the phone snapshot ("cleaning").
+fix-launch.cmd still reads the same first two fields, so its window is unaffected.
+
+SECURITY - OPEN, serious: RAHUL's PC (accounts) is compromised. find.exe running from
+C:\ProgramData\VirtuContainer-c4567f6c-5bd7-450e-8242-ba62e8d3c8a6\, its file DELETED from disk while still
+running, 23,351 s CPU since 09:48, established TLS to 46.8.127.244:443 (v20946.vds.first-server.club, FIRST
+SERVER AS200740, Amsterdam). Sophos installed and silent. HKCU/HKLM Run keys clean, so persistence is
+elsewhere (task/service/WMI/startup). Rakesh told to unplug it and hunt persistence. TO BUILD: automatic
+detection of this pattern - a Windows-tool name running from ProgramData/AppData, file missing on disk,
+outbound to a hosting ASN.
+
 ## v6.3 - the 1-file setup says which agent it carries (1 Dec)
 
 Rakesh: "new agent I download from app setup menu is not fixing the pc" (app confirmed on 6.2, so it did

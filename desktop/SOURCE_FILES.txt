@@ -81,3 +81,4 @@ nd_passkey.py
 nd_pchealth.py
 nd_rescue.py
 nd_carve.py
+nd_progress.py
