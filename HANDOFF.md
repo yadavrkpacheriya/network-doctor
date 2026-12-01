@@ -1,6 +1,24 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-12-01 (v5.5 / agent 1.6.0 / mobile 1.50.1)_
+_Last updated: 2026-12-01 (v5.6 / agent 1.7.0 / mobile 1.50.1)_
+
+## Done (v5.6 + agent 1.7.0 — "Fix my PC" no longer fails because the IT share refused a report)
+Rakesh, 1 Dec (photo of RAHUL-ACCOUNTS): "Fix my PC" ran every step - Chrome cache, Windows Update leftovers,
+disk cleanup, Windows health - then printed "Could not finish: Access to the path
+'\\RAKESH-IT\LeakLog\pc-RAHUL-ACCOUNTS.json' is denied". The PC WAS cleaned; only the last step, writing the
+report to the IT PC's share, failed - and it took the whole run down with it (same workgroup/anonymous refusal
+as the agent had, see v4.98).
+- endpoint/networkdoctor-agent.ps1: Dirs/Append/Send-Details went through Out-File with no error handling and
+  $ErrorActionPreference = Stop, so one refused write threw out of the whole fix run. New Write-Report wraps
+  every write; a folder that refuses is remembered ($SendFail), dropped for the rest of the run
+  ($CentralDead), and the local copy under %ProgramData% is still written in full.
+- Fix mode now ends with DONE and, when the report could not be delivered by share OR by the app's LAN port,
+  a NOTE line: "the report could not be sent to the IT PC (...) - the cleaning itself is done".
+  fix-launch.cmd reads the 4th field and prints it.
+- Tests in test_agentdrop.py: the real PowerShell block run against a refused folder (no throw, share dropped,
+  local file complete) and the fix-mode status/launcher wiring. 1242 pass; --selftest ERRORS: 0.
+- REMINDER for him: those PCs still need the NEW 1-file setup (4.98+) once, so they get report.txt and can
+  deliver over the app's port instead of the share.
 
 ## Done (v5.5 — "why live monitor off": a failure that nothing ever reported)
 Rakesh, 1 Dec 09:10, right after the app updated itself 5.3 -> 5.4 (health log: "updating 5.3 -> 5.4" 09:09:27,

@@ -21,8 +21,8 @@ set /a tries=0
 set "LINE="
 if exist "%ST%" set /p LINE=<"%ST%"
 if not "%LINE%"=="%LAST%" (
-    for /f "tokens=1,2,3 delims=|" %%a in ("%LINE%") do (
-        if /I "%%a"=="DONE"   ( echo    Done^!  Freed about %%b MB.  & goto done )
+    for /f "tokens=1,2,3,4 delims=|" %%a in ("%LINE%") do (
+        if /I "%%a"=="DONE"   ( echo    Done^!  Freed about %%b MB.  & if not "%%d"=="" echo    Note: %%d & goto done )
         if /I "%%a"=="FAILED" ( echo    Could not finish: %%b  -  please tell IT.  & goto done )
         if /I "%%a"=="RUNNING" ( echo       - %%b )
     )

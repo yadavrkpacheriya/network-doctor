@@ -254,3 +254,43 @@ class SetupFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShareRefused(unittest.TestCase):
+    """Rakesh, 1 Dec: on RAHUL-ACCOUNTS "Fix my PC" cleaned the PC and then printed "Could not finish: Access
+    to the path '\\\\RAKESH-IT\\LeakLog\\pc-RAHUL-ACCOUNTS.json' is denied". The work had succeeded; only the
+    report delivery failed, and it took the whole run down with it."""
+    AGENT = nd_agent.FILES["networkdoctor-agent.ps1"]
+
+    def test_a_refused_folder_cannot_throw_and_is_dropped_for_the_run(self):
+        exe = "powershell" if os.name == "nt" else shutil.which("pwsh")
+        if not exe:
+            self.skipTest("no PowerShell on this machine")
+        work = tempfile.mkdtemp()
+        script = os.path.join(work, "t.ps1")
+        block = self.AGENT[self.AGENT.index('$SendFail = ""'):self.AGENT.index("function Csv(")]
+        with open(script, "w", encoding="utf-8") as f:
+            f.write('$ErrorActionPreference = "Stop"\n' + block + f'''
+$local = "{os.path.join(work, 'local').replace(chr(92), '/')}"
+New-Item -ItemType Directory -Force -Path $local | Out-Null
+$Central = "{os.path.join(work, 'no-such-share').replace(chr(92), '/')}"
+Append "conn-X-202612.csv" "head" "line1"
+Append "conn-X-202612.csv" "head" "line2"
+[void](Write-Report (Join-Path $local "pc-X.json") '{{"hostname":"X"}}' $false $null)
+"fail=" + [bool]$script:SendFail + " dead=" + [bool]$script:CentralDead + " dirs=" + ((Dirs).Count)
+''')
+        argv = [exe, "-NoProfile"] + (["-ExecutionPolicy", "Bypass"] if os.name == "nt" else []) + ["-File", script]
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)       # it must not throw
+        self.assertIn("fail=True dead=True dirs=1", out.stdout)
+        with open(os.path.join(work, "local", "conn-X-202612.csv"), encoding="utf-8-sig") as f:
+            rows = [ln for ln in f.read().splitlines() if ln.strip()]
+        self.assertEqual(rows, ["head", "line1", "line2"])                 # local copy is complete
+        self.assertTrue(os.path.isfile(os.path.join(work, "local", "pc-X.json")))
+
+    def test_fix_mode_reports_a_failed_delivery_as_a_note_not_a_failure(self):
+        self.assertIn('Set-Status "DONE|$freed|$(Get-Date -Format \'yyyy-MM-dd HH:mm\')|$note"', self.AGENT)
+        self.assertIn("the cleaning itself is done", self.AGENT)
+        cmd = nd_agent.FILES.get("fix-launch.cmd", "")
+        self.assertIn('tokens=1,2,3,4 delims=|', cmd)                      # the launcher shows that note
+        self.assertIn('if not "%%d"=="" echo    Note: %%d', cmd)

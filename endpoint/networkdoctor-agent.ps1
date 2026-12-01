@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.6.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "1.7.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -24,13 +24,33 @@ $user  = $env:USERNAME
 $local = Join-Path $env:ProgramData "NetworkDoctor\agent"
 New-Item -ItemType Directory -Force -Path $local | Out-Null
 $month = Get-Date -f yyyyMM
-function Dirs { @($local, $Central) | Where-Object { $_ } }
-function Append($name, $header, $line) {
-    foreach ($d in Dirs) {
-        $p = Join-Path $d $name
-        if (-not (Test-Path $p)) { $header | Out-File -FilePath $p -Encoding utf8 }
-        $line | Out-File -FilePath $p -Encoding utf8 -Append
+# Where the reports are written. The IT PC's shared folder often refuses another PC - on a workgroup network
+# the writer is an anonymous visitor, and Windows 10/11 turn those away ("Access to the path ... is denied").
+# That must NEVER stop the real work: on RAHUL-ACCOUNTS it made "Fix my PC" print "Could not finish" AFTER it
+# had cleaned the PC (Rakesh, 1 Dec). So a share that refuses is dropped for the rest of the run, remembered
+# in $SendFail, and the reports go home over the app's LAN port instead (Sync-Http below).
+$SendFail = ""
+function Dirs {
+    if ($script:CentralDead) { @($local) } else { @($local, $Central) | Where-Object { $_ } }
+}
+function Note-SendFail($d, $msg) {
+    if ($d -eq $Central) { $script:CentralDead = $true }
+    if (-not $script:SendFail) { $script:SendFail = $msg }
+}
+function Write-Report($path, $text, $append, $header) {
+    $d = Split-Path -Parent $path
+    try {
+        if ($header -and -not (Test-Path $path)) { $header | Out-File -FilePath $path -Encoding utf8 }
+        if ($append) { $text | Out-File -FilePath $path -Encoding utf8 -Append }
+        else { $text | Out-File -FilePath $path -Encoding utf8 -Force }
+        return $true
+    } catch {
+        Note-SendFail $d $_.Exception.Message
+        return $false
     }
+}
+function Append($name, $header, $line) {
+    foreach ($d in Dirs) { [void](Write-Report (Join-Path $d $name) $line $true $header) }
 }
 function Csv($v) { '"' + ("$v" -replace '"', '""') + '"' }
 
@@ -218,7 +238,7 @@ function Send-Details {
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads);
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report') } | ConvertTo-Json -Depth 5
-    foreach ($d in Dirs) { $body | Out-File -FilePath (Join-Path $d "pc-$pc.json") -Encoding utf8 -Force }
+    foreach ($d in Dirs) { [void](Write-Report (Join-Path $d "pc-$pc.json") $body $false $null) }
 }
 
 # ---------- which app uses the network right now (process <-> remote address) ----------
@@ -369,7 +389,14 @@ if ($Mode -eq "fix") {
         $freed = [math]::Round(((Get-PSDrive C).Free - $before)/1MB); if ($freed -lt 0) { $freed = 0 }
         $msg = "PC cleaned and optimised. Freed about $freed MB. If it is still slow, tell IT."
         Write-Host "`n  $msg`n" -ForegroundColor Green
-        Set-Status "DONE|$freed|$(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+        # The PC IS cleaned even when the report could not be delivered - say so instead of "Could not finish".
+        $note = ""
+        if ($script:SendFail -and -not $script:RepGood) {
+            $note = "the report could not be sent to the IT PC (" + ($script:SendFail -replace '\|', '/') +
+                    ") - the cleaning itself is done"
+            Write-Host "  Note: $note" -ForegroundColor Yellow
+        }
+        Set-Status "DONE|$freed|$(Get-Date -Format 'yyyy-MM-dd HH:mm')|$note"
         if ($asSystem) { try { & msg.exe * /TIME:30 $msg } catch {} }             # bonus popup where msg.exe exists
     } catch {
         Set-Status "FAILED|$($_.Exception.Message)"
