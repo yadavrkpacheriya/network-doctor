@@ -1,3 +1,23 @@
+## v6.1 + agent 2.0.0 - the agent was eating the PCs (1 Dec)
+
+Rakesh: "previous agent is making systems too slow memory and cpu usage are reaching around 100".
+
+Root cause (agent 1.9.0): `Invoke-AutoCare` wrote its weekly stamp at the END of the run. Any run that threw,
+or a PC switched off part-way, or a self-update mid-run, left no stamp - so the whole tidy-up (DISM
+StartComponentCleanup, Optimize-Volume on every volume, Repair-Volume scan, Protect-Data) started again 30
+minutes later, for ever. Two more made it worse: idle was judged with GetLastInputInfo from session 0, where
+it never changes, so the PC always looked idle; and every NTFS volume was defragmented, spinning disks
+included.
+
+Fixed in 2.0.0: stamp written BEFORE the work; `Pc-Is-Idle` (explorer.exe + quser idle + processor queue,
+"unsure means somebody is there") replaces Idle-Minutes; `Lower-Priority` (Idle class) at startup and before
+the tidy-up; ReTrim on SSDs only, never a blind defrag; hourly GC and a ~24 h self-recycle for PowerShell
+memory creep; install-agent.cmd stops any running agent before installing and now also carries disk-rescue
+(+ a "Disk Rescue" Desktop button). `tests/test_agent_load.py` (13 tests) pins all of it.
+
+Also: the phone snapshot gained `pchealth` (App._pchealth_snapshot, 120 s cache) and the mobile app a
+"PC health & disks" tab (PcHealthTab in pc_actions.dart).
+
 ## v6.0 - Keeping a working disk working (1 Dec)
 
 Rakesh: "another hard disk is connected and showing data but I need to fix it so same thing will not repeat

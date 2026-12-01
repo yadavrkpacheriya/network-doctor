@@ -42,7 +42,7 @@ ok    Setup > Setup
 ok    Setup > What is missing
 ok    Setup > Config backup & diff
 ok    Setup > Pro / Activate
-ok    phone link /api/state: 53 kB, keys 33
+ok    phone link /api/state: 53 kB, keys 34
 ok    phone link /api/action ping: Ping 127.0.0.1 from the PC started
 
 ERRORS: 0

@@ -110,7 +110,7 @@ class AgentScript(unittest.TestCase):
         care = self.AGENT[self.AGENT.index("function Invoke-AutoCare"):self.AGENT.index("# ---------- PC details")]
         for forbidden in ("Clear-RecycleBin", "Stop-Process", "Restart-Computer", "shutdown", "explorer"):
             self.assertNotIn(forbidden, care, forbidden)
-        self.assertIn("if ((Idle-Minutes) -lt 10) { return }", care)      # not while somebody is working
+        self.assertIn("if (-not (Pc-Is-Idle)) { return }", care)           # not while somebody is working
         self.assertIn("$CareEveryDays", care)                             # and not more than once a week
         self.assertIn("AddDays(-7)", care)                                # only files a week old or older
 

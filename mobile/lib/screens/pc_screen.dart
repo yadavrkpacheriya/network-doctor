@@ -573,6 +573,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
         ('Auto-fixes', () => AutoFixesTab(s: s, onRefresh: _load)),
         ('Problems & root cause', () => _ProblemsTab(s: s, onRefresh: _load)),
         ('Health checks', () => HealthTab(s: s, onRefresh: _load)),
+        ('PC health & disks', () => PcHealthTab(s: s, onRefresh: _load)),
       ]),
       PcSection('Devices', Icons.devices, sectionColors[2], [
         ('All devices', () => _devicesTab(s)),

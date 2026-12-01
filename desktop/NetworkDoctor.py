@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.0"
+VERSION = "6.1"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2253,6 +2253,24 @@ class App(tk.Tk):
         st["passkey_allowed"] = sorted(cur)
         self._save_settings()
         self._pk_cache = None
+
+    def _pchealth_snapshot(self, max_age=120):
+        """What every PC's agent has found - drivers, disks, memory, backups - for the phone. Cached, because
+        a phone refreshing every few seconds must not re-read the whole share folder each time."""
+        now = time.time()
+        got = getattr(self, "_pch_snap", None)
+        if got and now - got[0] < max_age:
+            return got[1]
+        rows = []
+        try:
+            folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+            for g in PH.rows_to_issues(EP.read_health(folder, since_days=30))[:60]:
+                rows.append({"sev": g["sev"], "pc": g["pc"], "title": g["title"], "what": g["what"],
+                             "last": g["last"], "count": g["count"], "current": bool(g["current"])})
+        except Exception:  # noqa: BLE001
+            rows = (got or (0, []))[1] if got else []
+        self._pch_snap = (now, rows)
+        return rows
 
     def _pchealth_check(self):
         """What the agents found on the office PCs (agent 1.8.0+): drivers, disk space and health, a restart
@@ -7194,7 +7212,8 @@ class App(tk.Tk):
                 "auto": {"summary": self.quick_summary, "last_check": self.last_quick_t or None,
                          "active_alerts": [dict(v) for v in list(self.alerts_active.values())]},
                 "watch": [{"name": v.get("name"), "ip": v.get("ip"), "down": bool(v.get("down_since")),
-                           "rtt": v.get("rtt"), "downs": v.get("downs", 0)} for v in list(self.watch_state.values())]}
+                           "rtt": v.get("rtt"), "downs": v.get("downs", 0)} for v in list(self.watch_state.values())],
+                "pchealth": self._pchealth_snapshot()}
         snap["checklist"] = list(getattr(self, "_checklist_cache", []))
         alerts = []
         for x in self.alert_log.recent(80):

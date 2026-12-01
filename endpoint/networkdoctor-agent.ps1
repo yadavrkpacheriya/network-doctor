@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.9.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.0.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -471,6 +471,43 @@ function Do-Requests {
     }
 }
 
+function Lower-Priority {
+    # Everything this agent does is housekeeping: it must lose every argument with the user's own programs.
+    try {
+        $p = [System.Diagnostics.Process]::GetCurrentProcess()
+        $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
+        $p.PriorityBoostEnabled = $false
+    } catch {}
+}
+
+function Pc-Is-Idle {
+    # "Nobody is working" has to be true from SESSION 0, where this agent runs as SYSTEM. GetLastInputInfo
+    # there reports session 0's own input, which never changes - so before 2.0.0 the PC always looked idle and
+    # the heavy work ran while somebody was typing. Three checks, all cheap:
+    #   * is anybody logged on at all (an explorer.exe in another session)
+    #   * has that session been quiet (the console session's own idle time, via quser)
+    #   * is the machine busy right now anyway (processor queue)
+    try {
+        $users = @(Get-Process explorer -ErrorAction SilentlyContinue)
+        if ($users.Count -eq 0) { return $true }                      # nobody logged on: free to work
+        $idle = $null
+        foreach ($line in @(quser 2>$null)) {
+            if ($line -match '\s(\d+|\d+\+\d+:\d+|\d+:\d+|none|\.)\s+\d{1,2}/\d{1,2}/\d{2,4}') {
+                $t = $Matches[1]
+                if ($t -eq '.' -or $t -eq 'none') { $idle = 0 }
+                elseif ($t -match '^\d+$') { $idle = [int]$t }
+                elseif ($t -match '^(\d+)\+?(\d+):(\d+)$') { $idle = ([int]$Matches[1]*1440) + ([int]$Matches[2]*60) + [int]$Matches[3] }
+                elseif ($t -match '^(\d+):(\d+)$') { $idle = ([int]$Matches[1]*60) + [int]$Matches[2] }
+                if ($idle -ne $null -and $idle -lt 15) { return $false }
+            }
+        }
+        if ($idle -eq $null) { return $false }                        # cannot tell: assume somebody is there
+        $q = (Get-Counter '\System\Processor Queue Length' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue
+        if ($q -ne $null -and $q -gt 4) { return $false }             # the PC is busy with something else
+        return $true
+    } catch { return $false }
+}
+
 function Invoke-AutoCare {
     # Weekly, and only when nobody is typing: the safe half of "Fix my PC", with nothing that can lose work.
     if (-not $asSystem) { return }                               # needs rights; the background agent has them
@@ -480,7 +517,12 @@ function Invoke-AutoCare {
             if ((New-TimeSpan -Start $last).TotalDays -lt $CareEveryDays) { return }
         }
     } catch {}
-    if ((Idle-Minutes) -lt 10) { return }                        # somebody is working - try again later
+    if (-not (Pc-Is-Idle)) { return }                            # somebody is working - try again later
+    # Stamp the run BEFORE doing any of it. Until agent 2.0.0 the stamp was written at the end, so a run that
+    # threw (or a PC switched off mid-run, or a self-update) left no stamp - and the whole tidy-up, DISM and
+    # all, started again 30 minutes later, for ever. That is what pinned CPU and memory at 100% on 1 Dec.
+    try { Set-Content -LiteralPath $CareStamp -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding ASCII } catch {}
+    Lower-Priority                                               # the tidy-up must never outrank the user's work
     $before = (Get-PSDrive C).Free
     $did = @()
     $cut = (Get-Date).AddDays(-7)
@@ -498,10 +540,14 @@ function Invoke-AutoCare {
     try { ipconfig /flushdns | Out-Null; $did += "DNS cache" } catch {}
     # Drivers: ask Windows to look again at every device - this is what installs a missing driver by itself.
     try { pnputil.exe /scan-devices | Out-Null; $did += "driver scan" } catch {}
-    # TRIM on an SSD / a light defrag on a spinning disk: supported by Windows, safe, and the single biggest
-    # thing that keeps an old PC quick.
+    # TRIM an SSD (seconds, and it is what keeps it quick). A spinning disk is NOT defragmented here: that is
+    # an hour of 100% disk for a few percent, and Windows already does it on its own schedule.
     foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })) {
-        try { Optimize-Volume -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue | Out-Null } catch {}
+        $ssd = $false
+        try { $ssd = ((Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue |
+                       Get-Disk -ErrorAction SilentlyContinue |
+                       Get-PhysicalDisk -ErrorAction SilentlyContinue).MediaType -eq 'SSD') } catch {}
+        if ($ssd) { try { Optimize-Volume -DriveLetter $v.DriveLetter -ReTrim -ErrorAction SilentlyContinue | Out-Null } catch {} }
     }
     $did += "disk optimise"
     Scan-FileSystem                                              # slow, so once a week while nobody is here
@@ -514,7 +560,6 @@ function Invoke-AutoCare {
         }
     } catch {}
     $freed = [math]::Round(((Get-PSDrive C).Free - $before) / 1MB); if ($freed -lt 0) { $freed = 0 }
-    try { Set-Content -LiteralPath $CareStamp -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding ASCII } catch {}
     Health-Row "auto_care" "ok" "Weekly tidy-up" "freed about $freed MB - $($did -join ', ')"
     $script:LastCare = "$(Get-Date -Format 'yyyy-MM-dd HH:mm') (freed ${freed} MB)"
 }
@@ -1012,6 +1057,7 @@ if (Update-Self) {
     Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
     exit
 }
+Lower-Priority      # housekeeping never outranks the user's own programs (2.0.0)
 Log-Usb "AGENT_START" "PC agent v$AgentVersion started" "" 0
 Send-Details
 Lock-Gateway        # shield the router's address at every logon (background runs as SYSTEM, so it has the rights)
@@ -1067,4 +1113,13 @@ while ($true) {
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
+    if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
+    if ($tick % 28800 -eq 0) {
+        # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running
+        # event handlers and Get-WinEvent queries for days keeps growing whatever it is told to release; a
+        # daily recycle costs nothing and is what stops it ending up as the biggest thing on the PC.
+        $mtx.ReleaseMutex()
+        Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+        exit
+    }
 }

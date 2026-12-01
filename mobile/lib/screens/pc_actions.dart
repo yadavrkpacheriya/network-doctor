@@ -1324,3 +1324,69 @@ class ProSecurityTab extends StatelessWidget {
     );
   }
 }
+
+/// Every office PC's own agent report - drivers, disks, memory, backups - as the PC app shows it.
+/// Added 1 Dec: a disk that is failing, or an agent that has stopped reporting, should reach the phone
+/// without Rakesh having to be at the IT PC.
+class PcHealthTab extends StatelessWidget {
+  const PcHealthTab({super.key, required this.s, required this.onRefresh});
+  final Map<String, dynamic> s;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _ms(s['pchealth']);
+    final t = Theme.of(context).textTheme;
+    Color? co(String sev, bool current) {
+      if (!current) return Colors.grey;
+      if (sev == 'critical') return Colors.red.shade700;
+      if (sev == 'warning') return Colors.orange.shade800;
+      return Colors.green.shade700;
+    }
+
+    IconData ic(String sev) => sev == 'critical'
+        ? Icons.error
+        : sev == 'warning'
+            ? Icons.warning_amber
+            : Icons.check_circle;
+
+    final byPc = <String, List<Map<String, dynamic>>>{};
+    for (final r in rows) {
+      byPc.putIfAbsent((r['pc'] ?? '').toString(), () => []).add(r);
+    }
+    final pcs = byPc.keys.toList()..sort();
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
+        if (rows.isEmpty)
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Nothing reported yet'),
+              subtitle: Text('Each PC with the agent checks itself a few times a day. If this stays empty, '
+                  'the agents are not reaching the IT PC.'),
+            ),
+          ),
+        for (final pc in pcs) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4, left: 4),
+            child: Text(pc, style: t.titleMedium),
+          ),
+          for (final r in byPc[pc]!)
+            Card(
+              child: ListTile(
+                leading: Icon(ic((r['sev'] ?? '').toString()),
+                    color: co((r['sev'] ?? '').toString(), r['current'] == true)),
+                title: Text((r['title'] ?? '').toString()),
+                subtitle: Text((r['what'] ?? '').toString()),
+                trailing: (r['count'] ?? 1) is num && (r['count'] as num) > 1
+                    ? Text('x${r['count']}', style: t.bodySmall)
+                    : null,
+                isThreeLine: ((r['what'] ?? '').toString().length > 60),
+              ),
+            ),
+        ],
+      ]),
+    );
+  }
+}
