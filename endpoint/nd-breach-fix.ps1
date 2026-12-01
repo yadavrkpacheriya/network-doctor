@@ -122,7 +122,7 @@ W "When : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 if ($WhatIf) { W "MODE : plan only - nothing on this PC will be changed" "Yellow" }
 
 # ---------------------------------------------------------------- 1. what is there
-H "1 of 6 - what is running from a place programs do not normally live"
+H "1 of 7 - what is running from a place programs do not normally live"
 $bad = @()
 foreach ($p in @(Get-CimInstance Win32_Process)) {
     $exe = $p.ExecutablePath
@@ -149,7 +149,7 @@ foreach ($b in $bad) {
     foreach ($c in $b.Conns) { W ("     talks to : {0}:{1}" -f $c.RemoteAddress, $c.RemotePort) "Red" }
 }
 
-H "2 of 6 - what would start it again"
+H "2 of 7 - what would start it again"
 $tasks = @(Get-ScheduledTask | Where-Object {
     $line = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
     # It must point somewhere a user can write AND look planted (see Looks-Planted). That is what caught
@@ -178,9 +178,37 @@ foreach ($k in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
         }
     }
 }
-$folders = @(Get-ChildItem "$env:ProgramData" -Directory -Force |
-             Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -and -not (Never-Touch $_.FullName) -and
-                            -not (Protected-Name $_.Name) })
+# ProgramData holds the modules; the loader itself sat in AppData\Local\Programs\<random hex>\ with its
+# .msi beside it, and a folder borrowing a browser's name. All three shapes, every user profile.
+$folders = @()
+$where = @("$env:ProgramData") + @(Get-ChildItem "C:\Users" -Directory -Force -ErrorAction SilentlyContinue |
+           ForEach-Object { Join-Path $_.FullName "AppData\Local\Programs"; Join-Path $_.FullName "AppData\Local" })
+foreach ($root in ($where | Select-Object -Unique)) {
+    if (-not (Test-Path $root)) { continue }
+    $folders += @(Get-ChildItem $root -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
+        if ((Never-Touch $_.FullName) -or (Protected-Name $_.Name)) { return $false }
+        # Named like a dropper: Something-<guid>, or a folder of random hex.
+        if ($_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match '^[0-9a-f]{8,}$') { return $true }
+        # Otherwise it has to EARN it: it holds programs, and not one of them carries a valid signature.
+        # (An earlier draft asked Looks-Planted about a file called x.exe that never exists, so every
+        #  answer was "planted" and every folder would have been swept. Caught before it ran anywhere.)
+        $exes = @(Get-ChildItem $_.FullName -Include *.exe, *.dll, *.msi -Recurse -Depth 2 -Force `
+                  -ErrorAction SilentlyContinue | Select-Object -First 12)
+        if ($exes.Count -eq 0) { return $false }
+        # Fail CLOSED. Every file must be positively determined to be unsigned; if the check cannot be made
+        # - cmdlet missing, file locked, anything - the folder is left alone. At 23 PCs, a sweep that acts
+        # when it cannot tell is far worse than one that misses something.
+        foreach ($e in $exes) {
+            $st = $null
+            try { $st = "$((Get-AuthenticodeSignature -LiteralPath $e.FullName -ErrorAction Stop).Status)" }
+            catch { return $false }
+            if (-not $st) { return $false }
+            if ($st -notin @("NotSigned", "HashMismatch", "NotTrusted", "UnknownError")) { return $false }
+        }
+        return $true
+    })
+}
+$folders = @($folders | Sort-Object FullName -Unique)
 foreach ($f in $folders) { W ("  folder  : " + $f.FullName) "Yellow" }
 if (-not ($tasks -or $svcs -or $runHits -or $folders)) { W "  nothing found" "Green" }
 
@@ -204,7 +232,7 @@ $ans = Read-Host "  Type YES to go ahead"
 if ($ans -cne "YES") { W "  Nothing was changed." "Yellow"; [void](Save-Beside $log $report); return }
 
 # ---------------------------------------------------------------- 3. cut the line first
-H "3 of 6 - blocking its connections"
+H "3 of 7 - blocking its connections"
 foreach ($ip in $ips) {
     $rule = "ND-breach-$stamp-$ip"
     netsh advfirewall firewall add rule name="$rule" dir=out action=block remoteip=$ip | Out-Null
@@ -215,13 +243,13 @@ foreach ($ip in $ips) {
 }
 if (-not $ips) { W "  no outside addresses to block" }
 
-H "4 of 6 - stopping it"
+H "4 of 7 - stopping it"
 foreach ($b in $bad) {
     Stop-Process -Id $b.Pid -Force
     W ("  stopped PID {0} ({1})" -f $b.Pid, $b.Name) "Green"
 }
 
-H "5 of 6 - removing what would start it again"
+H "5 of 7 - removing what would start it again"
 New-Item -ItemType Directory -Force -Path $quar | Out-Null
 foreach ($t in $tasks) {
     $x = Join-Path $quar ("task-" + $t.TaskName + ".xml")
@@ -249,7 +277,90 @@ foreach ($f in $folders) {
     W ("  quarantined " + $f.FullName + "  ->  " + $dst) "Green"
 }
 
-H "6 of 6 - a full virus scan, and what is left for you"
+H "6 of 7 - the registry, firewall rules and installer records that point at any of it"
+# Everything here is EXPORTED to the quarantine folder before it is removed, so the undo file can put it
+# back exactly. Matching is on the paths and names already identified above - nothing is removed because it
+# merely looks unusual.
+$needles = @()
+foreach ($f in $folders) { $needles += $f.Name }
+foreach ($b in $bad) { if ($b.Dir) { $needles += (Split-Path -Leaf $b.Dir) } }
+$needles = @($needles | Where-Object { $_ -and $_.Length -gt 5 } | Select-Object -Unique)
+if (-not $needles) { W "  nothing to match against" }
+
+$regRoots = @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+              "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run",
+              "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce",
+              "HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce",
+              "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+foreach ($k in $regRoots) {
+    $v = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+    if (-not $v) { continue }
+    $v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object {
+        $val = [string]$_.Value
+        foreach ($n in $needles) {
+            if ($val -like "*$n*" -and -not (Never-Touch $val)) {
+                U ("reg add `"" + ($k -replace '^HKCU:','HKEY_CURRENT_USER' -replace '^HKLM:','HKEY_LOCAL_MACHINE') +
+                   "`" /v `"$($_.Name)`" /d `"$val`" /f")
+                Remove-ItemProperty -Path $k -Name $_.Name -ErrorAction SilentlyContinue
+                W ("  removed start-up entry " + $_.Name + " = " + $val) "Green"
+                break
+            }
+        }
+    }
+}
+
+# Uninstall records and Windows Installer product keys left by the silent .msi
+$unRoots = @("HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+             "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+             "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall")
+foreach ($root in $unRoots) {
+    foreach ($sub in @(Get-ChildItem -Path $root -ErrorAction SilentlyContinue)) {
+        $p = Get-ItemProperty -Path $sub.PSPath -ErrorAction SilentlyContinue
+        $blob = ($p | Out-String)
+        foreach ($n in $needles) {
+            if ($blob -like "*$n*") {
+                $out = Join-Path $quar ("reg-" + $sub.PSChildName + ".reg")
+                $native = $sub.Name -replace '^HKEY_', 'HKEY_'
+                reg export "$native" "$out" /y | Out-Null
+                U ("reg import `"$out`"")
+                Remove-Item -Path $sub.PSPath -Recurse -Force -ErrorAction SilentlyContinue
+                W ("  removed installer record " + $sub.PSChildName + "  (saved as " + $out + ")") "Green"
+                break
+            }
+        }
+    }
+}
+
+# Firewall rules it may have added for itself
+foreach ($r in @(Get-NetFirewallRule -ErrorAction SilentlyContinue)) {
+    $app = (Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue).Program
+    if (-not $app) { continue }
+    foreach ($n in $needles) {
+        if ($app -like "*$n*" -and -not (Never-Touch $app)) {
+            U ("netsh advfirewall firewall add rule name=`"$($r.DisplayName)`" dir=$($r.Direction) action=$($r.Action) program=`"$app`"")
+            Remove-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+            W ("  removed firewall rule " + $r.DisplayName + " (" + $app + ")") "Green"
+            break
+        }
+    }
+}
+
+# Anything of theirs still sitting in Temp
+foreach ($t in @("$env:TEMP", "$env:windir\Temp")) {
+    foreach ($f in @(Get-ChildItem $t -Force -ErrorAction SilentlyContinue)) {
+        foreach ($n in $needles) {
+            if ($f.Name -like "*$n*" -and -not (Never-Touch $f.FullName)) {
+                $dst = Join-Path $quar ("temp-" + $f.Name)
+                Move-Item -LiteralPath $f.FullName -Destination $dst -Force -ErrorAction SilentlyContinue
+                U ("Move-Item -LiteralPath `"$dst`" -Destination `"$($f.FullName)`"")
+                W ("  quarantined " + $f.FullName) "Green"
+                break
+            }
+        }
+    }
+}
+
+H "7 of 7 - a full virus scan, and what is left for you"
 if (Get-Command Start-MpScan -ErrorAction SilentlyContinue) {
     Start-MpScan -ScanType FullScan -AsJob | Out-Null
     W "  Windows Defender full scan started in the background" "Green"

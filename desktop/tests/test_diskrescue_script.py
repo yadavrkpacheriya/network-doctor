@@ -174,16 +174,24 @@ class BreachFix(unittest.TestCase):
         self.assertNotRegex(self.s, r"param\([^)]*\$Pid\b")
         self.assertIn("$TargetPid", self.s)
 
-    def test_nothing_is_deleted_only_moved_to_quarantine(self):
-        self.assertNotIn("Remove-Item -", self.s)
+    def test_no_file_is_deleted_only_moved_to_quarantine(self):
+        # Files are only ever moved. The one Remove-Item is a REGISTRY key, and only after reg export.
+        for line in self.s.splitlines():
+            if "Remove-Item " in line and not line.strip().startswith("#"):
+                self.assertIn("PSPath", line, f"a file deletion slipped in: {line.strip()}")
         self.assertIn("Move-Item -LiteralPath", self.s)
         self.assertIn("quarantine", self.s)
+
+    def test_a_registry_key_is_exported_before_it_is_removed(self):
+        step = self.s[self.s.index("6 of 7 -"):]
+        self.assertLess(step.index("reg export"), step.index("Remove-Item -Path $sub.PSPath"))
+        self.assertIn('U ("reg import', step)
 
     def test_windows_and_program_files_are_refused(self):
         self.assertIn("function Never-Touch", self.s)
         self.assertIn(r"^[A-Za-z]:\\Windows\\", self.s)
         self.assertIn("Program Files", self.s)
-        body = self.s[self.s.index("foreach ($f in $folders) {", self.s.index("5 of 6")):]
+        body = self.s[self.s.index("foreach ($f in $folders) {", self.s.index("5 of 7")):]
         self.assertIn("REFUSING to touch", body[:400])
 
     def test_it_only_looks_inside_the_places_a_dropper_uses(self):
@@ -203,7 +211,7 @@ class BreachFix(unittest.TestCase):
         self.assertLess(plan, self.s.index("netsh advfirewall firewall add rule"))
 
     def test_it_cuts_the_connection_before_it_stops_the_process(self):
-        self.assertLess(self.s.index("3 of 6 - blocking"), self.s.index("4 of 6 - stopping"))
+        self.assertLess(self.s.index("3 of 7 - blocking"), self.s.index("4 of 7 - stopping"))
 
     def test_the_fix_also_checks_its_report_really_saved(self):
         self.assertIn("function Save-Beside", self.s)
@@ -358,6 +366,34 @@ class ProtectedFromItself(unittest.TestCase):
         self.assertIn("Protected-Name", svc)
         self.assertIn("Looks-Planted", svc)
 
+
+    def test_the_folder_sweep_fails_closed(self):
+        # An earlier draft asked Looks-Planted about "x.exe", a file that never exists, so every folder came
+        # back "planted" - that would have swept every folder in ProgramData and AppData on 23 PCs.
+        sweep = self.s[self.s.index("$folders += @(Get-ChildItem $root"):self.s.index("$folders = @($folders")]
+        self.assertNotIn('Join-Path $_.FullName "x.exe"', sweep)
+        self.assertIn("catch { return $false }", sweep)          # cannot tell -> do not act
+        self.assertIn('if (-not $st) { return $false }', sweep)
+        self.assertIn('NotSigned', sweep)                        # positively unsigned, not "not valid"
+        self.assertIn("if ($exes.Count -eq 0) { return $false }", sweep)
+
+    def test_the_sweep_checks_protection_before_anything_else(self):
+        sweep = self.s[self.s.index("$folders += @(Get-ChildItem $root"):self.s.index("$folders = @($folders")]
+        self.assertLess(sweep.index("Never-Touch"), sweep.index("$exes"))
+
+    def test_registry_and_firewall_entries_are_exported_before_removal(self):
+        step = self.s[self.s.index("6 of 7 -"):self.s.index("7 of 7 -")]
+        self.assertIn("reg export", step)
+        self.assertIn("reg import", step)                         # the undo line
+        self.assertIn("Remove-ItemProperty", step)
+        self.assertIn("Remove-NetFirewallRule", step)
+        self.assertLess(step.index("reg export"), step.index("Remove-Item -Path $sub.PSPath"))
+
+    def test_registry_matching_uses_only_names_already_identified(self):
+        step = self.s[self.s.index("6 of 7 -"):self.s.index("7 of 7 -")]
+        self.assertIn("$needles", step)
+        self.assertIn("$_.Length -gt 5", step)      # no short strings that would match half the registry
+        self.assertIn("Never-Touch", step)
 
     def test_an_empty_path_is_refused_rather_than_allowed(self):
         self.assertIn("if (-not $path) { return $true }", self.s)

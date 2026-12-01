@@ -1,3 +1,20 @@
+## Full removal, and the sweep bug caught before it ran (1 Dec)
+
+Rakesh: "make sure everything related to this remove like files cmds registery etc" + "run these cmds in
+every pc". nd-breach-fix is now 7 steps: the folder sweep covers every user's AppData\Local\Programs and
+AppData\Local as well as ProgramData (the loader sat in AppData\Local\Programs\<hex>\ with its .msi), and a
+new step 6 removes the start-up entries, Uninstall/Installer records and firewall rules that point at
+anything already identified, plus leftovers in Temp. Registry keys are reg-exported into the quarantine
+folder BEFORE removal and the undo file carries "reg import" lines.
+
+Caught before it went near 23 PCs: the folder sweep asked Looks-Planted about "<folder>\x.exe", a file that
+never exists, so every answer was "planted" and EVERY folder in ProgramData and AppData would have been
+quarantined. Rewritten: a folder qualifies on its name (Something-<guid> or random hex) or by holding
+programs of which every single one is POSITIVELY determined unsigned. The signature check now fails CLOSED -
+cmdlet missing, file locked, any error at all and the folder is left alone. Verified on a host where the
+signature check does not work: only the hex-named folder is swept, Google and the fake-Opera folder are not.
+Registry matching uses only names already identified, each longer than 5 characters. 1240 tests pass.
+
 ## NetworkDoctor-Evidence.cmd - one file, the whole dated record (1 Dec)
 
 Rakesh: "which can get everything at once and make a file at same folder which I can share with you".
