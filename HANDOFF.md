@@ -1,3 +1,22 @@
+## One-file pen-drive rescue (1 Dec)
+
+endpoint/NetworkDoctor-Rescue.cmd - built by tools/gen_rescue_cmd.py, which embeds nd-incident-check.ps1 and
+nd-breach-fix.ps1 as base64 using nd_deploy.decode_routine/embed_payload (same trick as the 1-file agent
+setup). Look -> plan (-WhatIf) -> one typed YES -> fix -> agent update. Both scripts gained -OutDir so the
+reports land on the pen drive, not in %TEMP% where they are staged.
+
+Found and fixed while double-checking it:
+  * $SAFE held "$env:X" entries; an empty one made the pattern "\*", which ANY UNC path matches. Empties are
+    now dropped and literal fallbacks added - a missing environment variable must never widen what it touches.
+  * ProgramData\NetworkDoctor ($OURS) is now never a target.
+  * The STEP 4 agent block used parentheses containing a quoted ")" - rewritten with goto, no blocks.
+  * The check swept the whole of C: for recent executables (minutes of disk); bounded to the dropper folders
+    with -Depth 4.
+Verified: both payloads decode byte-identical, CRLF throughout with no bare LF, no line near cmd's 8191
+limit, :decode sits after the final exit, and a 12-case scope test proves it would touch the VirtuContainer
+path, AppData, Public and a drive root while refusing C:\Windows (including the real find.exe), Program
+Files, Sophos, UltraViewer, Tally, a UNC share path and its own folder. 1203 tests pass.
+
 ## Pen-drive breach toolkit (1 Dec)
 
 endpoint/ is now a complete pen-drive kit with README-PENDRIVE.txt: nd-incident-check (read-only),

@@ -1,8 +1,23 @@
 NETWORK DOCTOR - PEN DRIVE TOOLKIT
 ==================================
+
+EASIEST: ONE FILE DOES EVERYTHING
+---------------------------------
+ NetworkDoctor-Rescue.cmd
+
+ Copy it to a pen drive (with networkdoctor-agent.ps1 beside it if you also want the agent updated)
+ and double-click it. It asks for administrator itself, then:
+    1. looks at this PC and writes a report           - changes nothing
+    2. shows exactly what it would clean up           - changes nothing
+    3. asks you to type YES, then cleans up           - nothing deleted, everything undoable
+    4. updates the Network Doctor agent on this PC
+ Every report lands next to the .cmd on the pen drive.
+
+ UNPLUG THE NETWORK CABLE FIRST on a PC you think is breached. Leave the PC switched on.
+
 Copy this whole folder to a pen drive. Every tool asks for administrator by itself.
 
-ORDER FOR A PC THAT LOOKS BREACHED
+THE SAME STEPS AS SEPARATE FILES (if you prefer to run them one at a time)
 ----------------------------------
  0. UNPLUG THE NETWORK CABLE FIRST. Leave the PC switched on.
 

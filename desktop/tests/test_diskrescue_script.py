@@ -200,6 +200,16 @@ class BreachFix(unittest.TestCase):
         self.assertIn("cannot prove", low)
         self.assertIn("rebuild", low)
 
+    def test_an_empty_environment_variable_cannot_widen_what_it_touches(self):
+        # "$env:X + \\*" with X empty matches any UNC path; empties are filtered and have fallbacks
+        scope = self.s[self.s.index("$SAFE = @("):self.s.index("function In-Scope")]
+        self.assertIn("Where-Object { $_ -and $_ -match", scope)
+        self.assertIn('"C:\\ProgramData"', scope)
+
+    def test_its_own_folder_is_never_a_target(self):
+        self.assertIn("$OURS", self.s)
+        self.assertIn('if ($OURS -and $path -like ($OURS + "\\*")) { return $false }', self.s)
+
     def test_the_private_network_is_not_blocked_by_accident(self):
         self.assertIn("192\\.168\\.", self.s)       # office addresses are excluded from the firewall block
 
@@ -216,9 +226,80 @@ class BreachFix(unittest.TestCase):
         self.assertIn("UNPLUG THE NETWORK CABLE FIRST", r)
 
 
+
+
+class SingleFileRescue(unittest.TestCase):
+    """Rakesh, 1 Dec: "provide me a single cmd which run and do everything at once". One .cmd on the pen
+    drive carries both PowerShell scripts inside it."""
+
+    def setUp(self):
+        self.d = os.path.dirname(PS1)
+        with open(os.path.join(self.d, "NetworkDoctor-Rescue.cmd"), encoding="utf-8") as f:
+            self.s = f.read()
+
+    def _payload(self, tag):
+        import base64
+        b64 = "".join(re.findall(r"^#%s#(.*)$" % tag, self.s, re.M))
+        return base64.b64decode(b64).decode("utf-8")
+
+    def test_both_scripts_decode_back_to_the_real_files(self):
+        for tag, name in (("CHECK", "nd-incident-check.ps1"), ("FIX", "nd-breach-fix.ps1")):
+            with open(os.path.join(self.d, name), encoding="utf-8") as f:
+                self.assertEqual(self._payload(tag), f.read(), name)
+
+    def test_it_looks_before_it_plans_and_plans_before_it_acts(self):
+        look = self.s.index("STEP 1 of 4")
+        plan = self.s.index("STEP 2 of 4")
+        act = self.s.index("STEP 3 of 4")
+        self.assertLess(look, plan)
+        self.assertLess(plan, act)
+        self.assertIn("-WhatIf", self.s[plan:act])          # step 2 really is the no-change run
+        self.assertNotIn("-WhatIf", self.s[act:self.s.index("STEP 4 of 4")])
+
+    def test_reports_land_on_the_pen_drive_not_in_temp(self):
+        self.assertIn('-OutDir "%~dp0"', self.s)
+        self.assertIn("%TEMP%\\nd-rescue", self.s)          # the scripts are staged in temp...
+        self.assertEqual(self.s.count('-OutDir "%~dp0"'), 3)  # ...but all three runs write beside the .cmd
+
+    def test_it_elevates_and_cleans_up_after_itself(self):
+        self.assertIn("RunAs", self.s)
+        self.assertIn('del /q "%ND_WORK%\\check.ps1"', self.s)
+
+    def test_the_decoder_sits_after_the_final_exit(self):
+        # it used to be possible to fall into :decode; the exit must come first
+        label = re.search(r"^:decode\s*$", self.s, re.M)
+        self.assertIsNotNone(label)
+        self.assertLess(self.s.index("exit /b 0"), label.start())
+
+    def test_it_is_a_windows_batch_file_throughout(self):
+        with open(os.path.join(self.d, "NetworkDoctor-Rescue.cmd"), "rb") as f:
+            b = f.read()
+        self.assertTrue(b.startswith(b"@echo off\r\n"))
+        self.assertEqual(b.count(b"\n"), b.count(b"\r\n"))     # no bare LF anywhere
+        self.assertLess(max(len(x) for x in b.split(b"\r\n")), 8000)   # cmd's command-line limit
+
+    def test_the_agent_step_uses_no_parenthesised_blocks(self):
+        step = self.s[self.s.index("STEP 4 of 4"):self.s.index("exit /b 0")]
+        self.assertIn("goto :noagent", step)
+        self.assertNotIn("(\r\n", step)      # a quoted ")" inside a block can be mis-parsed by cmd
+
+    def test_it_warns_about_the_network_cable(self):
+        self.assertIn("UNPLUG THE NETWORK CABLE", self.s)
+
+
+class OutDir(unittest.TestCase):
+    def test_both_scripts_accept_where_to_write(self):
+        d = os.path.dirname(PS1)
+        for name in ("nd-incident-check.ps1", "nd-breach-fix.ps1"):
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                s = f.read()
+            self.assertIn("$OutDir", s, name)
+            self.assertIn('if (-not $OutDir) { $OutDir = $PSScriptRoot }', s, name)
+
+
 def load_tests(loader, tests, pattern):
     s = unittest.TestSuite()
-    for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix):
+    for c in (Shipped, Guards, Parses, IncidentCheck, BreachFix, SingleFileRescue, OutDir):
         s.addTests(loader.loadTestsFromTestCase(c))
     return s
 

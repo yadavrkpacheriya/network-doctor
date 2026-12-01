@@ -20,13 +20,14 @@
 #>
 [CmdletBinding()]
 # NB: not $Pid - PowerShell owns that name and assigning it fails at launch.
-param([switch]$WhatIf, [int[]]$TargetPid = @(), [string[]]$Block = @())
+param([switch]$WhatIf, [int[]]$TargetPid = @(), [string[]]$Block = @(), [string]$OutDir = "")
 
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
 $stamp = Get-Date -Format "yyyyMMdd-HHmm"
-$report = Join-Path $PSScriptRoot ("breachfix-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
-$undo = Join-Path $PSScriptRoot ("undo-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
+if (-not $OutDir) { $OutDir = $PSScriptRoot }
+$report = Join-Path $OutDir ("breachfix-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
+$undo = Join-Path $OutDir ("undo-" + $env:COMPUTERNAME + "-" + $stamp + ".txt")
 $quar = Join-Path $env:ProgramData ("NetworkDoctor\quarantine\" + $stamp)
 $log = New-Object System.Collections.ArrayList
 $undoLines = New-Object System.Collections.ArrayList
@@ -36,10 +37,16 @@ function H($t) { W ""; W ("-" * 78) "DarkGray"; W "  $t" "Cyan"; W ("-" * 78) "D
 function U($t) { [void]$undoLines.Add($t) }
 
 # Only these places. A path outside them is reported and left alone, always.
-$SAFE = @("$env:ProgramData", "$env:LOCALAPPDATA", "$env:APPDATA",
-          "$env:TEMP", "$env:windir\Temp", "C:\Users\Public")
+# An empty entry would turn "\*" into a pattern that any UNC path matches, so empties are dropped and each
+# one has a literal fallback: an environment variable that is missing must never widen what this touches.
+$SAFE = @("$env:ProgramData", "$env:LOCALAPPDATA", "$env:APPDATA", "$env:TEMP", "$env:windir\Temp",
+          "C:\ProgramData", "C:\Users\Public") | Where-Object { $_ -and $_ -match '^[A-Za-z]:\\' } |
+        Select-Object -Unique
+# This tool's own folder is never a target, whatever else matches.
+$OURS = if ($env:ProgramData) { $env:ProgramData + "\NetworkDoctor" } else { "C:\ProgramData\NetworkDoctor" }
 function In-Scope($path) {
     if (-not $path) { return $false }
+    if ($OURS -and $path -like ($OURS + "\*")) { return $false }
     foreach ($s in $SAFE) { if ($path -like ($s + "\*")) { return $true } }
     return ($path -match '^[A-Za-z]:\\[^\\]+\.(exe|dll|ps1|bat|vbs|js)$')   # dropped at a drive root
 }

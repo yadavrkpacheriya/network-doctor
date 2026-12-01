@@ -11,9 +11,11 @@
 
   Unplug the network cable BEFORE running it.
 #>
+param([string]$OutDir = "")
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
-$out = Join-Path $PSScriptRoot ("incident-" + $env:COMPUTERNAME + "-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt")
+if (-not $OutDir) { $OutDir = $PSScriptRoot }
+$out = Join-Path $OutDir ("incident-" + $env:COMPUTERNAME + "-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".txt")
 $lines = New-Object System.Collections.ArrayList
 function W($t) { [void]$lines.Add($t); Write-Host $t }
 function H($t) { W ""; W ("=" * 78); W "  $t"; W ("=" * 78) }
@@ -114,8 +116,12 @@ if ($pref) {
     $pref.ExclusionProcess | ForEach-Object { W ("   " + $_) }
 }
 
-H "Recently created programs anywhere on C: (last 14 days, newest 40)"
-Get-ChildItem C:\ -Include *.exe, *.dll, *.ps1, *.bat, *.vbs, *.js -Recurse -Force -ErrorAction SilentlyContinue |
+H "Recently created programs where droppers land (last 14 days, newest 40)"
+# Deliberately NOT the whole of C:. A full-disk sweep takes many minutes and hammers the disk on an office
+# PC, and everything found today - and everything this script looks at above - was in these folders anyway.
+$hunt = @("$env:ProgramData", "$env:LOCALAPPDATA", "$env:APPDATA", "$env:windir\Temp",
+          "C:\Users\Public", "C:\") | Where-Object { Test-Path $_ }
+Get-ChildItem $hunt -Include *.exe, *.dll, *.ps1, *.bat, *.vbs, *.js -Recurse -Depth 4 -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.CreationTime -gt (Get-Date).AddDays(-14) -and
                    $_.FullName -notmatch '\\Windows\\(WinSxS|servicing|SoftwareDistribution|Installer)\\' } |
     Sort-Object CreationTime -Descending | Select-Object -First 40 FullName, Length, CreationTime |
