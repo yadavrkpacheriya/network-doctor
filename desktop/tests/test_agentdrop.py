@@ -273,10 +273,10 @@ class ShareRefused(unittest.TestCase):
             f.write('$ErrorActionPreference = "Stop"\n' + block + f'''
 $local = "{os.path.join(work, 'local').replace(chr(92), '/')}"
 New-Item -ItemType Directory -Force -Path $local | Out-Null
-$Central = "{os.path.join(work, 'no-such-share').replace(chr(92), '/')}"
+$Central = "{os.path.join(work, 'no-such-share')}"
 Append "conn-X-202612.csv" "head" "line1"
 Append "conn-X-202612.csv" "head" "line2"
-[void](Write-Report (Join-Path $local "pc-X.json") '{{"hostname":"X"}}' $false $null)
+[void](Write-Report $local "pc-X.json" '{{"hostname":"X"}}' $false $null)
 "fail=" + [bool]$script:SendFail + " dead=" + [bool]$script:CentralDead + " dirs=" + ((Dirs).Count)
 ''')
         argv = [exe, "-NoProfile"] + (["-ExecutionPolicy", "Bypass"] if os.name == "nt" else []) + ["-File", script]

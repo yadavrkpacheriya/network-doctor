@@ -33,24 +33,24 @@ $SendFail = ""
 function Dirs {
     if ($script:CentralDead) { @($local) } else { @($local, $Central) | Where-Object { $_ } }
 }
-function Note-SendFail($d, $msg) {
-    if ($d -eq $Central) { $script:CentralDead = $true }
-    if (-not $script:SendFail) { $script:SendFail = $msg }
-}
-function Write-Report($path, $text, $append, $header) {
-    $d = Split-Path -Parent $path
+function Write-Report($dir, $name, $text, $append, $header) {
+    # The folder is passed in, never worked back out of the path: Split-Path returns Windows separators and
+    # its own capitalisation, so comparing that against $Central silently failed to mark the share as dead
+    # (caught by the Windows CI, 1 Dec) and every later write tried the refused share again.
+    $path = Join-Path $dir $name
     try {
         if ($header -and -not (Test-Path $path)) { $header | Out-File -FilePath $path -Encoding utf8 }
         if ($append) { $text | Out-File -FilePath $path -Encoding utf8 -Append }
         else { $text | Out-File -FilePath $path -Encoding utf8 -Force }
         return $true
     } catch {
-        Note-SendFail $d $_.Exception.Message
+        if ($dir -eq $Central) { $script:CentralDead = $true }
+        if (-not $script:SendFail) { $script:SendFail = $_.Exception.Message }
         return $false
     }
 }
 function Append($name, $header, $line) {
-    foreach ($d in Dirs) { [void](Write-Report (Join-Path $d $name) $line $true $header) }
+    foreach ($d in Dirs) { [void](Write-Report $d $name $line $true $header) }
 }
 function Csv($v) { '"' + ("$v" -replace '"', '""') + '"' }
 
@@ -238,7 +238,7 @@ function Send-Details {
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads);
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report') } | ConvertTo-Json -Depth 5
-    foreach ($d in Dirs) { [void](Write-Report (Join-Path $d "pc-$pc.json") $body $false $null) }
+    foreach ($d in Dirs) { [void](Write-Report $d "pc-$pc.json" $body $false $null) }
 }
 
 # ---------- which app uses the network right now (process <-> remote address) ----------
