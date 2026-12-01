@@ -22,6 +22,7 @@ import nd_snmp
 import nd_passkey as PK
 import nd_pchealth as PH
 import nd_progress as PG
+import nd_pcreport as PR
 import nd_rescue as RES
 import nd_carve as CRV
 import nd_tabs
@@ -2068,6 +2069,8 @@ class ToolsTab:
         ttk.Button(row, text="Refresh", style="Big.TButton", command=self._pchealth_refresh).pack(side="left")
         ttk.Button(row, text="Run 'Fix my PC' on the selected PC",
                    command=self._pchealth_fix).pack(side="left", padx=6)
+        ttk.Button(row, text="Full report from this PC",
+                   command=self._pchealth_report).pack(side="left", padx=3)
         for job, label in PH.JOBS.items():
             ttk.Button(row, text=label, command=lambda j=job: self._pchealth_job(j)).pack(side="left", padx=3)
         self.var_pch = tk.StringVar(value="reading...")
@@ -2863,3 +2866,44 @@ class ToolsTab:
             out("\nDone. The agent already watches these counters a few times a day, so a disk that starts "
                 "to fail says so before it goes.", "ok")
         self.start("rescue", work)
+
+    def _pchealth_report(self):
+        """Each PC's agent writes a full report about itself - verdict, what starts by itself, odd folders,
+        who it talks to - a few times a day. This reads the newest one for the selected PC, with no need to
+        walk over to it (Rakesh, 1 Dec)."""
+        sel = self.pch_tv.selection()
+        pc = self.pch_rows[sel[0]]["pc"] if sel and sel[0] in self.pch_rows else ""
+        folders = EP.default_dirs((self.app._settings() or {}).get("endpoint_dir") or "")
+        recs = PR.find(folders)
+        if not pc:
+            if not recs:
+                messagebox.showinfo(APP, PR.summary(recs))
+                return
+            pc = recs[0]["pc"]
+        text = PR.read(folders, pc)
+        if not text:
+            messagebox.showinfo(APP, f"{pc} has not sent a full report yet.\n\n" + PR.summary(recs))
+            return
+        win = tk.Toplevel(self.app)
+        win.title(f"{APP} - full report from {pc}")
+        win.geometry("1000x680")
+        bar = ttk.Frame(win, padding=6)
+        bar.pack(fill="x")
+        rec = [r for r in recs if r["pc"] == pc][0]
+        ttk.Label(bar, text=f"{pc}   -   written {PR.age_text(rec['when'])}   -   "
+                            f"{PR.verdict_of(text)}").pack(side="left")
+
+        def save():
+            path = filedialog.asksaveasfilename(parent=win, defaultextension=".txt",
+                                                initialfile=f"NetworkDoctor-{pc}.txt")
+            if path:
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                except OSError as e:  # noqa: BLE001
+                    messagebox.showerror(APP, str(e), parent=win)
+        ttk.Button(bar, text="Save as...", command=save).pack(side="right")
+        box = nd_tabs.UI["text_box"](win)
+        box.configure(font=("Consolas", 10))
+        box.insert("1.0", text)
+        box.configure(state="disabled")

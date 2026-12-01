@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "6.5"
+VERSION = "6.6"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6686,6 +6686,22 @@ class App(tk.Tk):
             return {"ok": True, "generated": data.get("generated", 0),
                     "items": data.get("items", []), "affecting": data.get("affecting", [])}
         if name == "setup_cmd":
+            if name == "pc_full_report":
+                # One PC's own report, for the phone (Rakesh, 1 Dec: "download the file anytime through my
+                # pc or mobile"). Read-only; the agent wrote it, the app only hands it over.
+                try:
+                    import nd_pcreport as PR
+                    folders = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+                    who = str((args or {}).get("pc") or "").strip()
+                    recs = PR.find(folders)
+                    if not who and recs:
+                        who = recs[0]["pc"]
+                    text = PR.read(folders, who) if who else ""
+                    if not text:
+                        return {"ok": False, "error": PR.summary(recs)}
+                    return {"ok": True, "filename": f"NetworkDoctor-{who}.txt", "text": text}
+                except Exception as e:  # noqa: BLE001
+                    return {"ok": False, "error": str(e)}
             # Build the 1-file agent setup (clean-replace, embeds the saved share + tamper secret) so the phone
             # or another PC can download it on demand (Rakesh, 28 Nov). Returned as text; the HTTP layer streams
             # it as Setup-NetworkDoctor.cmd.

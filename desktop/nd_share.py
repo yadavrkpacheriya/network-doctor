@@ -253,6 +253,15 @@ class ShareServer:
             if path == "/api/threat-news" and method == "GET":
                 res = self.command_fn("threat_news", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})
                 return self._send(h, 200, res if isinstance(res, dict) else {"items": []})
+            if path == "/api/pc-report" and method == "GET":
+                # the phone asks for one PC's own report; the app reads it from the share (Rakesh, 1 Dec)
+                from urllib.parse import parse_qs, urlsplit
+                who = (parse_qs(urlsplit(h.path).query).get("pc") or [""])[0]
+                res = self.command_fn("pc_full_report", {"pc": who, "_auth": h.headers.get("X-ND-User", ""),
+                                                    "_ip": client})
+                if not isinstance(res, dict) or not res.get("ok"):
+                    return self._send(h, 404, res if isinstance(res, dict) else {"error": "no report"})
+                return self._send_file(h, res.get("filename", "report.txt"), res.get("text", ""))
             if path == "/api/setup-cmd" and method == "GET":
                 # Download the 1-file agent setup (Setup-NetworkDoctor.cmd) on demand from the phone or another PC.
                 res = self.command_fn("setup_cmd", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})

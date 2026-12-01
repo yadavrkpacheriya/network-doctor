@@ -1,3 +1,25 @@
+## v6.6 + agent 2.3.0 - the agent writes the report itself, and the phone can fetch it (1 Dec)
+
+Rakesh: "make a inbuilt app with all these functions and connect it with network doctor agent so everything
+runs and all data will scan with network doctor regularly ... and i can download the file anytime through my
+pc or mobile".
+
+* agent 2.3.0 Write-SelfReport: the same judgement the pen-drive tool makes, written by the agent itself to
+  report-<PC>.txt - verdict (Scan-Rogue now RETURNS its findings instead of a second copy of the scoring),
+  what starts by itself from a user-writable place, folders named by a GUID or hex, and current outside
+  connections. Newest run first, capped at 400 KB. Runs at startup and every ~6 h while nobody is working,
+  then Sync-Http, so it reaches the app over the share or the app's own port like every other report.
+* nd_agentdrop accepts report-<PC>.txt (name pattern widened to .txt and the report- prefix).
+* desktop/nd_pcreport.py: find/read/verdict_of/age_text/stale/summary. One per PC, newest copy wins, a PC
+  silent for over a week is called out, path traversal cannot escape.
+* App: "Full report from this PC" on the PC health page opens it in a window with Save as...
+* Phone: GET /api/pc-report?pc=NAME -> the app's new pc_full_report command (renamed from pc_report, which
+  already existed in this app as a queue message for an arriving pc-*.json).
+1290 tests pass; --selftest ERRORS: 0.
+
+ALSO: endpoint/NetworkDoctor.cmd - the real single file, a batch/PowerShell hybrid with the three scripts as
+plain here-strings. No base64, no certutil, every line scannable. tools/gen_single.py builds it.
+
 ## One file per PC, and the BRIJESH damage (1 Dec)
 
 BRIJESH is the first PC where the fix was APPROVED, and it quarantined four legitimate things: Firefox's

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.2.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -143,7 +143,7 @@ function Sync-Http {
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|report-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -385,6 +385,7 @@ function Scan-Rogue {
         $conns[[int]$c.OwningProcess] += ,@($r, [int]$c.RemotePort)
     }
     $now = Get-Date
+    $found = @()
     foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
         $exe = "$($p.ExecutablePath)"
         if (-not $exe) { continue }
@@ -432,7 +433,85 @@ function Scan-Rogue {
             Health-Row "rogue_program" $sev "$($p.Name)  ($exe)" (($why -join "; ") + " [score $score]")
             if ($sev -eq "critical") { Sync-Http }     # do not wait for the next cycle to tell the app
         }
+        if ($score -gt 0) {
+            $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why }
+        }
     }
+    return $found
+}
+
+function Write-SelfReport {
+    # Rakesh, 1 Dec: "connect it with network doctor agent so everything runs and all data will scan with
+    # network doctor regularly ... and i can download the file anytime through my pc or mobile".
+    # The same judgement the pen-drive tool makes, written by the agent itself into report-<PC>.txt. It goes
+    # to the share and over the app's own port like every other report, so the app and the phone can fetch
+    # it without anyone walking to the PC.
+    $L = New-Object System.Collections.ArrayList
+    function Add-Line($t) { [void]$L.Add($t) }
+    Add-Line ("#" * 90)
+    Add-Line ("#  NETWORK DOCTOR - {0} - {1} - agent {2}" -f $pc, (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $AgentVersion)
+    Add-Line ("#" * 90)
+
+    Add-Line ""
+    Add-Line "VERDICT"
+    $found = @(Scan-Rogue)
+    $bad = @($found | Where-Object { $_.Score -ge 5 })
+    $warn = @($found | Where-Object { $_.Score -ge 3 -and $_.Score -lt 5 })
+    if ($bad.Count) { Add-Line ("  {0} program(s) look MALICIOUS on this PC" -f $bad.Count) }
+    elseif ($warn.Count) { Add-Line ("  nothing malicious; {0} worth a look" -f $warn.Count) }
+    else { Add-Line "  nothing on this PC looks like a breach" }
+    foreach ($f in ($found | Sort-Object Score -Descending)) {
+        Add-Line ("  [{0}] {1}  ({2})" -f $(if ($f.Score -ge 5) { "MALICIOUS" } elseif ($f.Score -ge 3) { "CHECK" } else { "minor" }), $f.Name, $f.Path)
+        foreach ($w in $f.Why) { Add-Line ("      * " + $w) }
+    }
+
+    Add-Line ""
+    Add-Line "WHAT STARTS BY ITSELF FROM A USER-WRITABLE PLACE"
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        $line = ($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
+        if ($line -match '(?i)\\(AppData|ProgramData|Temp|Users\\Public)\\' -and
+            $line -notmatch '(?i)\\(Microsoft|Sophos|NetworkDoctor|Package Cache)\\') {
+            Add-Line ("  task    {0}{1}  ->  {2}" -f $t.TaskPath, $t.TaskName, $line)
+        }
+    }
+    foreach ($k in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+                     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run")) {
+        $v = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+        if (-not $v) { continue }
+        $v.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } |
+            ForEach-Object { Add-Line ("  run key {0} = {1}" -f $_.Name, $_.Value) }
+    }
+
+    Add-Line ""
+    Add-Line "FOLDERS WITH A NAME NO HUMAN CHOSE"
+    foreach ($root in @("$env:ProgramData") + @(Get-ChildItem "C:\Users" -Directory -Force -ErrorAction SilentlyContinue |
+                        ForEach-Object { Join-Path $_.FullName "AppData\Local\Programs" })) {
+        foreach ($d in @(Get-ChildItem $root -Directory -Force -ErrorAction SilentlyContinue |
+                         Where-Object { $_.Name -match '^[A-Za-z]+-[0-9a-f]{8}-' -or $_.Name -match '^[0-9a-f]{8,}$' })) {
+            if ($d.FullName -match '(?i)\\(Microsoft|Sophos|NetworkDoctor|Mozilla-1de4eec8)') { continue }
+            Add-Line ("  {0}   created {1}" -f $d.FullName, $d.CreationTime)
+        }
+    }
+
+    Add-Line ""
+    Add-Line "TALKING TO THE OUTSIDE RIGHT NOW"
+    $procs = @{}; Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procs[$_.Id] = $_.ProcessName }
+    foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+        $r = "$($c.RemoteAddress)"
+        if ($r -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|::1|fe80)') { continue }
+        Add-Line ("  {0,-24} -> {1}:{2}" -f $procs[[int]$c.OwningProcess], $r, $c.RemotePort)
+    }
+
+    $file = Join-Path $local ("report-" + $pc + ".txt")
+    try {
+        $head = if (Test-Path $file) { Get-Content -LiteralPath $file -Raw } else { "" }
+        # newest first, and the file is capped so it cannot grow for ever on a PC nobody looks at
+        $all = (($L -join "`r`n") + "`r`n`r`n" + $head)
+        if ($all.Length -gt 400000) { $all = $all.Substring(0, 400000) }
+        Set-Content -LiteralPath $file -Value $all -Encoding UTF8
+    } catch {}
+    $script:LastReport = Get-Date -Format "yyyy-MM-dd HH:mm"
+    Sync-Http
 }
 
 function Scan-FileSystem {
@@ -1213,7 +1292,8 @@ Lock-Gateway        # shield the router's address at every logon (background run
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
 Send-Passkey 720    # who asked this PC for a website passkey while the agent was not running
 [void](Get-PcHealth) # what is wrong with this PC right now: drivers, disk, pending reboot, Windows Update
-Scan-Rogue          # and: is something hiding on this PC (2.2.0)
+[void](Scan-Rogue)  # and: is something hiding on this PC (2.2.0)
+Write-SelfReport    # and leave a full report the app and the phone can fetch (2.3.0)
 Invoke-AutoCare     # and the weekly tidy-up, if it is due and nobody is working
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
@@ -1263,7 +1343,8 @@ while ($true) {
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
-    if ($tick % 100 -eq 0) { Scan-Rogue }                 # every ~5 min: is something hiding on this PC
+    if ($tick % 100 -eq 0) { [void](Scan-Rogue) }         # every ~5 min: is something hiding on this PC
+    if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

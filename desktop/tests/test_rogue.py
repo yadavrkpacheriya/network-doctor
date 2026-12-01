@@ -106,8 +106,8 @@ class AgentScoresTheSameWay(unittest.TestCase):
             self.s = f.read()
 
     def test_the_agent_runs_it_at_start_and_every_few_minutes(self):
-        self.assertIn("Scan-Rogue          # and: is something hiding on this PC", self.s)
-        self.assertIn("if ($tick % 100 -eq 0) { Scan-Rogue }", self.s)
+        self.assertIn("[void](Scan-Rogue)  # and: is something hiding on this PC", self.s)
+        self.assertIn("if ($tick % 100 -eq 0) { [void](Scan-Rogue) }", self.s)
 
     def test_the_agent_uses_the_same_points_and_thresholds(self):
         fn = self.s[self.s.index("function Scan-Rogue"):self.s.index("function Scan-FileSystem")]
