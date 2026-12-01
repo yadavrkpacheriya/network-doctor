@@ -441,6 +441,56 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
 
     # What a PC agent found on an office PC (nd_pchealth): a device with no driver, a disk nearly full or
     # failing, a restart Windows has been waiting days for, Windows Update switched off.
+    if "memory errors on this pc" in low or "memory error(s)" in low:
+        return _fix(1, "pc_health", "An office PC is reporting memory errors",
+                    "Windows logged errors coming from the RAM. Memory errors corrupt whatever the PC was "
+                    "working on - saved files included - and they never fix themselves. No software can "
+                    "repair RAM; the faulty module has to be found and replaced.",
+                    "Run the Windows memory test on that PC, then replace the module it names.",
+                    ["Computers > PC health: press 'Test the memory at next restart' for that PC, then ask "
+                     "the user to restart it. The test runs before Windows and takes 10-20 minutes.",
+                     "The page lists every module with its slot, part number and serial - pull the one the "
+                     "test names.",
+                     "If the test is clean, suspect the disk next: the same page shows its health.",
+                     "Until it is fixed, do not trust that PC with the only copy of anything."],
+                    app=("Open PC health", "t_pchealth"))
+    if "disk reports trouble" in low or "unreadable sector" in low or "ssd life used" in low:
+        return _fix(1, "pc_health", "A disk is wearing out or has unreadable sectors",
+                    "The drive's own counters report sectors it could not read, or an SSD near the end of "
+                    "its write life. This is the stage before a disk stops answering altogether.",
+                    "Replace that disk. The agent has already copied the user's files to the IT PC.",
+                    ["Check the 'Data rescue' line for that PC on this page - it says what was copied and "
+                     "how much.",
+                     "Order the replacement now; copy the rescue folder back after the new disk is in.",
+                     "Do not run long repair tools on a disk with unreadable sectors - that is when they die."],
+                    app=("Open PC health", "t_pchealth"))
+    if "file system on" in low and "errors" in low:
+        return _fix(2, "pc_health", "The file system on an office PC has errors",
+                    "Windows' own scan found damage in the file system. Left alone it grows, and files start "
+                    "disappearing or opening corrupted.",
+                    "Schedule the repair and restart that PC.",
+                    ["Computers > PC health: 'Repair the disk at next restart' for that PC.",
+                     "Ask the user to restart when convenient; the repair runs before Windows.",
+                     "If it comes back again after the repair, the disk itself is failing - replace it."],
+                    app=("Open PC health", "t_pchealth"))
+    if "restore points are switched off" in low:
+        return _fix(3, "pc_health", "An office PC has no restore points",
+                    "With System Protection off there is nothing to roll back to and no 'Previous versions' "
+                    "of files, so an overwritten or ransomware-encrypted file cannot be recovered locally.",
+                    "The weekly tidy-up turns it back on by itself - no action unless it keeps reappearing.",
+                    ["If this line keeps coming back, something is turning System Protection off: check "
+                     "group policy and any 'PC optimiser' installed on that PC."],
+                    app=("Open PC health", "t_pchealth"))
+    if "keeps restarting by itself" in low:
+        return _fix(2, "pc_health", "An office PC keeps restarting or blue-screening",
+                    "Repeated unexpected restarts are, in order of likelihood: memory, a failing disk, "
+                    "overheating, or a bad driver.",
+                    "Test the memory on that PC first, then look at the disk's health.",
+                    ["Computers > PC health: 'Test the memory at next restart'.",
+                     "Check the same page for disk lines on that PC.",
+                     "Clean the fans and vents if the PC is more than two years old."],
+                    app=("Open PC health", "t_pchealth"))
+
     if "no driver installed" in low or "cannot start (code" in low or "code 43" in low or "code 31" in low:
         return _fix(2, "pc_health", "A device on an office PC has no working driver",
                     "Windows reports the device as not working. A network card, disk controller or printer "

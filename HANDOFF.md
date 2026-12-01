@@ -1,6 +1,30 @@
 # Network Doctor — HANDOFF
 
-_Last updated: 2026-12-01 (v5.7 / agent 1.8.0 / mobile 1.50.1)_
+_Last updated: 2026-12-01 (v5.8 / agent 1.9.0 / mobile 1.50.1)_
+
+## Done (v5.8 + agent 1.9.0 — memory, disk and the data on it)
+Rakesh, 1 Dec: "make an agent for repair ram and hard disk and data restore". What is honestly possible was
+built; what is not possible was NOT pretended:
+- RAM cannot be repaired by software. Ram-Check reads WHEA-Logger 47/46/17/18 (corrected and uncorrected
+  memory errors, 14 days) and counts unexpected restarts (Kernel-Power 41) and blue screens (WER 1001); when
+  anything is found it also lists every module with slot, size, maker, part number, serial and speed, so the
+  right stick is pulled. "Test the memory at next restart" schedules Windows' own memory diagnostic
+  (bcdedit /bootsequence {memdiag}) - the only reliable proof, and it cannot run while Windows is up.
+- Disk-Check: Get-StorageReliabilityCounter (uncorrected read errors, SSD wear, temperature, power-on hours),
+  storage retry events (disk/storahci/stornvme 7/51/153/129), and a READ-ONLY Repair-Volume -Scan. A real
+  repair (-OfflineScanAndFix) is never automatic - it is the "Repair the disk at next restart" button.
+- Data: Backup-Check reports System Protection off / no shadow copies; Protect-Data (weekly) turns restore
+  points back on and makes one; Optimize-Volume (TRIM / light defrag) joined the weekly tidy-up.
+  Evacuate-Data copies every user's Desktop, Documents and Pictures to <share>\rescue\<PC> - COPY ONLY
+  (robocopy /E, never /MOV /MIR /PURGE, no Remove-Item anywhere in it; a test enforces that), and it runs by
+  itself the moment a disk reports trouble, plus on demand.
+- How a PC is asked to do a job: the app writes <share>\want\<job>\<PC>.txt and the agent only READS it
+  (Do-Requests, every ~5 min), so a PC that cannot write to the share can still be asked. The page shows
+  "Waiting for: ..." until the agent's own reply line arrives, then clears the request.
+- App: nd_pchealth gained the advice for every new kind + JOBS/job_path/job_state; five more alert recipes
+  (memory errors P1, disk wearing out P1, file-system errors P2, no restore points P3, repeated crashes P2);
+  three buttons on Computers > PC health.
+- Tests: 15 in test_pchealth.py. 1256 pass; --selftest ERRORS: 0.
 
 ## Done (v5.7 + agent 1.8.0 — every PC checks and tidies itself)
 Rakesh, 1 Dec: "make the new agent run automatically to clean pc and fix drivers or other issues".

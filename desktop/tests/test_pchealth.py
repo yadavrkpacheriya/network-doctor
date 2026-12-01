@@ -159,3 +159,79 @@ class AgentScript(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Hardware(unittest.TestCase):
+    """RAM and disk: software cannot repair either, so the agent proves WHICH part is bad and gets the data
+    off the PC before the disk dies (Rakesh, 1 Dec: "agent for repair ram and hard disk and data restore")."""
+    def _rows(self, now):
+        return [
+            {"t": now, "pc": "P1", "kind": "ram_errors", "severity": "critical", "item": "Memory",
+             "detail": "Windows logged 7 memory error(s) in the last 14 days (newest 2026-12-01 09:40)"},
+            {"t": now, "pc": "P1", "kind": "ram_module", "severity": "ok", "item": "DIMM0",
+             "detail": "8 GB Samsung M471A1K43CB1 serial 12345 at 2667 MHz"},
+            {"t": now, "pc": "P2", "kind": "disk_smart", "severity": "critical", "item": "ST1000LM035",
+             "detail": "14 unreadable sector(s); powered on 1620 days"},
+            {"t": now, "pc": "P2", "kind": "rescue", "severity": "ok", "item": "Data rescue",
+             "detail": "copied the users' Desktop, Documents and Pictures to ...\\rescue\\P2 - about 12.4 GB"},
+            {"t": now, "pc": "P3", "kind": "filesystem", "severity": "warning", "item": "C:",
+             "detail": "the file system scan reported: ScanNeeded (a repair needs a restart)"},
+            {"t": now, "pc": "P3", "kind": "no_restore_points", "severity": "warning", "item": "System Protection",
+             "detail": "restore points are switched off on C: - nothing to roll back to"},
+        ]
+
+    def test_each_finding_says_what_it_means_and_what_to_do(self):
+        now = time.time()
+        got = {g["kind"]: g for g in PH.rows_to_issues(self._rows(now), now=now)}
+        self.assertIn("Software cannot repair RAM", got["ram_errors"]["what"])
+        self.assertIn("slot", got["ram_module"]["title"].lower())
+        self.assertIn("Plan the replacement", got["disk_smart"]["what"])
+        self.assertIn("rescue folder", got["rescue"]["what"])
+        self.assertIn("next restart", got["filesystem"]["what"])
+        self.assertIn("weekly tidy-up turns it back on", got["no_restore_points"]["what"])
+
+    def test_only_the_real_faults_alert_and_each_has_a_recipe(self):
+        now = time.time()
+        issues = PH.rows_to_issues(self._rows(now), now=now)
+        alerts = PH.alerts_for(issues)
+        kinds = sorted({a["text"].split(":")[0] for a in alerts})
+        self.assertEqual(kinds, ["P1", "P2", "P3"])          # the module list and the rescue note do not alert
+        self.assertEqual(len(alerts), 4)
+        for a in alerts:
+            r = AL.explain(a["text"], a["sev"])
+            self.assertEqual(r["kind"], "pc_health", a["text"])
+            self.assertTrue(r["steps"], a["text"])
+            self.assertNotEqual(r["prio"], 0)
+        worst = AL.explain([a for a in alerts if a["text"].startswith("P1")][0]["text"], "critical")
+        self.assertEqual(worst["prio"], 1)
+
+    def test_a_job_is_asked_for_by_file_and_confirmed_by_the_reply(self):
+        now = time.time()
+        share = tempfile.mkdtemp()
+        self.assertEqual(PH.job_path(share, "nonsense", "P1"), "")
+        self.assertEqual(PH.job_path("", "ramtest", "P1"), "")
+        self.assertEqual(PH.job_path(share, "ramtest", "../evil"), os.path.join(share, "want", "ramtest", "..evil.txt"))
+        p = PH.job_path(share, "ramtest", "P1")
+        self.assertTrue(p.endswith(os.path.join("want", "ramtest", "P1.txt")))
+        issues = PH.rows_to_issues(self._rows(now), now=now)
+        self.assertEqual(PH.job_state(issues, "ramtest", "P1", None), "")
+        self.assertEqual(PH.job_state(issues, "ramtest", "P1", now), "waiting")      # nothing back yet
+        done = self._rows(now) + [{"t": now + 120, "pc": "P1", "kind": "ramtest", "severity": "ok",
+                                   "item": "Memory test", "detail": "will run at the next restart"}]
+        self.assertEqual(PH.job_state(PH.rows_to_issues(done, now=now + 120), "ramtest", "P1", now), "done")
+        self.assertEqual(PH.job_state(PH.rows_to_issues(done, now=now + 120), "evacuate", "P2", now), "done")
+
+    def test_the_agent_checks_and_rescues_without_writing_to_the_sick_disk(self):
+        agent = nd_agent.FILES["networkdoctor-agent.ps1"]
+        for bit in ("function Ram-Check", "function Disk-Check", "function Backup-Check", "function Protect-Data",
+                    "function Evacuate-Data", "function Do-Requests", "Get-StorageReliabilityCounter",
+                    "Microsoft-Windows-WHEA-Logger", "bcdedit /bootsequence", "Repair-Volume -DriveLetter $d -OfflineScanAndFix",
+                    "Checkpoint-Computer", "Optimize-Volume"):
+            self.assertIn(bit, agent, bit)
+        scan = agent[agent.index("function Disk-Check"):agent.index("function Backup-Check")]
+        self.assertIn("-Scan -ErrorAction SilentlyContinue", scan)           # read-only while it is only looking
+        self.assertNotIn("OfflineScanAndFix", scan)                          # a repair is never automatic
+        rescue = agent[agent.index("function Evacuate-Data"):agent.index("function Want(")]
+        self.assertIn("robocopy", rescue)
+        for forbidden in ("/MOV", "/MOVE", "/PURGE", "/MIR", "Remove-Item"):
+            self.assertNotIn(forbidden, rescue, forbidden)                   # copy only, never move or delete

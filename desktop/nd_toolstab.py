@@ -2059,6 +2059,8 @@ class ToolsTab:
         ttk.Button(row, text="Refresh", style="Big.TButton", command=self._pchealth_refresh).pack(side="left")
         ttk.Button(row, text="Run 'Fix my PC' on the selected PC",
                    command=self._pchealth_fix).pack(side="left", padx=6)
+        for job, label in PH.JOBS.items():
+            ttk.Button(row, text=label, command=lambda j=job: self._pchealth_job(j)).pack(side="left", padx=3)
         self.var_pch = tk.StringVar(value="reading...")
         ttk.Label(row, textvariable=self.var_pch, foreground="#667085").pack(side="left", padx=10)
         cols = ("sev", "pc", "what", "seen", "count")
@@ -2089,7 +2091,58 @@ class ToolsTab:
                                     time.strftime("%d-%b %H:%M", time.localtime(g["last"])), g["count"]),
                             tags=(tag,))
             self.pch_rows[iid] = g
-        self.var_pch.set(PH.summary(issues))
+        # say what happened to anything we asked a PC to do, so a button never looks ignored
+        waiting = []
+        jobs = (app._settings() or {}).get("pc_jobs") or {}
+        for key, asked in list(jobs.items()):
+            job, _, pc = str(key).partition("|")
+            state = PH.job_state(issues, job, pc, asked)
+            if state == "done":
+                try:
+                    os.remove(PH.job_path((app._settings() or {}).get("endpoint_dir") or "", job, pc))
+                except OSError:
+                    pass
+                jobs.pop(key, None)
+            elif state == "waiting" and time.time() - asked < 7 * 86400:
+                waiting.append(f"{pc}: {PH.JOBS.get(job, job)}")
+            else:
+                jobs.pop(key, None)
+        note = ("   Waiting for: " + "; ".join(waiting)) if waiting else ""
+        self.var_pch.set(PH.summary(issues) + note)
+
+    def _pchealth_job(self, job):
+        """Ask the selected PC's agent to do a job it cannot be told to do any other way: Windows' own memory
+        test or a file-system repair (both run before Windows at the next restart), or an immediate copy of
+        the users' files to the IT PC. The request is a file in the share; the agent reads it within ~5 min."""
+        sel = self.pch_tv.selection()
+        if not sel or sel[0] not in self.pch_rows:
+            messagebox.showinfo(APP, "Select a line for the PC you mean first.")
+            return
+        pc = self.pch_rows[sel[0]]["pc"]
+        share = (self.app._settings() or {}).get("endpoint_dir") or ""
+        path = PH.job_path(share, job, pc)
+        if not path:
+            messagebox.showinfo(APP, "Set the shared folder in Setup first - that is how a PC is asked to do "
+                                     "a job.")
+            return
+        ask = {"ramtest": f"Run Windows' own memory test on {pc} at its next restart?\n\nIt runs before "
+                          f"Windows and takes 10-20 minutes. The user cannot use the PC while it runs.",
+               "chkdsk": f"Schedule a file-system repair on {pc} at its next restart?\n\nIt runs before "
+                         f"Windows. On a large or damaged disk it can take a long time.",
+               "evacuate": f"Copy the users' Desktop, Documents and Pictures from {pc} to this PC now?\n\n"
+                           f"Copy only - nothing on {pc} is moved, changed or deleted."}[job]
+        if not messagebox.askyesno(APP, ask):
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="ascii") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+        except OSError as e:
+            messagebox.showerror(APP, f"Could not write the request to the shared folder:\n{e}")
+            return
+        self.app._settings().setdefault("pc_jobs", {})[f"{job}|{pc}"] = time.time()
+        self.app._save_settings()
+        self.var_pch.set(f"Asked {pc} to: {PH.JOBS[job]} - its agent picks the job up within about 5 minutes.")
 
     def _pchealth_fix(self):
         """Run the full 'Fix my PC' on the PC of the selected row (the agent's own weekly tidy-up is the safe

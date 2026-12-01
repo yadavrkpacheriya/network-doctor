@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "1.8.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "1.9.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -295,7 +295,174 @@ function Get-PcHealth {
         Health-Row "windows_update" "warning" "Windows Update" "the Windows Update service is disabled on this PC"
         $found++
     }
+    $found += Ram-Check
+    $bad = Disk-Check
+    $found += $bad
+    $found += Backup-Check
+    if ($bad -and $asSystem) { Evacuate-Data }      # a disk in trouble: get the files off it now, not later
     return $found
+}
+
+function Ram-Check {
+    # RAM cannot be repaired by software - a faulty module has to be found and swapped. What software CAN do
+    # is prove whether the memory is the culprit and say WHICH slot to pull: Windows logs every corrected and
+    # uncorrected memory error (WHEA-Logger 47/46/17/18) and every unexpected restart (Kernel-Power 41 /
+    # BugCheck 1001), and WMI lists each module with its slot, part number and serial.
+    $found = 0
+    $since = (Get-Date).AddDays(-14)
+    $whea = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WHEA-Logger';
+                                              StartTime=$since} -MaxEvents 200 -ErrorAction SilentlyContinue)
+    $mem = @($whea | Where-Object { $_.Id -in 47,46,17,18 -or $_.Message -match 'memory' })
+    if ($mem.Count) {
+        $worst = if (@($mem | Where-Object { $_.Id -in 46,18 }).Count) { "critical" } else { "warning" }
+        Health-Row "ram_errors" $worst "Memory" `
+            ("Windows logged $($mem.Count) memory error(s) in the last 14 days (newest $($mem[0].TimeCreated.ToString('yyyy-MM-dd HH:mm')))")
+        $found++
+    }
+    $crash = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue)
+    $bug = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; ProviderName='Microsoft-Windows-WER-SystemErrorReporting';
+                                             StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue)
+    if (($crash.Count + $bug.Count) -ge 3) {
+        Health-Row "crashes" "warning" "Windows" `
+            ("$($crash.Count) unexpected restart(s) and $($bug.Count) blue screen(s) in 14 days")
+        $found++
+    }
+    # The module list only goes out when something above is wrong - that is when the slot matters.
+    if ($found) {
+        foreach ($m in @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue)) {
+            Health-Row "ram_module" "ok" ([string]$m.DeviceLocator) `
+                ("$([math]::Round($m.Capacity/1GB)) GB $($m.Manufacturer) $($m.PartNumber) serial $($m.SerialNumber) at $($m.ConfiguredClockSpeed) MHz")
+        }
+    }
+    return $found
+}
+
+function Disk-Check {
+    # Disks DO give warning, and it is readable: the drive's own reliability counters (uncorrected read
+    # errors, wear on an SSD, temperature), the storage events Windows writes when a read has to be retried,
+    # and a read-only file-system scan. None of this changes anything on the disk.
+    $found = 0
+    foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+        $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+        if (-not $c) { continue }
+        $bits = @()
+        if ($c.ReadErrorsUncorrected -gt 0) { $bits += "$($c.ReadErrorsUncorrected) unreadable sector(s)" }
+        if ($c.Wear -ge 80) { $bits += "SSD life used $($c.Wear)%" }
+        if ($c.Temperature -ge 60) { $bits += "running at $($c.Temperature) C" }
+        if ($bits.Count) {
+            $sev = if ($c.ReadErrorsUncorrected -gt 0 -or $c.Wear -ge 90) { "critical" } else { "warning" }
+            Health-Row "disk_smart" $sev ([string]$d.FriendlyName) `
+                (($bits -join ", ") + "; powered on $([math]::Round($c.PowerOnHours/24)) days")
+            $found++
+        }
+    }
+    $se = @(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName=@('disk','Disk','storahci','stornvme');
+                                            StartTime=(Get-Date).AddDays(-7)} -MaxEvents 100 -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -in 7,51,153,129 })
+    if ($se.Count -ge 3) {
+        Health-Row "disk_errors" "warning" "Disk" "$($se.Count) read/write retry errors in the system log this week"
+        $found++
+    }
+    foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })) {
+        $r = Repair-Volume -DriveLetter $v.DriveLetter -Scan -ErrorAction SilentlyContinue   # read-only scan
+        if ($r -and "$r" -ne 'NoErrorsFound') {
+            Health-Row "filesystem" "warning" "$($v.DriveLetter):" `
+                "the file system scan reported: $r (a repair needs a restart)"
+            $found++
+        }
+    }
+    return $found
+}
+
+function Backup-Check {
+    # "Data restore" is only possible if something kept a copy. This checks that the safety nets exist BEFORE
+    # they are needed: System Protection (restore points) and shadow copies, which are what "Previous
+    # versions" of a file come from.
+    $found = 0
+    $sys = $env:SystemDrive
+    $on = $false
+    try {
+        $on = [bool](Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue |
+                     Where-Object { $_.Drive -like "$sys*" })
+    } catch {}
+    if (-not $on) {
+        Health-Row "no_restore_points" "warning" "System Protection" `
+            "restore points are switched off on $sys - there is nothing to roll back to and no 'Previous versions' of files"
+        $found++
+    }
+    $shadow = @(vssadmin list shadows 2>$null | Select-String "Shadow Copy Volume")
+    if ($on -and -not $shadow.Count) {
+        Health-Row "no_shadow_copies" "note" "Previous versions" "no shadow copy exists yet on this PC"
+        $found++
+    }
+    return $found
+}
+
+function Protect-Data {
+    # Weekly, with the tidy-up: make sure the safety net is on and make a fresh restore point. Both are
+    # additive - nothing is overwritten, nothing is deleted.
+    try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction SilentlyContinue } catch {}
+    try {
+        Checkpoint-Computer -Description "Network Doctor weekly" -RestorePointType MODIFY_SETTINGS -ErrorAction SilentlyContinue
+        Health-Row "restore_point" "ok" "System Protection" "weekly restore point created"
+    } catch {}
+}
+
+function Evacuate-Data {
+    # The one thing that actually saves data: when the disk is dying, copy the user's files OFF it to the IT
+    # PC before it fails. Copy only - nothing on this PC is moved, changed or deleted, and a failing disk is
+    # never written to. Runs when the app asks for it (want\evacuate\<PC>.txt) or when a disk reports a fault.
+    if ($script:CentralDead -or -not $Central) { return }
+    $dest = Join-Path $Central "rescue\$pc"
+    try { New-Item -ItemType Directory -Force -Path $dest | Out-Null } catch { Health-Row "rescue" "warning" "Data rescue" "cannot write to $Central - ask IT to allow this PC"; return }
+    $sum = 0
+    foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue |
+                     Where-Object { $_.Name -notin @('Public','Default','All Users','Default User') })) {
+        foreach ($folder in @('Desktop','Documents','Pictures')) {
+            $src = Join-Path $u.FullName $folder
+            if (-not (Test-Path -LiteralPath $src)) { continue }
+            $to = Join-Path $dest ("$($u.Name)\$folder")
+            robocopy $src $to /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:4 | Out-Null
+            try { $sum += (Get-ChildItem $to -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } catch {}
+        }
+    }
+    Health-Row "rescue" "ok" "Data rescue" `
+        ("copied the users' Desktop, Documents and Pictures to $dest - about $([math]::Round($sum/1GB,1)) GB")
+}
+
+function Want($what) {
+    # The app asks a PC to do something by putting a file in the share; the agent only READS it (a PC that
+    # cannot write to the share can still be asked). A local stamp stops it repeating until IT asks again.
+    if (-not $Central) { return $false }
+    $flag = Join-Path $Central "want\$what\$pc.txt"
+    if (-not (Test-Path -LiteralPath $flag)) { return $false }
+    $stamp = Join-Path $local "want-$what.txt"
+    $when = ""
+    try { $when = (Get-Item -LiteralPath $flag).LastWriteTimeUtc.Ticks.ToString() } catch { return $false }
+    $done = ""
+    try { if (Test-Path -LiteralPath $stamp) { $done = (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } } catch {}
+    if ($done -eq $when) { return $false }
+    try { Set-Content -LiteralPath $stamp -Value $when -Encoding ASCII } catch {}
+    return $true
+}
+
+function Do-Requests {
+    if (Want "ramtest") {
+        # Windows' own memory test, at the next restart. It cannot run while Windows is up - and it is the
+        # only reliable way to prove a module is bad.
+        try {
+            bcdedit /bootsequence "{memdiag}" | Out-Null
+            Health-Row "ramtest" "ok" "Memory test" "Windows Memory Diagnostic will run at the next restart of this PC"
+        } catch { Health-Row "ramtest" "warning" "Memory test" "could not schedule the memory test: $($_.Exception.Message)" }
+    }
+    if (Want "evacuate") { Evacuate-Data }
+    if (Want "chkdsk") {
+        try {
+            $d = $env:SystemDrive.TrimEnd(':')
+            Repair-Volume -DriveLetter $d -OfflineScanAndFix -ErrorAction Stop | Out-Null
+            Health-Row "chkdsk" "ok" "Disk repair" "the file system repair is scheduled for the next restart"
+        } catch { Health-Row "chkdsk" "warning" "Disk repair" "could not schedule the repair: $($_.Exception.Message)" }
+    }
 }
 
 function Invoke-AutoCare {
@@ -325,6 +492,13 @@ function Invoke-AutoCare {
     try { ipconfig /flushdns | Out-Null; $did += "DNS cache" } catch {}
     # Drivers: ask Windows to look again at every device - this is what installs a missing driver by itself.
     try { pnputil.exe /scan-devices | Out-Null; $did += "driver scan" } catch {}
+    # TRIM on an SSD / a light defrag on a spinning disk: supported by Windows, safe, and the single biggest
+    # thing that keeps an old PC quick.
+    foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })) {
+        try { Optimize-Volume -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue | Out-Null } catch {}
+    }
+    $did += "disk optimise"
+    Protect-Data                                                 # restore points on + a fresh one this week
     # Repair Windows only when Windows itself says it is damaged.
     try {
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
@@ -884,5 +1058,6 @@ while ($true) {
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
-    if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk space/health, pending reboot
+    if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
+    if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
 }

@@ -41,6 +41,51 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "ram_errors":
+        return (f"Memory errors on this PC - {d}",
+                "Software cannot repair RAM. Ask Network Doctor to run the Windows memory test at the next "
+                "restart (button below), then swap or reseat the module it names. The ram_module lines on "
+                "this page list every stick with its slot, part number and serial, so the right one is pulled.")
+    if kind == "ram_module":
+        return (f"Memory module in slot {item} - {d}", "Reference only: which stick is in which slot.")
+    if kind == "crashes":
+        return (f"This PC keeps restarting by itself - {d}",
+                "Repeated blue screens or power-loss restarts are usually memory, a failing disk or an "
+                "overheating PC - in that order. Run the memory test first; this page shows the disk's own "
+                "health underneath.")
+    if kind == "disk_smart":
+        return (f"The disk reports trouble - {item}: {d}",
+                "Unreadable sectors or a worn-out SSD mean the disk is on its way out. The agent has already "
+                "copied the users' Desktop, Documents and Pictures to the IT PC (see the 'Data rescue' line). "
+                "Plan the replacement now - this does not get better.")
+    if kind == "disk_errors":
+        return (f"Windows is retrying reads and writes on the disk - {d}",
+                "Retries come before failure. Check the cable first on a desktop, then the disk's own health "
+                "above. Make sure the data rescue line below shows a recent copy.")
+    if kind == "filesystem":
+        return (f"The file system on {item} has errors - {d}",
+                "Ask Network Doctor to schedule the repair (button below); it runs at the next restart and "
+                "takes a few minutes. Do not keep working on a disk that reports errors without a copy of "
+                "the data.")
+    if kind == "no_restore_points":
+        return ("Restore points are switched off on this PC",
+                "With System Protection off there is nothing to roll back to and no 'Previous versions' of "
+                "files. The weekly tidy-up turns it back on and makes a restore point by itself - this line "
+                "disappears after the next run.")
+    if kind == "no_shadow_copies":
+        return ("No 'Previous versions' exist yet on this PC",
+                "Previous versions come from shadow copies. One is created with the weekly restore point; "
+                "until then a deleted or overwritten file can only come back from a real backup.")
+    if kind == "restore_point":
+        return (f"Restore point created - {d}", "Nothing to do.")
+    if kind == "rescue":
+        return (f"Data rescue - {d}",
+                "The copy lives in the rescue folder of the IT PC's share, under this PC's name. Check it is "
+                "complete before anybody wipes or replaces the disk.")
+    if kind == "ramtest":
+        return (f"Memory test - {d}", "Restart that PC when the user can spare it; the test runs before Windows.")
+    if kind == "chkdsk":
+        return (f"Disk repair - {d}", "Restart that PC when the user can spare it; the repair runs before Windows.")
     if kind == "auto_care":
         return (f"Weekly tidy-up ran - {d}", "Nothing to do.")
     return (f"{item}: {d}" if item else d or kind, "Look at this PC.")
@@ -76,6 +121,33 @@ def rows_to_issues(rows, now=None, stale_days=STALE_DAYS):
         out.append(dict(g, title=title, what=what, current=(now - g["last"]) <= stale_days * 86400))
     out.sort(key=lambda g: (not g["current"], SEV.get(g["sev"], 1), -g["last"]))
     return out
+
+
+JOBS = {"ramtest": "Test the memory at next restart", "chkdsk": "Repair the disk at next restart",
+        "evacuate": "Copy this PC's files to the IT PC now"}
+JOB_DONE = {"ramtest": "ramtest", "chkdsk": "chkdsk", "evacuate": "rescue"}
+
+
+def job_path(share, job, pc):
+    """Where the app puts the request the agent reads (it only ever READS this, so a PC that cannot write to
+    the share can still be asked to do something)."""
+    import os
+    if not share or job not in JOBS or not str(pc).strip():
+        return ""
+    safe = "".join(c for c in str(pc).strip() if c.isalnum() or c in "-_.")
+    return os.path.join(share, "want", job, safe + ".txt") if safe else ""
+
+
+def job_state(issues, job, pc, asked_at=None):
+    """'done' when the agent has reported back since the request, 'waiting' when it has not, '' when nothing
+    was asked. Lets the page say what is happening instead of leaving a button that seems to do nothing."""
+    if not asked_at:
+        return ""
+    kind = JOB_DONE.get(job)
+    for g in issues:
+        if g["pc"] == pc and g["kind"] == kind and g["last"] >= asked_at - 60:
+            return "done"
+    return "waiting"
 
 
 def alerts_for(issues):
