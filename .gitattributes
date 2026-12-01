@@ -2,7 +2,8 @@
 # matches the checked-out files, and the agent is never delivered as bloated CRLF.
 endpoint/*.ps1 text eol=lf
 endpoint/*.cmd text eol=lf
-# Windows batch files must keep CRLF: cmd.exe mis-parses some constructs with bare LF, and the 1-file
-# rescue/setup scripts carry base64 payloads that are read line by line.
-*.cmd -text
-*.ps1 text eol=crlf
+
+# One exception to the LF rule above. NetworkDoctor-Rescue.cmd is not copied to a PC by the app - it is a
+# generated, self-contained file run straight from a pen drive, and it relies on labels and goto, which
+# cmd.exe can mis-handle in an LF-only batch file. It keeps its CRLF exactly as generated.
+endpoint/NetworkDoctor-Rescue.cmd -text
