@@ -401,3 +401,25 @@ class PhoneLivePcsAndUpdateAction(unittest.TestCase):
     def test_update_all_agents_is_admin_only(self):
         import nd_auth
         self.assertEqual(nd_auth.NEEDS.get("update_all_agents"), "admin")
+
+
+class UpdateAllFeedbackIsRobust(unittest.TestCase):
+    """Rakesh, 2 Dec: clicked Update all agents, ~1 of 24 updated, but NO popup appeared. Cause: the queue
+    pump ran the result callback with no try/except, so if building the popup raised, the popup never showed
+    and the poll loop could stop. The pump must guard each callback, and the result must group failures."""
+
+    def test_poll_guards_call_callbacks(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index('if k == "call":')
+        block = src[i:i + 400]
+        self.assertIn("try:", block)
+        self.assertIn("msg[1]()", block)
+        self.assertIn("must never kill the poll loop", block)
+
+    def test_update_all_result_groups_failures(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _livepcs_update_all")
+        block = src[i:src.index("def _tab_rca")]
+        self.assertIn("Counter(", block)              # groups reasons
+        self.assertIn("one-file setup", block)        # tells the user the real fallback
+        self.assertNotIn('f["ip"]', block)            # no KeyError-prone access in the result builder

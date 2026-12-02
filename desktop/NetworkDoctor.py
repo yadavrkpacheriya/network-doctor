@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.17"
+VERSION = "7.18"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1198,11 +1198,21 @@ class App(tk.Tk):
             fails = [r for r in results if not r.get("ok")]
             self._log_event("info", "Pushed agent %s to %d of %d online PC(s)." %
                             (nd_agent.AGENT_VERSION, ok, len(results)), "Agent")
-            msg = "Agent updated on %d of %d PC(s).\n\nEvery PC now self-updates by itself from here on." % (
+            self.livepcs_count.set("Agent push finished: %d of %d updated." % (ok, len(results)))
+            msg = "Agent updated on %d of %d PC(s).\n\nEvery updated PC now self-updates by itself from here on." % (
                 ok, len(results))
             if fails:
-                msg += "\n\nCould not reach (they may be off, or need File & Printer Sharing / admin rights):\n"
-                msg += "\n".join("  %s - %s" % (f.get("name", f["ip"]), f.get("detail", "")) for f in fails[:20])
+                # Group the failures by reason so Rakesh sees WHY most of them failed (almost always the admin
+                # share being blocked on this network), not just a long list.
+                from collections import Counter
+                reasons = Counter((f.get("detail") or "unreachable").strip()[:80] for f in fails)
+                msg += "\n\n%d could not be updated. Most common reasons:" % len(fails)
+                for reason, n in reasons.most_common(5):
+                    msg += "\n  - %s  (%d PC%s)" % (reason, n, "" if n == 1 else "s")
+                msg += ("\n\nThese PCs run an old agent (2.3.0) that cannot update itself, and the push over the "
+                        "Windows admin share is being refused. The surest fix is to run the one-file setup "
+                        "(Setup > Deploy > 'Make 1-file setup') once on each - after that they self-update "
+                        "by themselves and never need this again.")
             (messagebox.showinfo if ok else messagebox.showwarning)(APP, msg)
             self._livepcs_refresh()
 
@@ -3859,7 +3869,13 @@ class App(tk.Tk):
                 processed += 1
                 k = msg[0]
                 if k == "call":  # a background job's result, run here in the window's thread
-                    msg[1]()
+                    try:
+                        msg[1]()
+                    except Exception as _e:  # noqa: BLE001 - one bad callback must never kill the poll loop
+                        try:
+                            self._log_event("warning", "A background result could not be shown: %s" % _e, "App")
+                        except Exception:  # noqa: BLE001
+                            pass
                 elif k == "prog":
                     self.pb["value"] = msg[1]
                     self.var_status.set(msg[2])

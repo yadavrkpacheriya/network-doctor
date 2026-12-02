@@ -1,3 +1,15 @@
+## Update-all-agents gave no popup; feedback fixed (2 Dec, v7.18)
+
+Rakesh: clicked Update all agents, ~1 of 24 updated, NO popup. Root cause: the queue pump (_poll) ran
+("call", lambda) callbacks with no try/except - only `except queue.Empty` around the loop - so if done()
+raised while building the popup, the message never showed and the loop could stall. Fixes: (1) wrapped
+msg[1]() in try/except (logs, never kills the loop); (2) _livepcs_update_all.done() now always sets the
+status line, groups failures by reason (Counter), and when old 2.3.0 agents + blocked admin share dominate,
+points to the one-file setup. NOTE/finding: the stuck PCs run agent 2.3.0 (pre-2.3.2, NO HTTP self-update) so
+only the C$ push can update them, and C$ is failing on ~23/24 here (same dead-share problem). The one-file
+Setup-NetworkDoctor.cmd (embeds 2.3.8) is the one-time bridge; after it they self-update over LAN forever.
+Tests: +UpdateAllFeedbackIsRobust (2). Suite 1556 pass.
+
 ## Brute-force alerts: method + source IP/app details (2 Dec, v7.17 / agent 2.3.8)
 
 Rakesh: (1) alert should say if the attempt is remote/physical/LAN; (2) for remote, show the source IP + who

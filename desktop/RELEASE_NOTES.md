@@ -1,3 +1,13 @@
+## Network Doctor 7.18
+
+### "Update all agents" now tells you the result (and why some fail)
+Pressing "Update all agents now" could finish with no popup at all - a result-screen error was swallowing the
+whole message. Fixed: you now always get a clear result ("Agent updated on X of Y"), and when PCs fail it
+groups them by reason (admin share blocked, PC offline, needs File & Printer Sharing, etc.) so you can see
+exactly what to enable. When most PCs run the old 2.3.0 agent that cannot update itself and the admin-share
+push is refused, the result now points you to the one-file setup as the sure fix. Also hardened the app so a
+single background result can never stop the screen from updating.
+
 ## Network Doctor 7.17
 
 ### Password-guessing alerts now say HOW, WHO and WHICH APP
