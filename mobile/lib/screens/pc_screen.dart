@@ -577,6 +577,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
       ]),
       PcSection('Devices', Icons.devices, sectionColors[2], [
         ('All devices', () => _devicesTab(s)),
+        ('Live PCs', () => LivePcsTab(s: s, onRefresh: _load)),
         ('Inventory', () => InventoryTab(s: s, onRefresh: _load)),
         ('Network map', () => MapTab(s: s, onRefresh: _load)),
       ]),

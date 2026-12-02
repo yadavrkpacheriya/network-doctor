@@ -1328,6 +1328,169 @@ class ProSecurityTab extends StatelessWidget {
 /// Every office PC's own agent report - drivers, disks, memory, backups - as the PC app shows it.
 /// Added 1 Dec: a disk that is failing, or an agent that has stopped reporting, should reach the phone
 /// without Rakesh having to be at the IT PC.
+/// Live PCs - every office PC reporting now, with its real CPU / RAM free / disk free, how fresh the last
+/// report is, whether the agent is too old to self-update, and an "Update all agents" button that pushes the
+/// newest agent to every PC at once (Rakesh, 2 Dec: "update the phone app also for the same"). Mirrors the
+/// desktop Live PCs menu.
+class LivePcsTab extends StatelessWidget {
+  const LivePcsTab({super.key, required this.s, required this.onRefresh});
+  final Map<String, dynamic> s;
+  final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final rows = _ms(s['livepcs']);
+    final oldCount = (s['livepcs_old'] is num) ? (s['livepcs_old'] as num).toInt() : 0;
+    final canUpdate = s['can_update_agents'] == true;
+    final needAttention = rows
+        .where((r) => r['contained'] != null && '${r['contained']}'.isNotEmpty ||
+            r['worst'] == 'critical' ||
+            r['worst'] == 'warning')
+        .length;
+
+    String pct(Object? v) => (v == null || '$v'.isEmpty) ? '-' : '$v%';
+    Color rowColor(Map<String, dynamic> r) {
+      if ('${r['contained'] ?? ''}'.isNotEmpty) return Colors.indigo.shade50;
+      if (r['worst'] == 'critical') return Colors.red.shade50;
+      if (r['worst'] == 'warning') return Colors.orange.shade50;
+      if (r['stale'] == true) return Colors.grey.shade200;
+      return Colors.green.shade50;
+    }
+
+    Widget liveChip(Map<String, dynamic> r) {
+      final fresh = '${r['fresh'] ?? ''}';
+      final stale = r['stale'] == true;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: stale ? Colors.grey.shade400 : Colors.green.shade600,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Text(fresh.isEmpty ? '?' : fresh,
+            style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+      );
+    }
+
+    Future<void> updateAll() async {
+      if (!await _confirm(context, 'Update all agents',
+          'Push the latest agent to every online PC at once, using the admin login saved on the PC. '
+          'Nothing on the PCs changes except updating the agent. Old agents that cannot update themselves '
+          'get fixed in this one pass, and every PC self-updates by itself afterwards.')) {
+        return;
+      }
+      if (context.mounted) {
+        await runOnPc(context, 'update_all_agents', const {}, title: 'Update all agents');
+        onRefresh();
+      }
+    }
+
+    return RefreshIndicator(
+      onRefresh: onRefresh,
+      child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${rows.length} PC(s) reporting · $needAttention need attention', style: t.titleMedium),
+              if (oldCount > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('$oldCount on an old agent — press "Update all agents" to fix them in one pass.',
+                      style: TextStyle(color: Colors.orange.shade800)),
+                ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.system_update),
+                  label: const Text('Update all agents now'),
+                  onPressed: canUpdate ? updateAll : null,
+                ),
+              ),
+              if (!canUpdate)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('Save one admin login on the PC first (Setup → Deploy the PC agent).',
+                      style: t.bodySmall?.copyWith(color: Colors.grey)),
+                ),
+            ]),
+          ),
+        ),
+        if (rows.isEmpty)
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('No PCs reporting yet'),
+              subtitle: Text('Install the agent on the office PCs, then they appear here with their live data.'),
+            ),
+          ),
+        for (final r in rows)
+          Card(
+            color: rowColor(r),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(
+                    child: Text('${r['pc'] ?? '?'}   ${r['ip'] ?? ''}',
+                        style: t.titleSmall, overflow: TextOverflow.ellipsis),
+                  ),
+                  liveChip(r),
+                ]),
+                const SizedBox(height: 4),
+                Text('CPU ${pct(r['cpu'])}   ·   RAM free ${pct(r['ram'])}   ·   Disk free ${pct(r['disk'])}'),
+                const SizedBox(height: 2),
+                Row(children: [
+                  Text('agent ${r['agent'] ?? '?'}', style: t.bodySmall),
+                  if (r['agent_old'] == true) ...[
+                    const SizedBox(width: 6),
+                    Text('(old — will be updated)',
+                        style: t.bodySmall?.copyWith(color: Colors.orange.shade800)),
+                  ],
+                ]),
+                if ('${r['contained'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                      r['contained'] == 'full'
+                          ? '⛔ Auto-contained — internet blocked on this PC.'
+                          : '⚠ Limited — only the bad address is blocked.',
+                      style: TextStyle(color: Colors.indigo.shade700, fontWeight: FontWeight.w600)),
+                  Wrap(spacing: 6, children: [
+                    TextButton(
+                        onPressed: () async {
+                          await runOnPc(context, 'uncontain', {'pc': r['pc']});
+                          onRefresh();
+                        },
+                        child: const Text('Undo — full internet')),
+                    TextButton(
+                        onPressed: () async {
+                          await runOnPc(context, 'contain_limited', {'pc': r['pc']});
+                          onRefresh();
+                        },
+                        child: const Text('Limited')),
+                    TextButton(
+                        onPressed: () async {
+                          await runOnPc(context, 'netshield_off', {'pc': r['pc']});
+                          onRefresh();
+                        },
+                        child: const Text('Turn off here')),
+                  ]),
+                ],
+                if (_ms(r['findings']).isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  for (final f in _ms(r['findings']).take(6))
+                    Text('• [${f['sev'] ?? ''}] ${f['item'] ?? ''} — ${f['detail'] ?? ''}',
+                        style: t.bodySmall),
+                ],
+              ]),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
 class PcHealthTab extends StatelessWidget {
   const PcHealthTab({super.key, required this.s, required this.onRefresh});
   final Map<String, dynamic> s;

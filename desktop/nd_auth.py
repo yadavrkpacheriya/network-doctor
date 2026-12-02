@@ -32,6 +32,8 @@ NEEDS = {
     "block_sites": "operator", "unblock_sites": "operator",
     "router_reboot": "admin", "poweroff": "admin", "defense_config": "admin", "defense_arm": "admin",
     "defense_release": "operator",
+    "uncontain": "operator", "contain_limited": "operator", "netshield_off": "operator", "netshield_on": "operator",
+    "update_all_agents": "admin",   # pushes software to every PC - admin only
     "account": "admin", "settings": "admin",
 }
 SESSION_TTL = 12 * 3600

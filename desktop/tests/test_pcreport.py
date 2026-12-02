@@ -373,3 +373,31 @@ class UpdateAllAgentsButton(unittest.TestCase):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertIn("Update all agents now", src)
         self.assertIn("command=self._livepcs_update_all", src)
+
+
+class PhoneLivePcsAndUpdateAction(unittest.TestCase):
+    """Rakesh, 2 Dec: 'update the phone app also for the same'. The phone snapshot must carry livepcs rows and
+    an old-agent count, and an admin-gated update_all_agents action must exist."""
+
+    def test_snapshot_builds_livepcs_block(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn('snap["livepcs"]', src)
+        self.assertIn('snap["livepcs_old"]', src)
+        self.assertIn('snap["can_update_agents"]', src)
+        # it must use the fixed reader over the real folders
+        start = src.index('snap["contained"] = contained')
+        block = src[start:start + 1400]
+        self.assertIn("EP.live_pcs(", block)
+        self.assertIn("EP.default_dirs(", block)
+
+    def test_update_all_agents_action_present(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn('if name == "update_all_agents":', src)
+        start = src.index('if name == "update_all_agents":')
+        block = src[start:start + 1600]
+        self.assertIn("DP.admin_creds(", block)
+        self.assertIn("DP.deploy_all(", block)
+
+    def test_update_all_agents_is_admin_only(self):
+        import nd_auth
+        self.assertEqual(nd_auth.NEEDS.get("update_all_agents"), "admin")

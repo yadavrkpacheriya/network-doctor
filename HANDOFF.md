@@ -1,3 +1,16 @@
+## Phone app: Live PCs view + "Update all agents" (2 Dec, app v7.15 / mobile 1.52.0+64)
+
+Rakesh: "update the phone app also for the same and fix all issues at once for phone app".
+Desktop (_snapshot): added snap["livepcs"] (EP.live_pcs over EP.default_dirs - fixed metrics, fresh/stale,
+agent_old, findings, contained), snap["livepcs_old"], snap["can_update_agents"]. Added /api/action
+"update_all_agents" (admin-gated in nd_auth.NEEDS) that runs DP.deploy_all to every DP.windows_targets PC in a
+background thread using the saved admin login. Containment actions (uncontain/contain_limited/netshield_*)
+given explicit operator role.
+Mobile (Flutter): new LivePcsTab in pc_actions.dart (CPU/RAM free/disk free, Live chip, (old) flag, contained
+Undo/Limited/Turn-off, "Update all agents now" -> update_all_agents). Wired into Office PC > Devices.
+phone_api unchanged (fields additive; phone doesn't gate on it). No flutter toolchain here -> CI analyzes/builds.
+Desktop suite 1544 pass. Tests: +PhoneLivePcsAndUpdateAction (3).
+
 ## One-click "Update all agents now" (2 Dec, v7.14)
 
 Rakesh: "yes update all agent at once". Added _livepcs_update_all + an "Update all agents now" button on the

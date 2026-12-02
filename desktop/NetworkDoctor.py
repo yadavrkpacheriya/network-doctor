@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.14"
+VERSION = "7.15"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7102,6 +7102,43 @@ class App(tk.Tk):
                 self.queue_agent_want(pc, "netshield-off", False)
                 msg = "Auto-protect turned ON for %s." % pc
             return {"ok": True, "message": msg}
+        if name == "update_all_agents":
+            # Phone asks the PC to push the newest agent to every online PC over the saved admin login - the
+            # same one-pass update as the desktop "Update all agents now" button (Rakesh, 2 Dec). Needs one
+            # admin login saved on the PC; it runs in the background and the result shows in the activity log.
+            creds = DP.admin_creds(self._settings().get("admin_logins") or [])
+            if not creds:
+                return {"ok": False, "message": "Save one admin login on the PC first (Setup > Deploy the "
+                                                 "PC agent > admin user + password > Save login), then try again."}
+            targets = DP.windows_targets(getattr(self, "devices", []) or [])
+            if not targets:
+                return {"ok": False, "message": "No online PCs found yet. Run a scan first, then try again."}
+            if getattr(self, "_agent_push_busy", False):
+                return {"ok": True, "message": "An agent update is already running."}
+            self._agent_push_busy = True
+            central = self._settings().get("endpoint_dir") or ""
+
+            def push():
+                import tempfile
+                src = tempfile.mkdtemp(prefix="nd-agent-phone-")
+                ok = 0
+                try:
+                    for nm, text in nd_agent.FILES.items():
+                        with open(os.path.join(src, nm), "w", encoding="utf-8", newline="") as fh:
+                            fh.write(text)
+                    results = DP.deploy_all(targets, creds, central, src, workers=4)
+                    ok = sum(1 for r in results if r.get("ok"))
+                except Exception:  # noqa: BLE001
+                    results = []
+                self._agent_push_busy = False
+                self.q.put(("call", lambda: self._log_event(
+                    "info", "Phone: pushed agent %s to %d of %d online PC(s)." %
+                    (nd_agent.AGENT_VERSION, ok, len(targets)), "Agent")))
+
+            threading.Thread(target=push, daemon=True).start()
+            return {"ok": True, "message": "Updating the agent on %d online PC(s) now. They will show the new "
+                                           "version within a couple of minutes, and self-update by themselves "
+                                           "from here on." % len(targets)}
         if name == "alert_status":
             self.alert_log.set_status({str(a.get("id"))}, "fixed" if a.get("status") == "fixed" else "open",
                                       "marked on the phone")
@@ -7608,6 +7645,28 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         snap["contained"] = contained
+        # Live PCs for the phone: one row per reporting agent PC with the real CPU/RAM/disk, its health state,
+        # how fresh the last report is, and whether the agent is too old to self-update - the same data the
+        # desktop Live PCs menu shows (Rakesh, 2 Dec: "update the phone app also for the same"). Read-only.
+        livepcs = []
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            old_n = 0
+            for r in EP.live_pcs(folder, now=now):
+                if r.get("agent_old"):
+                    old_n += 1
+                livepcs.append({"pc": r["pc"], "ip": r.get("ip", ""), "agent": r.get("agent", ""),
+                                "agent_old": bool(r.get("agent_old")),
+                                "cpu": r.get("cpu", ""), "ram": r.get("ram", ""), "disk": r.get("disk", ""),
+                                "last": r.get("last", ""), "fresh": r.get("fresh", ""),
+                                "stale": bool(r.get("stale")), "worst": r.get("worst", "ok"),
+                                "contained": r.get("contained", ""),
+                                "findings": r.get("findings", [])})
+            snap["livepcs_old"] = old_n          # how many agents the "Update all agents" button would fix
+            snap["can_update_agents"] = bool(DP.admin_creds(self._settings().get("admin_logins") or []))
+        except Exception:  # noqa: BLE001
+            pass
+        snap["livepcs"] = livepcs
         # Background phone push: the topic used to be created ONLY when the phone sent a push_setup action,
         # which never fired for Rakesh - so push_topic stayed empty and every push silently no-opped (Rakesh,
         # 1 Dec: "phone does not notify, it just shows when I open the app"). Create it here on first snapshot

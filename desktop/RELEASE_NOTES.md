@@ -1,3 +1,12 @@
+## Network Doctor 7.15
+
+### Phone app gets the same Live PCs view + "Update all agents"
+The phone app now has a **Live PCs** screen (Office PC → Devices → Live PCs) that mirrors the desktop: every
+reporting PC with its real CPU / RAM free / disk free, a **Live / Xm ago / STALE** status so you can trust the
+data is current, an **(old)** flag on agents that can't self-update, the quarantine Undo / Limited / Turn-off
+buttons, and an **"Update all agents now"** button that pushes the latest agent to every PC at once - all from
+your phone, no PC needed. (The button needs one admin login saved on the PC.)
+
 ## Network Doctor 7.14
 
 ### "Update all agents now" - one button, every PC
