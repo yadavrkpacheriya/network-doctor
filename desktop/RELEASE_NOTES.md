@@ -1,3 +1,11 @@
+## Network Doctor 7.7
+
+### Auto-protect is on by default, and tells you with buttons to choose
+Auto-containment now protects every PC without being switched on. When a PC is quarantined you get a phone
+notification with three choices you can tap: Undo (full internet back), Limited (the PC goes back online
+and only the one bad address stays blocked), or Turn off auto-protect for that PC. You decide; the PC acts
+within a minute.
+
 ## Network Doctor 7.6
 
 ### Auto-containment: a breached PC can cut itself off

@@ -458,11 +458,12 @@ function Scan-Rogue {
 }
 
 function NetShield-Wanted {
-    # IT switched auto-containment ON from Network Doctor (a want\netshield\<pc>.txt or \ALL.txt token).
-    # Off unless that token exists, so a PC never isolates itself unless IT asked for the feature.
-    if (Want "netshield") { Set-Content -LiteralPath (Join-Path $local "netshield.on") -Value "1" -Encoding ASCII }
-    if (Want "netshield-off") { Remove-Item -LiteralPath (Join-Path $local "netshield.on") -Force -ErrorAction SilentlyContinue }
-    return (Test-Path -LiteralPath (Join-Path $local "netshield.on"))
+    # Auto-containment is ON by default (Rakesh, 1 Dec: "auto protect the pc and just notify me"). IT can turn
+    # it OFF for a PC from Network Doctor (a want netshield-off token); turning it back ON clears that. The two
+    # signals in Contain-IfBreached (high score AND an outside beacon) are what make default-on safe.
+    if (Want "netshield-off") { Set-Content -LiteralPath (Join-Path $local "netshield.off") -Value "1" -Encoding ASCII }
+    if (Want "netshield")     { Remove-Item -LiteralPath (Join-Path $local "netshield.off") -Force -ErrorAction SilentlyContinue }
+    return (-not (Test-Path -LiteralPath (Join-Path $local "netshield.off")))
 }
 
 function Contain-IfBreached($found) {
@@ -470,6 +471,17 @@ function Contain-IfBreached($found) {
         if (-not (NetShield-Wanted)) { return }
         $hit = @($found | Where-Object { $_.Score -ge 6 -and $_.Beacon }) | Sort-Object Score -Descending | Select-Object -First 1
         if (-not $hit) { return }
+        # record the bad outside address this process was calling, so "limited quarantine" can block just it
+        $badip = ""
+        try {
+            foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+                if ([int]$c.OwningProcess -eq [int]$hit.Pid) {
+                    $r = "$($c.RemoteAddress)"
+                    if ($r -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)' -and $knownIps -notcontains $r) { $badip = $r; break }
+                }
+            }
+        } catch {}
+        if ($badip) { try { Set-Content -LiteralPath (Join-Path $local "contained-ip.txt") -Value $badip -Encoding ASCII } catch {} }
         $stamp = Join-Path $local "contained.txt"
         $already = ""
         try { if (Test-Path -LiteralPath $stamp) { $already = (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } } catch {}
@@ -481,20 +493,42 @@ function Contain-IfBreached($found) {
         # Stop the offending process too (its file, not the PC).
         try { Stop-Process -Id $hit.Pid -Force -ErrorAction SilentlyContinue } catch {}
         Set-Content -LiteralPath $stamp -Value "on" -Encoding ASCII
-        $msg = "QUARANTINED this PC's internet: $($hit.Name) (score $($hit.Score)) was calling out. LAN kept so IT can still reach it. Undo from Network Doctor."
+        $msg = "QUARANTINED this PC's internet: $($hit.Name) (score $($hit.Score)) was calling out to $badip. LAN kept so IT can still reach it. In Network Doctor: Undo, or Limited (block only $badip)."
         Health-Row "contained" "critical" "Auto-containment" $msg
         Sync-Http
     } catch {}
 }
 
 function Lift-Containment {
-    # IT cleared the PC from Network Doctor (want\uncontain) -> remove the block and clear the stamp.
+    # IT acted on the containment notification from Network Doctor:
+    #   want "uncontain" -> full restore (remove the block entirely).
+    #   want "contain-limited" -> keep the PC online, block ONLY the bad outside address that was recorded, so
+    #     work continues while the loader still cannot reach its server. The bad IP is in contained-ip.txt.
     try {
-        if (-not (Want "uncontain")) { return }
-        netsh advfirewall firewall delete rule name="NetworkDoctor Quarantine" 2>$null | Out-Null
-        Remove-Item -LiteralPath (Join-Path $local "contained.txt") -Force -ErrorAction SilentlyContinue
-        Health-Row "contained" "ok" "Auto-containment" "Internet restored on this PC by IT."
-        Sync-Http
+        if (Want "uncontain") {
+            netsh advfirewall firewall delete rule name="NetworkDoctor Quarantine" 2>$null | Out-Null
+            netsh advfirewall firewall delete rule name="NetworkDoctor BlockPeer" 2>$null | Out-Null
+            Remove-Item -LiteralPath (Join-Path $local "contained.txt") -Force -ErrorAction SilentlyContinue
+            Health-Row "contained" "ok" "Auto-containment" "Internet restored on this PC by IT."
+            Sync-Http
+            return
+        }
+        if (Want "contain-limited") {
+            $ip = ""
+            try { $ip = (Get-Content -LiteralPath (Join-Path $local "contained-ip.txt") -TotalCount 1).Trim() } catch {}
+            netsh advfirewall firewall delete rule name="NetworkDoctor Quarantine" 2>$null | Out-Null
+            if ($ip) {
+                netsh advfirewall firewall delete rule name="NetworkDoctor BlockPeer" 2>$null | Out-Null
+                netsh advfirewall firewall add rule name="NetworkDoctor BlockPeer" dir=out action=block remoteip=$ip 2>$null | Out-Null
+                Set-Content -LiteralPath (Join-Path $local "contained.txt") -Value "limited" -Encoding ASCII
+                Health-Row "contained" "warning" "Auto-containment" "Switched to limited: this PC is back online, only $ip stays blocked (IT's choice)."
+            } else {
+                Remove-Item -LiteralPath (Join-Path $local "contained.txt") -Force -ErrorAction SilentlyContinue
+                Health-Row "contained" "ok" "Auto-containment" "Internet restored (no single address to keep blocking)."
+            }
+            Sync-Http
+            return
+        }
     } catch {}
 }
 

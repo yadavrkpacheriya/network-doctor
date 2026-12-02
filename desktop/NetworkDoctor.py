@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.6"
+VERSION = "7.7"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6875,6 +6875,28 @@ class App(tk.Tk):
             self.alert_log.save()
             self._refresh_alerts()
             return {"ok": True, "message": "Rejected - this fix won't be offered again"}
+        if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
+            # Act on the auto-containment notification. `pc` = the PC name the contained alert carries.
+            pc = str(a.get("pc") or "").strip()
+            if not pc:
+                return {"ok": False, "message": "which PC?"}
+            if name == "uncontain":
+                self.queue_agent_want(pc, "uncontain", True)
+                self.queue_agent_want(pc, "contain-limited", False)
+                msg = "Restoring internet on %s - it will be back within a minute." % pc
+            elif name == "contain_limited":
+                self.queue_agent_want(pc, "contain-limited", True)
+                self.queue_agent_want(pc, "uncontain", False)
+                msg = "%s back online; only the bad address stays blocked." % pc
+            elif name == "netshield_off":
+                self.queue_agent_want(pc, "netshield-off", True)
+                self.queue_agent_want(pc, "netshield", False)
+                msg = "Auto-protect turned OFF for %s." % pc
+            else:
+                self.queue_agent_want(pc, "netshield", True)
+                self.queue_agent_want(pc, "netshield-off", False)
+                msg = "Auto-protect turned ON for %s." % pc
+            return {"ok": True, "message": msg}
         if name == "alert_status":
             self.alert_log.set_status({str(a.get("id"))}, "fixed" if a.get("status") == "fixed" else "open",
                                       "marked on the phone")
@@ -7367,6 +7389,20 @@ class App(tk.Tk):
                                 "title": r["title"], "text": x["text"], "fix": fx[0]["label"],
                                 "why": r["why"], "ip": x.get("ip", "")})
         snap["pending_approval"] = pending
+        # Auto-containment: PCs the agent has cut off (or limited). Each carries the three actions the phone
+        # shows - Undo (full internet back), Limited (only the bad address stays blocked), Turn off auto-protect
+        # for this PC - so Rakesh "just gets notified and can select undo or limited quarantine" (2 Dec).
+        contained = []
+        try:
+            for c in EP.contained_pcs(self._settings().get("endpoint_dir") or ""):
+                contained.append({"pc": c["pc"], "state": c["state"], "when": c.get("when"),
+                                  "detail": c.get("detail", ""),
+                                  "actions": [{"action": "uncontain", "label": "Undo - full internet"},
+                                              {"action": "contain_limited", "label": "Limited - block only the bad address"},
+                                              {"action": "netshield_off", "label": "Turn off auto-protect for this PC"}]})
+        except Exception:  # noqa: BLE001
+            pass
+        snap["contained"] = contained
         # Background phone push: the topic used to be created ONLY when the phone sent a push_setup action,
         # which never fired for Rakesh - so push_topic stayed empty and every push silently no-opped (Rakesh,
         # 1 Dec: "phone does not notify, it just shows when I open the app"). Create it here on first snapshot

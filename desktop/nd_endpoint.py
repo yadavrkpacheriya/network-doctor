@@ -369,6 +369,29 @@ def read_health(folder, since_days=14, now=None):
     return out
 
 
+def contained_pcs(folder, since_days=3, now=None):
+    """PCs the agent has auto-contained (health kind 'contained'), newest row per PC. The agent writes this
+    row with severity 'critical' when it quarantines, 'warning' for limited mode, and 'ok' when restored, so
+    the newest row's severity IS the current state. Returns [{pc, state, when, detail}] for any PC whose
+    latest containment row is still critical or warning - i.e. still contained - so the app/phone can show
+    the Undo / Limited buttons (Rakesh, 2 Dec)."""
+    latest = {}
+    for r in read_health(folder, since_days=since_days, now=now):
+        if r.get("kind") != "contained":
+            continue
+        pc = r.get("pc")
+        if pc and pc not in latest:          # read_health is newest-first, so first seen = latest
+            latest[pc] = r
+    out = []
+    for pc, r in latest.items():
+        sev = (r.get("severity") or "").lower()
+        if sev in ("critical", "warning"):
+            out.append({"pc": pc, "state": "full" if sev == "critical" else "limited",
+                        "when": r.get("when"), "detail": r.get("detail", "")})
+    out.sort(key=lambda x: x["pc"])
+    return out
+
+
 def read_passkey(folder, since_days=2, now=None):
     """What the agents recorded about "sign in with a passkey" boxes on the office PCs (key-*.csv, agent
     1.6.0+). Returns {PC name: [rows as nd_passkey.parse_log makes them]}, newest first, so the app can judge

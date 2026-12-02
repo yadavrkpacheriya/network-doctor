@@ -154,10 +154,61 @@ class PhonePushActuallyFires(unittest.TestCase):
 
     def test_topic_is_auto_created_on_snapshot(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
-        block = src.split('snap["pending_approval"] = pending', 1)[1][:600]
+        block = src.split("if not st.get(\"push_topic\")", 1)[1][:600]
         self.assertIn("PUSH.new_topic()", block)
 
     def test_serious_alerts_push_not_only_router_approvals(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertIn('("critical", "warning")', src)
         self.assertIn("_pushed_alert_id", src)
+
+
+class ContainmentNotifiesWithButtons(unittest.TestCase):
+    """Rakesh, 2 Dec: auto-protect ON by default, then just notify him with Undo / Limited quarantine /
+    turn-off buttons he can pick."""
+
+    def test_auto_protect_is_on_by_default_in_the_agent(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                   encoding="utf-8").read()
+        ns = ps1.split("function NetShield-Wanted", 1)[1].split("\nfunction ", 1)[0]
+        # it is ON unless a netshield.off stamp exists
+        self.assertIn('return (-not (Test-Path -LiteralPath (Join-Path $local "netshield.off")))', ns)
+
+    def test_contained_pcs_reads_the_latest_state(self):
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        now = time.time()
+        t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 60))
+        with open(os.path.join(d, "health-BRIJESH-202612.csv"), "w", encoding="utf-8") as f:
+            f.write("time,pc,kind,severity,item,detail\n")
+            f.write('%s,BRIJESH,contained,critical,Auto-containment,QUARANTINED calling out to 1.2.3.4\n' % t)
+        got = EP.contained_pcs(d, now=now)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["pc"], "BRIJESH")
+        self.assertEqual(got[0]["state"], "full")
+
+    def test_a_restored_pc_drops_off_the_list(self):
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        now = time.time()
+        older = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 300))
+        newer = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 60))
+        with open(os.path.join(d, "health-X-202612.csv"), "w", encoding="utf-8") as f:
+            f.write("time,pc,kind,severity,item,detail\n")
+            f.write('%s,X,contained,critical,Auto-containment,q\n' % older)
+            f.write('%s,X,contained,ok,Auto-containment,restored\n' % newer)
+        self.assertEqual(EP.contained_pcs(d, now=now), [])
+
+    def test_the_phone_actions_exist_in_the_app(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        for act in ('"uncontain"', '"contain_limited"', '"netshield_off"', '"netshield_on"'):
+            self.assertIn(act, src)
+
+    def test_snapshot_carries_the_three_buttons(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        blk = src.split('snap["contained"]', 1)[0][-900:]
+        self.assertIn('"action": "uncontain"', blk)
+        self.assertIn('"action": "contain_limited"', blk)
+        self.assertIn('"action": "netshield_off"', blk)

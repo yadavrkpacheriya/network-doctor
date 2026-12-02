@@ -1542,3 +1542,19 @@ STILL TO DO (UI): a desktop/phone button to turn netshield on per-PC and an Appr
 alert - the backend (queue_agent_want) is ready; only the button is missing. The contained Health-Row
 already pushes to the phone via the 7.4 serious-alert push.
 
+## 2026-12-02 09:15 - auto-protect ON by default + notify-with-buttons (app 7.7 / agent 2.3.6)
+Rakesh: "auto protect the pc and just notify me where i can check and select undo option or limited quarantine."
+- Agent NetShield-Wanted is now ON by default (returns true unless a netshield.off stamp exists; IT turns it
+  off per PC). The two-signal guard (score>=6 AND external beacon, $knownIps excluded) is what makes default-on safe.
+- Contain-IfBreached records the bad outside IP to contained-ip.txt; push message names it.
+- Lift-Containment handles want "uncontain" (full restore) and want "contain-limited" (PC back online, block
+  only the bad IP via a BlockPeer rule).
+- App: _agent_want_token / queue_agent_want serve jobs over GET /api/agent-want (LAN+report key). Phone/app
+  actions uncontain / contain_limited / netshield_off / netshield_on write those jobs.
+- Snapshot now has snap["contained"] = [{pc,state,when,detail,actions:[Undo, Limited, Turn off]}], from
+  EP.contained_pcs() (newest 'contained' health row per PC; drops off when severity returns to ok). The
+  contained row already pushes to the phone via the 7.4 serious-alert push.
+- Tests: ContainmentNotifiesWithButtons (5). 1494 pass, selftest 0.
+- UI note: the desktop window still needs a visible list/buttons mirror of snap["contained"] (phone has it);
+  backend + phone are done.
+

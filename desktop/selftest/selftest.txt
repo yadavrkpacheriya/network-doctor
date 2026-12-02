@@ -1,4 +1,4 @@
-Network Doctor 7.5 self-test, 43 pages
+Network Doctor 7.6 self-test, 43 pages
 ok    Home > Overview
 ok    Assistant > Fix Assistant
 ok    Scan & Devices > All devices
@@ -42,7 +42,7 @@ ok    Setup > Setup
 ok    Setup > What is missing
 ok    Setup > Config backup & diff
 ok    Setup > Pro / Activate
-ok    phone link /api/state: 53 kB, keys 35
+ok    phone link /api/state: 53 kB, keys 36
 ok    phone link /api/action ping: Ping 127.0.0.1 from the PC started
 
 ERRORS: 0
