@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -285,15 +285,25 @@ function Get-PcHealth {
     if (@($pend | Where-Object { Test-Path $_ }).Count) {
         $up = [math]::Round((New-TimeSpan -Start (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalDays, 1)
         if ($up -ge 3) {
-            Health-Row "reboot" "warning" "Windows" "an update is waiting for a restart; this PC has been on for $up days"
+            Health-Row "reboot" "note" "Windows" "an update is waiting for a restart; this PC has been on for $up days"
             $found++
         }
     }
     # Windows Update switched off leaves the PC without security fixes.
     $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
     if ($wu -and $wu.StartType -eq 'Disabled') {
-        Health-Row "windows_update" "warning" "Windows Update" "the Windows Update service is disabled on this PC"
-        $found++
+        # Fix it automatically instead of nagging: put the service back to Manual (its Windows default) so
+        # updates can run again. Reversible, safe, needs admin - which the agent has when run as SYSTEM.
+        $fixed = $false
+        if ($asSystem) {
+            try { Set-Service wuauserv -StartupType Manual -ErrorAction Stop; $fixed = $true } catch {}
+        }
+        if ($fixed) {
+            Health-Row "windows_update" "ok" "Windows Update" "Windows Update was switched off - turned it back on automatically"
+        } else {
+            Health-Row "windows_update" "note" "Windows Update" "the Windows Update service is disabled on this PC (needs admin to re-enable)"
+            $found++
+        }
     }
     $found += Ram-Check
     $bad = Disk-Check
@@ -632,9 +642,22 @@ function Backup-Check {
                      Where-Object { $_.Drive -like "$sys*" })
     } catch {}
     if (-not $on) {
-        Health-Row "no_restore_points" "warning" "System Protection" `
-            "restore points are switched off on $sys - there is nothing to roll back to and no 'Previous versions' of files"
-        $found++
+        # Fix it automatically: turn System Protection on and make a first restore point. Additive and safe.
+        $fixed = $false
+        if ($asSystem) {
+            try {
+                Enable-ComputerRestore -Drive "$sys\" -ErrorAction Stop
+                Checkpoint-Computer -Description "Network Doctor first point" -RestorePointType MODIFY_SETTINGS -ErrorAction SilentlyContinue
+                $fixed = $true
+            } catch {}
+        }
+        if ($fixed) {
+            Health-Row "no_restore_points" "ok" "System Protection" "restore points were off on $sys - turned them on and made a first point automatically"
+        } else {
+            Health-Row "no_restore_points" "note" "System Protection" `
+                "restore points are switched off on $sys (needs admin to turn on)"
+            $found++
+        }
     }
     $shadow = @(vssadmin list shadows 2>$null | Select-String "Shadow Copy Volume")
     if ($on -and -not $shadow.Count) {
@@ -1123,7 +1146,7 @@ function Update-Over-Http {
         try {
             Set-Content -LiteralPath (Join-Path $DST "networkdoctor-agent.ps1") -Value $body -Encoding UTF8
         } catch { return $false }
-        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd")) {
+        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
             $t = Http-Get ($u + "/api/agent-dist?f=" + $extra)
             if ($t) { try { Set-Content -LiteralPath (Join-Path $DST $extra) -Value $t -Encoding UTF8 } catch {} }
         }
@@ -1178,7 +1201,7 @@ function Update-Self {
         # Everything else Network Doctor published - fix-launch.cmd, the disk tool, whatever is added later.
         # Named one by one on purpose: only files this agent is meant to run, never anything that happens to
         # be sitting in the share.
-        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd")) {
+        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
             $f = Join-Path $dist $extra
             if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
         }

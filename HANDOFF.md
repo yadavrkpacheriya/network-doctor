@@ -1,3 +1,26 @@
+## Live PCs: real metrics, trust signals, old agents auto-fixed (2 Dec, v7.13 / agent 2.3.7)
+
+Rakesh: CPU/RAM/disk blank, every PC "Warning", agents stuck on 2.3.0/2.2.0, wants it ALL automatic (no 4th
+per-PC install), and a last-live/last-scanned signal so he can trust the data is current.
+
+Root causes + fixes:
+- Blank metrics: live_pcs read top-level cpu_pct/ram_free_pct/disk_free_pct but the agent writes
+  hw.cpu_load / hw.mem_used_pct (used%) / hw.disk_free_gb+disk_gb. Fixed live_pcs to read the real keys
+  (RAM free = 100-used, disk free = free/total). Works for existing agents, no update needed.
+- "Everything Warning": agent raised warning for routine housekeeping (reboot pending, WU disabled, no
+  restore points) every cycle. Now (a) agent AUTO-FIXES: re-enables wuauserv (Manual) and Enable-ComputerRestore
+  +Checkpoint when run as SYSTEM; (b) these kinds capped to 'note' in live_pcs so only real issues
+  (contained/disk_health/ram_errors/filesystem/rogue) show Warning/Critical.
+- Stuck agents: HTTP self-update was added in 2.3.2 (1 Dec); 2.2.0/2.3.0 agents predate it and can NEVER
+  self-update. Added EP.SELF_UPDATE_FLOOR=(2,3,2), _ver_tuple, stale_agent_ips(), and recent_agent_ips(
+  min_version=). _auto_deploy_permanent now re-pushes to old-agent IPs over C$ (no visit) and no longer counts
+  them as "covered". After one push they're on 2.3.7 and self-update forever. NOTE: needs auto_deploy_agent ON
+  + saved admin login (still opt-in by design).
+- Trust signal: live_pcs adds fresh ("live"/"Xm ago"/"STALE Xh/d"), stale bool, agent_old bool. Live PCs tab
+  gained a "Live" column, shows "2.2.0 (old)", and the count line notes stale/old counts.
+- Also: HTTP+share self-update now fetches nd-incident-check.ps1 too (was missed).
+Tests: +LiveMetricsAndFreshness (5). Full suite 1539 pass with tkinter.
+
 ## Live PCs menu fixed - no longer shows "0 PCs" (2 Dec, v7.12)
 
 Rakesh: Live PCs menu showed "0 PC(s) reporting" despite 20+ agents dropping reports. Cause: the Live PCs

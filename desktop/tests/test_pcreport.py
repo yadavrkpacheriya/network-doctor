@@ -285,3 +285,72 @@ class LivePcsReadsTheRealReportsFolder(unittest.TestCase):
         json.dump({"hostname": "SUMIT", "agent": "2.3.6"}, open(os.path.join(d, "pc-SUMIT.json"), "w"))
         rows = EP.live_pcs(d)
         self.assertEqual([r["pc"] for r in rows], ["SUMIT"])
+
+
+class LiveMetricsAndFreshness(unittest.TestCase):
+    """Rakesh, 2 Dec: CPU/RAM/disk were all blank, every PC showed Warning, and agents stayed on old versions.
+    The agent writes hw.cpu_load / hw.mem_used_pct / hw.disk_free_gb, not top-level cpu_pct; live_pcs must read
+    the real keys, cap routine housekeeping to 'note', and flag staleness + un-updatable agents."""
+
+    def _mk(self, d, name, body, age=0):
+        import os, json, time
+        p = os.path.join(d, "pc-%s.json" % name)
+        json.dump(body, open(p, "w"))
+        if age:
+            os.utime(p, (time.time() - age, time.time() - age))
+
+    def test_metrics_come_from_hw_keys(self):
+        import nd_endpoint as EP, tempfile
+        d = tempfile.mkdtemp()
+        self._mk(d, "A", {"hostname": "A", "agent": "2.3.6",
+                          "hw": {"cpu_load": 12, "mem_used_pct": 63, "disk_gb": 400, "disk_free_gb": 160}})
+        r = EP.live_pcs(d)[0]
+        self.assertEqual(r["cpu"], 12)
+        self.assertEqual(r["ram"], 37)   # 100 - 63 used
+        self.assertEqual(r["disk"], 40)  # 160/400
+
+    def test_housekeeping_does_not_make_a_pc_warning(self):
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        self._mk(d, "B", {"hostname": "B", "agent": "2.3.6", "hw": {}})
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-B-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,B,reboot,warning,Windows,restart waiting\n"
+                     % time.strftime("%Y-%m-%d %H:%M:%S"))
+        r = {x["pc"]: x for x in EP.live_pcs(d)}["B"]
+        self.assertEqual(r["worst"], "note")   # not 'warning'
+
+    def test_real_problem_still_flags(self):
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        self._mk(d, "C", {"hostname": "C", "agent": "2.3.6", "hw": {}})
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-C-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,C,disk_health,critical,Disk,failing\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        r = {x["pc"]: x for x in EP.live_pcs(d)}["C"]
+        self.assertEqual(r["worst"], "critical")
+
+    def test_freshness_label_and_stale_flag(self):
+        import nd_endpoint as EP, tempfile
+        d = tempfile.mkdtemp()
+        self._mk(d, "D", {"hostname": "D", "agent": "2.3.6", "hw": {}})
+        self._mk(d, "E", {"hostname": "E", "agent": "2.3.6", "hw": {}}, age=9000)
+        rows = {x["pc"]: x for x in EP.live_pcs(d)}
+        self.assertEqual(rows["D"]["fresh"], "live")
+        self.assertFalse(rows["D"]["stale"])
+        self.assertTrue(rows["E"]["stale"])
+        self.assertTrue(rows["E"]["fresh"].startswith("STALE"))
+
+    def test_old_agent_flagged_and_targeted_for_repush(self):
+        import nd_endpoint as EP, tempfile
+        d = tempfile.mkdtemp()
+        self._mk(d, "OLD", {"hostname": "OLD", "agent": "2.2.0", "adapters": [{"ip": "192.168.0.50"}], "hw": {}})
+        self._mk(d, "NEW", {"hostname": "NEW", "agent": "2.3.6", "adapters": [{"ip": "192.168.0.90"}], "hw": {}})
+        rows = {x["pc"]: x for x in EP.live_pcs(d)}
+        self.assertTrue(rows["OLD"]["agent_old"])
+        self.assertFalse(rows["NEW"]["agent_old"])
+        # old agent must be queued for re-push, and NOT counted as covered by a self-updating agent
+        self.assertEqual(EP.stale_agent_ips(d), {"192.168.0.50"})
+        self.assertEqual(EP.recent_agent_ips(d, min_version=EP.SELF_UPDATE_FLOOR), {"192.168.0.90"})

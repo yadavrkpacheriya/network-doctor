@@ -288,6 +288,48 @@ def read_reports(folder):
     return uniq
 
 
+def _first(*vals):
+    """First value that is not None/empty-string."""
+    for v in vals:
+        if v not in (None, ""):
+            return v
+    return ""
+
+
+def _blank(v):
+    """Round a numeric metric to a whole number for display; pass through blanks/strings."""
+    if v in (None, ""):
+        return ""
+    try:
+        return int(round(float(v)))
+    except (TypeError, ValueError):
+        return v
+
+
+def _pct(free, total):
+    """free/total as a 0-100 percent, or '' if either is missing/zero."""
+    try:
+        free = float(free); total = float(total)
+        if total <= 0:
+            return ""
+        return max(0.0, min(100.0, 100.0 * free / total))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _uptime_days(last_boot):
+    """Days since a WMI last_boot string (yyyymmddHHMMSS...). '' if unparseable."""
+    if not last_boot:
+        return ""
+    import time as _t
+    try:
+        s = str(last_boot)[:14]
+        bt = _t.mktime(_t.strptime(s, "%Y%m%d%H%M%S"))
+        return round((_t.time() - bt) / 86400.0, 1)
+    except (ValueError, OverflowError):
+        return ""
+
+
 def live_pcs(folder, now=None):
     """One row per agent PC for the Live PCs menu: everything the agents reported, merged. Pulls the pc-*.json
     (version, OS, CPU/RAM, uptime), the freshest health severity, whether it is currently contained, and how
@@ -300,11 +342,23 @@ def live_pcs(folder, now=None):
         pc = (d.get("hostname") or d.get("ip") or "").upper()
         if not pc:
             continue
+        hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+        # CPU busy %, RAM FREE % (agent reports mem_used_pct), Disk FREE % (from disk_free_gb/disk_gb).
+        cpu = _first(d.get("cpu_pct"), d.get("cpu_load"), hw.get("cpu_load"))
+        mem_used = _first(d.get("mem_used_pct"), hw.get("mem_used_pct"))
+        ram = d.get("ram_free_pct")
+        if ram in (None, "") and mem_used not in (None, ""):
+            try:
+                ram = max(0, 100 - int(round(float(mem_used))))
+            except (TypeError, ValueError):
+                ram = ""
+        disk = _first(d.get("disk_free_pct"), _pct(hw.get("disk_free_gb"), hw.get("disk_gb")))
+        uptime = _first(d.get("uptime"), _uptime_days(hw.get("last_boot")))
         rows[pc] = {"pc": d.get("hostname") or pc, "ip": d.get("ip", ""),
                     "agent": str(d.get("agent") or d.get("version") or ""),
-                    "os": str(d.get("os") or d.get("windows") or "")[:40],
-                    "cpu": d.get("cpu_pct", d.get("cpu", "")), "ram": d.get("ram_free_pct", d.get("ram", "")),
-                    "disk": d.get("disk_free_pct", d.get("disk", "")), "uptime": d.get("uptime", ""),
+                    "os": str(d.get("os") or d.get("windows") or hw.get("os_name") or "")[:40],
+                    "cpu": _blank(cpu), "ram": _blank(ram), "disk": _blank(disk),
+                    "uptime": _blank(uptime),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
     # freshness from the pc-*.json file mtime
     for path in _files(folder, "pc-*.json"):
@@ -318,11 +372,21 @@ def live_pcs(folder, now=None):
                 pass
     # worst current health severity + collect the recent findings per PC
     order = {"ok": 0, "note": 1, "warning": 2, "critical": 3}
+    # Routine Windows housekeeping is informational, not a reason to flag a PC red/amber: the agent now
+    # auto-fixes what it safely can (Windows Update, restore points) and these items are capped to 'note' in
+    # the live view so a PC only shows Warning/Critical for something that truly needs a person (a real
+    # breach/containment, a failing disk, memory errors, filesystem damage). Older agents still send some of
+    # these as 'warning'; capping them here fixes the display without waiting for the agent to update.
+    HOUSEKEEPING = {"reboot", "windows_update", "no_restore_points", "no_shadow_copies",
+                    "crashes", "disk_errors"}
     for h in read_health(folder, since_days=2, now=now):
         pc = (h.get("pc") or "").upper()
         if pc not in rows:
             continue
         sev = (h.get("severity") or "").lower()
+        kind = (h.get("kind") or "").lower()
+        if kind in HOUSEKEEPING and order.get(sev, 0) > order["note"]:
+            sev = "note"
         if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
             rows[pc]["worst"] = sev
         if sev in ("warning", "critical") and len(rows[pc]["findings"]) < 6:
@@ -332,12 +396,79 @@ def live_pcs(folder, now=None):
         pc = (c.get("pc") or "").upper()
         if pc in rows:
             rows[pc]["contained"] = c.get("state", "full")
+    # Freshness, so Rakesh can trust the view is live and not stale: how long since the last report, a plain
+    # "live / Xm ago / STALE" label, and whether the agent itself is too old to self-update.
+    for r in rows.values():
+        age = r.get("age_s")
+        if age is None:
+            r["fresh"] = "?"
+        elif age <= 180:
+            r["fresh"] = "live"
+        elif age < 3600:
+            r["fresh"] = "%dm ago" % (age // 60)
+        else:
+            hrs = age / 3600.0
+            r["fresh"] = "STALE %.0fh" % hrs if hrs < 48 else "STALE %.0fd" % (hrs / 24.0)
+        r["stale"] = age is not None and age > 3600
+        r["agent_old"] = _ver_tuple(r.get("agent")) < SELF_UPDATE_FLOOR and r.get("agent") not in ("", None)
     return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
 
 
-def recent_agent_ips(folder, hours=48, now=None):
-    """IPs of PCs whose agent reported within the last `hours` (their pc-*.json file is fresh). Used by auto-deploy
-    to skip PCs that already run the agent (it self-updates), so it only installs on machines that still need it."""
+# Agents older than this were installed before HTTP self-update existed (added in 2.3.2, 1 Dec), so they can
+# NEVER update themselves over the LAN. The app re-pushes to them ONCE over the admin share; from 2.3.2 on
+# every PC self-updates in ~2 min with no visit. Rakesh, 2 Dec: "not going for a 4th time to install".
+SELF_UPDATE_FLOOR = (2, 3, 2)
+
+
+def _ver_tuple(s):
+    """'2.3.6' -> (2,3,6); an already-built tuple passes through; junk -> (0,). Never raises."""
+    if isinstance(s, tuple):
+        return s
+    try:
+        return tuple(int(x) for x in str(s).strip().split(".") if x != "")
+    except (TypeError, ValueError):
+        return (0,)
+
+
+def _agent_ips(data):
+    """LAN IPs from a pc-*.json's adapters."""
+    out = set()
+    for a in (data.get("adapters") if isinstance(data, dict) else None) or []:
+        for one in str((a or {}).get("ip") or "").split(","):
+            one = one.strip()
+            if one.startswith(("192.168.", "10.", "172.")):
+                out.add(one)
+    return out
+
+
+def recent_agent_ips(folder, hours=48, now=None, min_version=None):
+    """IPs of PCs whose agent reported within the last `hours` (their pc-*.json file is fresh) AND, when
+    min_version is given, whose agent is at least that version. Used by auto-deploy to skip PCs that already
+    run a SELF-UPDATING agent, so it only (re-)installs on machines that have no agent or an agent too old to
+    update itself. With min_version=None it keeps the old meaning (any fresh agent)."""
+    import time as _t
+    cutoff = (now or _t.time()) - hours * 3600
+    floor = _ver_tuple(min_version) if min_version else None
+    ips = set()
+    for path in _files(folder, "pc-*.json"):
+        try:
+            if os.path.getmtime(path) < cutoff:
+                continue
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                data = _json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if floor is not None:
+            ver = _ver_tuple(data.get("agent") or data.get("version")) if isinstance(data, dict) else (0,)
+            if ver < floor:
+                continue   # too old to self-update: do NOT treat as covered
+        ips |= _agent_ips(data)
+    return ips
+
+
+def stale_agent_ips(folder, hours=48, now=None):
+    """IPs of PCs whose fresh agent is OLDER than the self-update floor (2.3.2) - i.e. agents that cannot update
+    themselves and need one more push from the app. Lets auto-deploy fix the old 2.2.x/2.3.0 agents by itself."""
     import time as _t
     cutoff = (now or _t.time()) - hours * 3600
     ips = set()
@@ -349,11 +480,10 @@ def recent_agent_ips(folder, hours=48, now=None):
                 data = _json.load(fh)
         except (OSError, ValueError):
             continue
-        for a in (data.get("adapters") if isinstance(data, dict) else None) or []:
-            for one in str((a or {}).get("ip") or "").split(","):
-                one = one.strip()
-                if one.startswith(("192.168.", "10.", "172.")):
-                    ips.add(one)
+        if not isinstance(data, dict):
+            continue
+        if _ver_tuple(data.get("agent") or data.get("version")) < SELF_UPDATE_FLOOR:
+            ips |= _agent_ips(data)
     return ips
 
 

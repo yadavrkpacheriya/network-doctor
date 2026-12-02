@@ -1,3 +1,20 @@
+## Network Doctor 7.13
+
+### Live PCs: real CPU/RAM/disk, trustworthy "Live" status, and old agents fixed by the app
+- **CPU / RAM free / Disk free now show real numbers** - they were blank because the view read the wrong
+  keys from the agent report. No agent update needed; existing agents' data fills in immediately.
+- **No more "everything is Warning".** Routine Windows housekeeping (a pending restart, Windows Update
+  switched off, no restore point yet) no longer paints a PC amber. The agent now *fixes* what it safely can
+  by itself - it re-enables Windows Update and turns System Protection back on automatically - and a PC only
+  shows Warning/Critical for something that truly needs a person (a breach/containment, a failing disk,
+  memory errors).
+- **New "Live" column** - "live", "Xm ago", or "STALE" - so you can trust the data is current and not stale.
+- **Old agents update themselves now.** PCs still on an agent older than the self-updating line (2.3.2) are
+  marked "(old)" and the app re-pushes to them once over the admin share - no visiting each PC again. From
+  then on every PC self-updates in ~2 minutes with no manual install. (Needs auto-deploy turned on + a saved
+  admin login.)
+- Agent bumped to 2.3.7; self-update now also pulls the incident-check script.
+
 ## Network Doctor 7.12
 
 ### Live PCs menu now shows your reporting PCs

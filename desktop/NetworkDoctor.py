@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.12"
+VERSION = "7.13"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1031,9 +1031,9 @@ class App(tk.Tk):
         pv.pack(fill="both", expand=True)
         a = ttk.Frame(pv); pv.add(a, weight=3)
         self.livepcs_tv = make_tree(
-            a, ("ip", "agent", "cpu", "ram", "disk", "last", "state"),
-            ("IP", "Agent", "CPU %", "RAM free %", "Disk free %", "Last report", "State"),
-            (110, 70, 70, 95, 95, 95, 150), first=("PC", 170), sr=True)
+            a, ("ip", "agent", "cpu", "ram", "disk", "last", "live", "state"),
+            ("IP", "Agent", "CPU %", "RAM free %", "Disk free %", "Last report", "Live", "State"),
+            (110, 90, 60, 80, 80, 85, 80, 140), first=("PC", 160), sr=True)
         for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
@@ -1070,7 +1070,7 @@ class App(tk.Tk):
                 tag = "critical"
             elif r["worst"] == "warning":
                 tag = "warning"
-            elif r.get("age_s") is not None and r["age_s"] > 3600:
+            elif r.get("stale"):
                 tag = "stale"
             if r["worst"] in ("critical", "warning") or r.get("contained"):
                 bad += 1
@@ -1079,11 +1079,23 @@ class App(tk.Tk):
                      else r["worst"].title() if r["worst"] != "ok" else "OK")
             def pct(v):
                 return str(v) if v not in ("", None) else "-"
+            agent = r.get("agent", "") or "?"
+            if r.get("agent_old"):
+                agent += " (old)"
             tv.insert("", "end", iid=r["pc"], text=r["pc"],
-                      values=(r.get("ip", ""), r.get("agent", ""), pct(r.get("cpu")), pct(r.get("ram")),
-                              pct(r.get("disk")), r.get("last", "-") or "-", state),
+                      values=(r.get("ip", ""), agent, pct(r.get("cpu")), pct(r.get("ram")),
+                              pct(r.get("disk")), r.get("last", "-") or "-",
+                              r.get("fresh", "?"), state),
                       tags=(tag,) if tag else ())
-        self.livepcs_count.set("%d PC(s) reporting - %d need attention" % (len(rows), bad))
+        stale_n = sum(1 for r in rows if r.get("stale"))
+        old_n = sum(1 for r in rows if r.get("agent_old"))
+        extra = []
+        if stale_n:
+            extra.append("%d stale (no report in 1h+)" % stale_n)
+        if old_n:
+            extra.append("%d on an old agent - app will re-push" % old_n)
+        tail = ("   |   " + ", ".join(extra)) if extra else ""
+        self.livepcs_count.set("%d PC(s) reporting - %d need attention%s" % (len(rows), bad, tail))
 
     def _livepcs_pick(self, _=None):
         tv = self.livepcs_tv
@@ -2631,12 +2643,20 @@ class App(tk.Tk):
         perm = DP.permanent_targets(devices, self.db, min_days=5)
         if not perm:
             return
-        # skip PCs whose agent already checked in within the last 2 days (they have it + it self-updates)
+        # Skip PCs whose agent already checked in recently AND is new enough to self-update (>= 2.3.2); an agent
+        # older than that cannot update itself, so it must be re-pushed once from here (Rakesh, 2 Dec: no more
+        # per-PC installs). recent_agent_ips(min_version=...) returns only the self-updating ones as "covered".
+        folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
         try:
-            reported = EP.recent_agent_ips(self._settings().get("endpoint_dir") or "", hours=48)
+            covered = EP.recent_agent_ips(folder, hours=48, min_version=EP.SELF_UPDATE_FLOOR)
+            stale = EP.stale_agent_ips(folder, hours=48)
         except Exception:  # noqa: BLE001
-            reported = set()
-        todo = [t for t in perm if t["ip"] not in reported]
+            covered, stale = set(), set()
+        # Targets: permanent PCs that are not covered, PLUS any PC still on an old agent that cannot self-update.
+        todo = [t for t in perm if t["ip"] not in covered]
+        stale_only = [t for t in (DP.windows_targets(devices) or [])
+                      if t["ip"] in stale and t["ip"] not in {x["ip"] for x in todo}]
+        todo += stale_only
         if not todo:
             return
         central = self._settings().get("endpoint_dir") or ""
