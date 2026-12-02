@@ -940,6 +940,38 @@ CAT_OFF = "Not online now (seen before)"
 CAT_ORDER = [CAT_ROUTER, CAT_NET, CAT_PC, CAT_CAM, CAT_PRN, CAT_BIO, CAT_PHONE, CAT_IOT, CAT_UNK, CAT_OFF]
 
 
+# The groups the user wants to SEE devices bucketed into - cameras and recorders (DVR/NVR) as two separate
+# groups, network gear in its own group, etc. (Rakesh, 2 Dec: DVR/NVR all together, cameras all together).
+# display_group() is the one function every list, menu and export uses so the grouping is identical
+# everywhere. It is a view over the stored category; it does not change how a device is stored or fixed.
+GROUP_ROUTER = "Router / Gateway"
+GROUP_NET = "Switches & access points"
+GROUP_NVR = "DVR / NVR recorders"
+GROUP_CAM = "CCTV cameras"
+GROUP_PC = "Computers / laptops"
+GROUP_PRN = "Printers / scanners"
+GROUP_BIO = "Biometric / attendance"
+GROUP_PHONE = "Phones / tablets"
+GROUP_IOT = "Smart TV / IoT"
+GROUP_UNK = "Unknown devices"
+GROUP_ORDER = [GROUP_ROUTER, GROUP_NET, GROUP_NVR, GROUP_CAM, GROUP_PC, GROUP_PRN,
+               GROUP_BIO, GROUP_PHONE, GROUP_IOT, GROUP_UNK]
+
+
+def display_group(d):
+    """The one grouping every device list uses. Splits the CCTV family into recorders vs cameras, and renames
+    the router/switch family so a plain switch is not labelled 'router'. Returns one of GROUP_ORDER."""
+    cat = d.get("category", "")
+    if cat == CAT_ROUTER:
+        return GROUP_ROUTER
+    if cat == CAT_NET:
+        return GROUP_NET
+    if cat == CAT_CAM:
+        return GROUP_NVR if cctv_role(d) == "nvr" else GROUP_CAM
+    return {CAT_PC: GROUP_PC, CAT_PRN: GROUP_PRN, CAT_BIO: GROUP_BIO,
+            CAT_PHONE: GROUP_PHONE, CAT_IOT: GROUP_IOT}.get(cat, GROUP_UNK)
+
+
 def short_category(cat):
     """Short label for a category string ('CCTV cameras / DVR / NVR' -> 'CCTV cameras') - the same shortening
     the device counts elsewhere use, so a count change (e.g. in a new/missing-device summary) names cameras
@@ -953,19 +985,16 @@ def category_counts(devices):
     from collections import Counter
     c = Counter()
     for d in devices:
-        short = short_category(d.get("category", ""))
-        if short == short_category(CAT_CAM) and cctv_role(d) == "nvr":
-            c["DVR / NVR"] += 1
-        else:
-            c[short] += 1
-    return dict(sorted(c.items(), key=lambda x: -x[1]))
+        c[display_group(d)] += 1               # the same grouping every list uses (cameras vs DVR/NVR split)
+    # keep GROUP_ORDER where counts tie, else most common first
+    return dict(sorted(c.items(), key=lambda x: (-x[1], GROUP_ORDER.index(x[0]) if x[0] in GROUP_ORDER else 99)))
 
 
 def breakdown_text(devices):
     """'6 CCTV cameras, 2 Phones' from a list of devices - used to break a bare "8 new devices" style count
     down by category, so "yesterday 32 cameras, today 40" is explained instead of left for someone to notice
     and then hunt through the device list for."""
-    return ", ".join(f"{n} {k}" for k, n in category_counts(devices).items() if k)
+    return ", ".join(f"{n} {k.split(' /')[0]}" for k, n in category_counts(devices).items() if k)
 
 V_CAM = ["hikvision", "dahua", "uniview", "aditya infotech", "cp plus", "xiongmai", "tvt digital", "axis communications",
          "hanwha", "vivotek", "tiandy", "ezviz", "imou", "prama", "milesight", "godrej security"]

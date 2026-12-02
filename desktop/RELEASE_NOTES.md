@@ -1,3 +1,10 @@
+## Network Doctor 7.9
+
+### Device groups fixed - recorders and cameras no longer mixed
+Every device list and count now groups by what a device actually is: DVR/NVR recorders in one group,
+CCTV cameras in another, switches & access points in their own, and so on - the same grouping everywhere,
+instead of cameras and recorders sharing one bucket.
+
 ## Network Doctor 7.8
 
 ### New "Live PCs" menu - every system's live data in one place

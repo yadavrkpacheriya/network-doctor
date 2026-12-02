@@ -52,7 +52,7 @@ class CategoryBreakdown(unittest.TestCase):
 
     def test_category_counts_sorted_most_common_first(self):
         ds = [dev("m1", core.CAT_CAM), dev("m2", core.CAT_CAM), dev("m3", core.CAT_PHONE)]
-        self.assertEqual(list(core.category_counts(ds).items()), [("CCTV cameras", 2), ("Phones", 1)])
+        self.assertEqual(list(core.category_counts(ds).items()), [("CCTV cameras", 2), ("Phones / tablets", 1)])
 
     def test_breakdown_text(self):
         ds = [dev("m1", core.CAT_CAM), dev("m2", core.CAT_CAM), dev("m3", core.CAT_PHONE)]

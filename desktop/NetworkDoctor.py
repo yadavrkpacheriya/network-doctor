@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.8"
+VERSION = "7.9"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3951,8 +3951,12 @@ class App(tk.Tk):
             groups = [(None, sorted(T.filter_devices(list(self.devices), *fargs),
                                     key=lambda d: core.ip_key(d.get("ip") or "0.0.0.0")))]
         else:
-            groups = [(c, T.filter_devices([d for d in self.devices if d["category"] == c], *fargs))
-                      for c in core.CAT_ORDER]
+            # Group by the DISPLAY group, not the raw category, so DVR/NVR recorders are one group and cameras
+            # another, switches/APs their own, etc. (Rakesh, 2 Dec). display_group() is the shared rule.
+            by_group = {}
+            for d in T.filter_devices(list(self.devices), *fargs):
+                by_group.setdefault(core.display_group(d), []).append(d)
+            groups = [(g, by_group.get(g, [])) for g in core.GROUP_ORDER]
         for c, ds in groups:
             if self.var_sort_bw.get():
                 # rank by LIVE rate only; an offline device has no live rate (its IP's traffic may now be another
@@ -3975,7 +3979,6 @@ class App(tk.Tk):
                 # among them (Rakesh, 27 Nov). Stable sort keeps IP order inside each band.
                 ds.sort(key=lambda d: (
                     0 if d["online"] else 1,
-                    0 if (c == core.CAT_CAM and core.cctv_role(d) == "nvr") else 1,
                     core.ip_key(d.get("ip") or "0.0.0.0")))
             if (n_recent or n_unchk) and not self.var_sort_bw.get() and not flat:
                 # new / unchecked devices float to the very top of the group (keeps the online/recorder order below)

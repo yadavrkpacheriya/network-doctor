@@ -1566,3 +1566,14 @@ row per PC, worst-first. Page _tab_livepcs: colour-coded tree (critical/warning/
 with recent findings, and for a contained PC the Undo / Limited / Turn-off buttons wired to _remote(). Tests:
 LivePcsMenu (4). 1498 pass, selftest 0.
 
+## 2026-12-02 09:50 - device groups: cameras vs DVR/NVR split everywhere (app 7.9)
+Rakesh: categories still mixed; wants DVR/NVR all one group, cameras all one group, etc. Root cause: CAT_CAM
+is a single stored category "CCTV cameras / DVR / NVR"; the split existed only in the counts bar, not in the
+device list. Rather than split the stored category (21 usages, risky), added nd_core.display_group(d) +
+GROUP_ORDER as the single view-layer grouping (GROUP_NVR before GROUP_CAM, GROUP_NET named "Switches & access
+points", etc.). The main device list now groups by display_group (not CAT_ORDER); category_counts() and the
+Home summary use it too; breakdown_text shortens the label so summaries stay compact. Storage/fix logic
+unchanged. Tests updated to new labels + 2 new. 1500 pass, selftest 0.
+NOTE: Live PCs menu + inventory export still read raw category in places - fine (they are PC-only / full
+category), but if he wants the export grouped the same way, switch its sort key to display_group too.
+
