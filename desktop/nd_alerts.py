@@ -205,6 +205,41 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "A camera with a new password also needs that password typed on the NVR / DVR channel."],
                     app=("Open Login sweep", "sweep"))
 
+    # Password-guessing on a PC (Windows Event 4625). This MUST be matched before the "from the internet"
+    # exposure branch below, because the brute-force text itself says "from the internet!" and "close Remote
+    # Desktop to the internet" - which otherwise sent this alert to the wrong (port-forward/UPnP) fix and a
+    # title that was not even in the list (Rakesh, 2 Dec: "it opened another issue not in the list"). The fix
+    # here is to lock the account down and stop the guessing, not to close a port forward.
+    if "failed logins on" in low or "trying to guess" in low or "event id 4625" in low:
+        ext = "from the internet" in low
+        rdp = "remote desktop" in low
+        where = ("from the internet" if ext else "over Remote Desktop" if rdp else "from inside the network")
+        return _fix(1 if (ext or rdp) else 2, "bruteforce",
+                    "Someone is guessing a PC's password",
+                    "Windows logged repeated failed sign-ins on this PC (Event 4625) - a password-guessing "
+                    "(brute-force) attempt" + (", and it is coming from the internet over Remote Desktop, which "
+                    "is how these PCs get broken into within days." if (ext or rdp) else
+                    ", from another device on your own network."),
+                    ("Stop Remote Desktop being reachable from the internet and change that account's password now."
+                     if (ext or rdp) else
+                     "Find the device on your network that is trying these logins, and change the account's password."),
+                    (["On the router: close the Remote Desktop port forward (TCP 3389) and turn off UPnP, so this "
+                      "PC can no longer be reached from the internet (Firewall / port-forward list).",
+                      "On the PC in the alert: change that account's password to a long one, and lock the account "
+                      "after a few wrong tries (Account Lockout Policy).",
+                      "If Remote Desktop is needed from outside, use a VPN - never a direct port forward.",
+                      "Check that account on the PC for any sign-in that actually SUCCEEDED (Event 4624).",
+                      "Re-check: the failed-login alert should stop."] if (ext or rdp) else
+                     ["Find the device trying the logins (the source in the alert) - Inventory shows its name/user.",
+                      "On the PC in the alert: change that account's password and lock the account after a few "
+                      "wrong tries.",
+                      "If it is a service or scheduled task using an old password, fix the stored password there.",
+                      "Re-check: the failed-login alert should stop."]),
+                    auto=[("Block this PC's internet from outside (keeps the office LAN)", "router",
+                           _no_internet(lan, f"ND: no-inbound {ip}", ip=ip, out=False, inp=True),
+                           f'/do {{/ip firewall filter remove [find where comment="ND: no-inbound {ip}"]}} '
+                           f'on-error={{}}') if ip and (ext or rdp) else None])
+
     if "stopped responding" in low and ("login service" in low or "saved login" in low):
         return _fix(1 if "camera(s) / recorder(s)" in low else 2, "device_down",
                     "A camera / recorder stopped responding",

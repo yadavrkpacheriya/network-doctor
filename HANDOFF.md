@@ -1,3 +1,13 @@
+## Brute-force alert opened the wrong Troubleshoot issue (2 Dec, v7.16)
+
+Rakesh: clicked Troubleshoot on a failed-login alert and it opened a port-forward/UPnP "exposed" issue not in
+the list. Cause: nd_alerts.recipe() matched `"from the internet" in low` (the exposure branch) before any
+brute-force branch, and the 4625 alert text literally says "from the internet!" / "close Remote Desktop to the
+internet". Added a dedicated bruteforce branch ABOVE the exposure branch keyed on "failed logins on" /
+"trying to guess" / "event id 4625", with the correct fix (lock account + stop RDP from internet; internal vs
+external variants) and an optional router block-inbound auto-fix. Genuine exposure alerts still classify as
+"exposed". Tests: +BruteForceNotMisclassifiedAsExposed (3). Suite 1547 pass.
+
 ## Phone app: Live PCs view + "Update all agents" (2 Dec, app v7.15 / mobile 1.52.0+64)
 
 Rakesh: "update the phone app also for the same and fix all issues at once for phone app".

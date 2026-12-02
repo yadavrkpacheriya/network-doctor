@@ -1,3 +1,13 @@
+## Network Doctor 7.16
+
+### Troubleshoot now opens the right fix for password-guessing alerts
+A "failed logins / password guessing" alert (Windows Event 4625) used to open a *different* issue when you
+pressed Troubleshoot - a port-forward / UPnP exposure fix that was not even in the alert list. The reason: the
+alert text says "from the internet", which the app was reading as a port-exposure problem. Now these alerts
+open their own fix - stop Remote Desktop being reachable from the internet and lock/change that account's
+password - with an optional one-press "block this PC from outside" on the router. Genuine port-forward
+exposure alerts are unchanged.
+
 ## Network Doctor 7.15
 
 ### Phone app gets the same Live PCs view + "Update all agents"

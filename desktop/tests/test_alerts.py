@@ -181,3 +181,35 @@ class ResolveDeleteAndIpChange(unittest.TestCase):
         log = AL.AlertLog(p)
         log.add("critical", "Critical device not answering: Gate No 2 (192.168.0.151)", "Device watch", now=1)
         self.assertEqual(log.resolve_matching("answering", "Gate No 2", delete=True), 1)  # name is stable
+
+
+class BruteForceNotMisclassifiedAsExposed(unittest.TestCase):
+    """Rakesh, 2 Dec: a failed-login alert's Troubleshoot opened a port-forward/UPnP issue that was not in the
+    list. Cause: the brute-force text contains 'from the internet', which the exposure branch matched first.
+    The brute-force alert must classify as 'bruteforce' with its own fix, and real exposure alerts must still
+    be 'exposed'."""
+
+    def _explain(self, text, sev="critical"):
+        import nd_alerts as AL
+        return AL.explain(text, sev, "192.168.0.70", "192.168.0.1", "192.168.0.0/24")
+
+    def test_external_rdp_bruteforce_is_bruteforce(self):
+        import nd_endpoint as EP
+        rows = [{"pc": "3D-EXPERIENCES", "account": "lenovo", "source": "203.0.113.9",
+                 "logon": "RDP", "fails": 7, "time": "2026-12-02 13:34:23"}]
+        alerts = EP.auth_alerts(rows)
+        self.assertTrue(alerts, "auth_alerts should raise for 7 external RDP fails")
+        sev, title, text = alerts[0]
+        r = self._explain(title + " " + text, sev)
+        self.assertEqual(r["kind"], "bruteforce")
+        self.assertIn("guessing", r["title"].lower())
+
+    def test_internal_bruteforce_is_bruteforce(self):
+        r = self._explain("15 failed logins on HR: account 'admin' from 192.168.0.44 - "
+                          "trying to guess. from inside the network. Event ID 4625", "warning")
+        self.assertEqual(r["kind"], "bruteforce")
+        self.assertEqual(r["prio"], 2)   # internal is lower priority than external
+
+    def test_genuine_exposure_still_exposed(self):
+        r = self._explain("192.168.0.201 can be opened from the internet - a port forward exposes this DVR")
+        self.assertEqual(r["kind"], "exposed")
