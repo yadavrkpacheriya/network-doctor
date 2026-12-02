@@ -1,3 +1,11 @@
+## Live PCs menu fixed - no longer shows "0 PCs" (2 Dec, v7.12)
+
+Rakesh: Live PCs menu showed "0 PC(s) reporting" despite 20+ agents dropping reports. Cause: the Live PCs
+tab and the contained-PC snapshot passed the raw (empty) endpoint_dir to live_pcs()/contained_pcs() instead
+of EP.reports_dir(...), so they read the wrong/empty folder while agents land files in Downloads\NetworkDoctor.
+Both readers now call EP.reports_dir(...). Added 3 regression tests (LivePcsReadsTheRealReportsFolder).
+Full suite 1534 pass with tkinter (xvfb). v7.12, agent 2.3.6.
+
 ## Double-click = unattended, and the check made measurable (1 Dec)
 
 Rakesh ran `NetworkDoctor.cmd /auto` from C:\Windows\System32 and got "not recognized" - the switch is one

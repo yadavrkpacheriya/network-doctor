@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.11"
+VERSION = "7.12"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1055,7 +1055,7 @@ class App(tk.Tk):
         if not tv:
             return
         try:
-            rows = EP.live_pcs(self._settings().get("endpoint_dir") or "")
+            rows = EP.live_pcs(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
         except Exception:  # noqa: BLE001
             rows = []
         tv.delete(*tv.get_children())
@@ -7515,7 +7515,7 @@ class App(tk.Tk):
         # for this PC - so Rakesh "just gets notified and can select undo or limited quarantine" (2 Dec).
         contained = []
         try:
-            for c in EP.contained_pcs(self._settings().get("endpoint_dir") or ""):
+            for c in EP.contained_pcs(EP.reports_dir(self._settings().get("endpoint_dir") or "")):
                 contained.append({"pc": c["pc"], "state": c["state"], "when": c.get("when"),
                                   "detail": c.get("detail", ""),
                                   "actions": [{"action": "uncontain", "label": "Undo - full internet"},

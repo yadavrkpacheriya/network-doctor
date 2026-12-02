@@ -1,3 +1,10 @@
+## Network Doctor 7.12
+
+### Live PCs menu now shows your reporting PCs
+The Live PCs menu was reading the wrong folder and showed "0 PCs" even though 20+ agents were reporting.
+It now reads the real reports folder (Downloads\NetworkDoctor), so every reporting PC and any contained
+PC shows up with its latest IP, usage and status.
+
 ## Network Doctor 7.11
 
 ### Build reliability

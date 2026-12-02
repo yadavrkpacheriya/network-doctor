@@ -263,3 +263,25 @@ class LivePcsMenu(unittest.TestCase):
         self.assertIn("def _tab_livepcs", src)
         self.assertIn("self._tab_livepcs()", src)       # it is actually constructed
         self.assertIn("EP.live_pcs(", src)
+
+
+class LivePcsReadsTheRealReportsFolder(unittest.TestCase):
+    """Rakesh, 2 Dec: Live PCs showed 0 even with 20+ agents reporting. Cause: the page passed the raw
+    (empty) endpoint_dir to live_pcs instead of reports_dir(), so it read the wrong/empty folder while the
+    agent drops land in Downloads\\NetworkDoctor."""
+
+    def test_live_pcs_page_uses_reports_dir(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("EP.live_pcs(EP.reports_dir(", src)
+        self.assertNotIn('EP.live_pcs(self._settings().get("endpoint_dir") or "")', src)
+
+    def test_contained_snapshot_uses_reports_dir(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("EP.contained_pcs(EP.reports_dir(", src)
+
+    def test_live_pcs_finds_pcs_in_that_folder(self):
+        import nd_endpoint as EP, tempfile, os, json
+        d = tempfile.mkdtemp()
+        json.dump({"hostname": "SUMIT", "agent": "2.3.6"}, open(os.path.join(d, "pc-SUMIT.json"), "w"))
+        rows = EP.live_pcs(d)
+        self.assertEqual([r["pc"] for r in rows], ["SUMIT"])
