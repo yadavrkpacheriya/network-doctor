@@ -1,3 +1,12 @@
+## Network Doctor 7.23
+
+### Fixed the whole blank-shared-folder cluster (not just the popup)
+- Removed three hidden fallbacks that wrote the dead \RAKESH-IT\LeakLog share into agents when no folder was
+  set - that share never worked, so it just made agents retry forever.
+- Recorders and agent-removal no longer demand "set the shared folder first"; they use the normal reports
+  folder and the LAN channel.
+- Agent removal now travels over the LAN (works with no shared folder at all). Agent 2.3.11.
+
 ## Network Doctor 7.22
 
 ### Removed the obsolete "No shared folder is set" nag

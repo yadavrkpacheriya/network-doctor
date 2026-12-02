@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.22"
+VERSION = "7.23"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2641,12 +2641,9 @@ class App(tk.Tk):
         (or ALL) uninstalls itself cleanly on its next check. Until this is done, the agent self-heals and
         cannot be removed by a user (Rakesh, 26 Nov)."""
         central = self._settings().get("endpoint_dir") or ""
-        if not central:
-            messagebox.showinfo(APP, "Set the IT shared folder first (Setup > endpoint_dir).")
-            return
-        pcs = sorted({(d.get("name") or d.get("ip")) for d in (getattr(self, "devices", []) or [])
-                      if core.CAT_PC in str(d.get("category", ""))})
-        # ask which computer (by COMPUTERNAME) or ALL
+        # No share required: removal now travels over the LAN want channel (the agent honours a 'uninstall'
+        # want), so this works even with a blank endpoint_dir. If a share IS set we also drop the old token file
+        # there, so older agents that only read the share still get it.
         from tkinter import simpledialog
         who = simpledialog.askstring(APP, "Allow the agent to be REMOVED from which PC?\n\n"
                                      "Type the PC's Windows computer name exactly, or 'ALL' to allow removal on "
@@ -2655,23 +2652,26 @@ class App(tk.Tk):
         if not who:
             return
         who = who.strip()
-        if not messagebox.askyesno(APP, f"Write the removal permission for '{who}'?\n\nThe agent on {who} will "
-                                        "uninstall itself. This is the only way it comes off - undo it by deleting "
-                                        "the token file from the share before the PC checks in."):
+        if not messagebox.askyesno(APP, f"Allow the agent to be removed from '{who}'?\n\nThe agent on {who} will "
+                                        "uninstall itself within about a minute. To re-protect it, run the "
+                                        "one-time setup on it again."):
             return
-        try:
-            import os as _os
-            tok_dir = _os.path.join(central, "agent-remove")
-            _os.makedirs(tok_dir, exist_ok=True)
-            fn = "ALL.txt" if who.upper() == "ALL" else "%s.txt" % who
-            with open(_os.path.join(tok_dir, fn), "w", encoding="ascii") as fh:
-                fh.write(self._agent_secret())
-        except Exception as e:  # noqa: BLE001
-            messagebox.showerror(APP, f"Could not write the removal token: {e}")
-            return
+        # LAN channel: queue the uninstall want for that PC (or ALL).
+        self.queue_agent_want(who, "uninstall", True)
+        # Belt and braces: if a share is configured, write the legacy token too.
+        if central:
+            try:
+                import os as _os
+                tok_dir = _os.path.join(central, "agent-remove")
+                _os.makedirs(tok_dir, exist_ok=True)
+                fn = "ALL.txt" if who.upper() == "ALL" else "%s.txt" % who
+                with open(_os.path.join(tok_dir, fn), "w", encoding="ascii") as fh:
+                    fh.write(self._agent_secret())
+            except Exception:  # noqa: BLE001 - the LAN channel already carried it
+                pass
+        self._log_event("info", "Allowed agent removal for %s." % who, "Agent")
         messagebox.showinfo(APP, f"Removal allowed for '{who}'. The agent there will uninstall within about a "
-                            "minute.\n\nTo re-protect it, delete the token file:\n" +
-                            _os.path.join(central, "agent-remove", fn) + "\nand run the one-time setup again.")
+                            "minute.\n\nTo re-protect it, run the one-time setup on it again.")
 
     def _make_enabler(self):
         """Write a one-time setup folder (Enable-NetworkDoctor.cmd + the agent files) that any PC can run once -
@@ -2679,7 +2679,7 @@ class App(tk.Tk):
         install the agent. After a PC runs it once, the normal push and the agent's self-update reach it with no
         further visit. This is the reliable way onto workgroup PCs Windows blocks by default (Rakesh, 24 Nov)."""
         from tkinter import filedialog
-        central = self._settings().get("endpoint_dir") or r"\\RAKESH-IT\LeakLog"
+        central = self._settings().get("endpoint_dir") or ""   # blank is correct: agent uses the LAN route; never the dead LeakLog share
         secret = self._agent_secret()          # the tamper-off secret, created once and kept on the IT PC
         path = filedialog.asksaveasfilename(
             title="Save the 1-file setup (e.g. to a USB drive or your IT share)",
@@ -2849,7 +2849,7 @@ class App(tk.Tk):
         if not targets:
             messagebox.showinfo(APP, "No online PCs found. Run a scan first, then try again.")
             return
-        central = self._settings().get("endpoint_dir") or r"\\RAKESH-IT\LeakLog"
+        central = self._settings().get("endpoint_dir") or ""   # blank is correct: agent uses the LAN route; never the dead LeakLog share
         secret = self._agent_secret()
         if not messagebox.askyesno(APP, f"Queue the one-time setup on {len(targets)} online PC(s)? It copies one "
                                         f"file to each PC's Startup folder; the PC installs the agent by itself at "
@@ -3384,8 +3384,12 @@ class App(tk.Tk):
             return self.net
 
     def _rec_root(self):
+        # A blank endpoint_dir is normal now, so default the recorder folder to the same place every other
+        # report lives (Downloads\NetworkDoctor\collect) instead of returning nothing and blocking the feature
+        # with "set the shared folder first". One source fix clears all the recorder/agent-removal blockers.
         central = self._settings().get("endpoint_dir") or ""
-        return central, (os.path.join(central, "collect") if central else "")
+        base = central or EP.reports_dir("")
+        return base, os.path.join(base, "collect")
 
     def _recorders_import(self, manual=False):
         """In the background: adds every finished recorder file from the share to the usage history, through the
@@ -7084,7 +7088,7 @@ class App(tk.Tk):
             # or another PC can download it on demand (Rakesh, 28 Nov). Returned as text; the HTTP layer streams
             # it as Setup-NetworkDoctor.cmd.
             try:
-                central = self._settings().get("endpoint_dir") or r"\\RAKESH-IT\LeakLog"
+                central = self._settings().get("endpoint_dir") or ""   # blank is correct: agent uses the LAN route; never the dead LeakLog share
                 txt = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
                                              nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
                                              *self._agent_report_route(),

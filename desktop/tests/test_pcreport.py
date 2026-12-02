@@ -489,3 +489,33 @@ class NoObsoleteSharedFolderNag(unittest.TestCase):
         # the install/update deploy path must not gate on a non-empty endpoint_dir
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertNotIn('if not central and not messagebox.askyesno', src)
+
+
+class EndpointDirInterconnectedFixes(unittest.TestCase):
+    """Rakesh, 2 Dec: fix the WHOLE cluster around a blank endpoint_dir, not just the one popup - the dead
+    LeakLog fallback, the 'set the share first' blockers, and agent-removal needing a share."""
+
+    def test_no_dead_leaklog_fallback_anywhere(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertNotIn(r'endpoint_dir") or r"\\RAKESH-IT\LeakLog"', src)
+
+    def test_recorder_root_defaults_to_reports_dir(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _rec_root")
+        block = src[i:i + 500]
+        self.assertIn("EP.reports_dir", block)   # blank endpoint_dir no longer yields an empty root
+
+    def test_agent_removal_uses_lan_want(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _allow_agent_removal")
+        block = src[i:i + 2200]
+        self.assertIn('queue_agent_want(who, "uninstall"', block)
+        self.assertNotIn('Set the IT shared folder first', block)  # no longer blocks on blank share
+
+    def test_agent_honours_uninstall_want(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                   encoding="utf-8").read()
+        ua = ps1.split("function Uninstall-Allowed", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn('if (Want "uninstall") { return $true }', ua)

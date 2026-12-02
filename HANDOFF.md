@@ -1,3 +1,13 @@
+## Whole endpoint_dir cluster fixed; C$ push confirmed dead on 16 PCs (2 Dec, v7.23 / agent 2.3.11)
+
+Rakesh (rightly): fix the WHOLE interconnected issue, not one popup. Found + fixed the cluster: removed 3
+dead-LeakLog fallbacks (endpoint_dir or \\RAKESH-IT\LeakLog -> ""), _rec_root defaults to reports_dir so
+recorders don't block, agent removal now via LAN "uninstall" want (agent Uninstall-Allowed honours it) so it
+works with no share. Tests +EndpointDirInterconnectedFixes(4) +NoObsoleteSharedFolderNag(2). Suite 1571.
+CONFIRMED from the push result popup: C$ admin-share push fails "ERROR: the request is not supported" on 16
+PCs (+6 wrong pw, +2 disabled admin, +1 offline) = 25/26. The share path is DEAD here. The only working route
+to the 2.3.0 agents is the one-file setup via GPO (no C$). Next: GPO rollout is the answer, not the push button.
+
 ## Removed the obsolete endpoint_dir nag (2 Dec, v7.22)
 
 Rakesh (rightly) frustrated: the "No shared folder is set (endpoint_dir)... Continue anyway?" popup STILL

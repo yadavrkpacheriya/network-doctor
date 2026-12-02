@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.10"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.11"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1333,6 +1333,11 @@ function Self-Heal {
 # Doctor; it names either this PC or ALL, and carries the shared secret from central.txt line 2 (so a user who
 # can see the share still can't forge it without the secret). Returns $true only on a genuine IT token.
 function Uninstall-Allowed {
+    # LAN channel first: IT can allow removal from the app over the same LAN port the agent already uses, so the
+    # feature works even with no shared folder (the share has never worked here). A signed want token is required.
+    try {
+        if (Want "uninstall") { return $true }
+    } catch {}
     try {
         $tokDir = Join-Path $Central "agent-remove"
         if (-not (Test-Path $tokDir)) { return $false }
