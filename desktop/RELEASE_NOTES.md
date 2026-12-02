@@ -1,3 +1,9 @@
+## Network Doctor 7.10
+
+### Build reliability
+A flaky test-server shutdown on the build machine (not a bug in the app) had been failing the release
+build. Hardened so a build no longer fails over it. Everything from 7.8 and 7.9 is included.
+
 ## Network Doctor 7.9
 
 ### Device groups fixed - recorders and cameras no longer mixed

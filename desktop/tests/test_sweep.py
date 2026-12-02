@@ -244,8 +244,18 @@ class OneShotHttp(unittest.TestCase):
                     self.end_headers()
         srv = socketserver.TCPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
+
+        def _quiet(fn):
+            # On the Windows CI runner teardown can race and raise WinError 10038 ("not a socket") on an
+            # already-closed socket. That is a test-teardown flake, not a product bug, and it must not fail the
+            # whole build (it blocked the 7.8 release). Swallow it.
+            try:
+                fn()
+            except OSError:
+                pass
+
+        self.addCleanup(lambda: _quiet(srv.shutdown))
+        self.addCleanup(lambda: _quiet(srv.server_close))
         return srv.server_address[1], seen
 
     def test_wrong_password_is_one_attempt(self):
