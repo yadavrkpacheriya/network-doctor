@@ -1,3 +1,13 @@
+## Network Doctor 7.20
+
+### One "Fix everything + update agents" button in Live PCs
+Live PCs now has a single **Fix everything + update agents** button. One click: every PC runs its safe
+self-fixes (turns System Protection back on and makes a restore point, re-enables Windows Update, repairs the
+agent) AND the latest agent is pushed to every PC - which also clears the old agent's false-alarm warnings
+(the "suspicious explorer.exe" and "restore points off" nags). The fixes travel over the same LAN channel the
+agents already use to report, so they reach even PCs the Windows admin share can't. ("Update agents only"
+remains as a separate button.) Agent 2.3.9.
+
 ## Network Doctor 7.19
 
 ### Cleared password-guessing alerts stay cleared

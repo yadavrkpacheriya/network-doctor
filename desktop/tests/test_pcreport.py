@@ -362,9 +362,9 @@ class UpdateAllAgentsButton(unittest.TestCase):
 
     def test_handler_exists_and_uses_deploy_all(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
-        self.assertIn("def _livepcs_update_all(self):", src)
+        self.assertIn("def _livepcs_update_all(self, _from_fix_all=False):", src)
         # it must target online Windows PCs and push via the shared deploy_all path
-        start = src.index("def _livepcs_update_all(self):")
+        start = src.index("def _livepcs_update_all(self, _from_fix_all=False):")
         body = src[start:start + 3500]
         self.assertIn("DP.windows_targets(", body)
         self.assertIn("DP.deploy_all(", body)
@@ -423,3 +423,40 @@ class UpdateAllFeedbackIsRobust(unittest.TestCase):
         self.assertIn("Counter(", block)              # groups reasons
         self.assertIn("one-file setup", block)        # tells the user the real fallback
         self.assertNotIn('f["ip"]', block)            # no KeyError-prone access in the result builder
+
+
+class FixEverythingButton(unittest.TestCase):
+    """Rakesh, 2 Dec: one button in Live PCs that fixes all issues AND updates the agent."""
+
+    def test_button_and_handler_exist(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("Fix everything + update agents", src)
+        self.assertIn("def _livepcs_fix_everything", src)
+
+    def test_fix_everything_queues_all_and_pushes(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _livepcs_fix_everything")
+        block = src[i:i + 2000]
+        self.assertIn('queue_agent_want("ALL", "fix-now"', block)
+        self.assertIn("_livepcs_update_all(_from_fix_all=True)", block)
+
+
+
+class AllWantReachesEveryPc(unittest.TestCase):
+    """A 'fix-now' job queued under ALL must be served to every PC that asks (the Fix-everything path)."""
+
+    def test_all_bucket_served_to_any_pc(self):
+        from NetworkDoctor import App
+
+        class Fake:
+            def _agent_want_jobs(self):
+                return self.j
+
+        m = App._agent_want_token
+        f = Fake()
+        f.j = {"ALL": {"fix-now": "100"}}
+        self.assertEqual(m(f, "PLANT-HEAD", "fix-now"), "100")
+        self.assertEqual(m(f, "ANY-OTHER", "fix-now"), "100")
+        f.j = {"ALL": {"fix-now": "100"}, "HR": {"fix-now": "200"}}
+        self.assertEqual(m(f, "HR", "fix-now"), "200")       # newer per-PC overrides
+        self.assertIsNone(m(f, "X", "netshield"))

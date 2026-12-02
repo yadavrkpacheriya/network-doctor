@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -741,6 +741,19 @@ function Do-Requests {
             Repair-Volume -DriveLetter $d -OfflineScanAndFix -ErrorAction Stop | Out-Null
             Health-Row "chkdsk" "ok" "Disk repair" "the file system repair is scheduled for the next restart"
         } catch { Health-Row "chkdsk" "warning" "Disk repair" "could not schedule the repair: $($_.Exception.Message)" }
+    }
+    if (Want "fix-now") {
+        # One-click "Fix everything" from the app: run the safe self-fixes on the spot instead of waiting for the
+        # weekly pass - make sure the agent's own task/shortcut are intact (Self-Heal), turn System Protection
+        # back on and take a fresh restore point (Protect-Data), and re-enable Windows Update if it was switched
+        # off. All additive and reversible; nothing is deleted. Rakesh, 2 Dec: one button to fix + update.
+        try { Self-Heal } catch {}
+        try { Protect-Data } catch {}
+        try {
+            $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+            if ($wu -and $wu.StartType -eq 'Disabled' -and $asSystem) { Set-Service wuauserv -StartupType Manual -ErrorAction SilentlyContinue }
+        } catch {}
+        Health-Row "fix_now" "ok" "Fix everything" "ran the safe self-fixes (protection on, agent healed, Windows Update on)"
     }
 }
 

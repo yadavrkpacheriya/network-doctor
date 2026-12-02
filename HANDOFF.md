@@ -1,3 +1,19 @@
+## "Fix everything" button + GPO deploy; all 26 PCs checked (2 Dec, v7.20 / agent 2.3.9)
+
+Read all 26 pc-*.json via the device bridge: PLANT-HEAD IS in live_pcs (row 19, agent 2.3.8, healthy) - user
+just didn't scroll (worst-first sort). Checked every health file: the 6 "need attention" PCs have NO real
+threats - all are old-2.3.0 false positives (system explorer.exe flagged by case Explorer.EXE, restore-points-off,
+unexpected-restarts, ANKIT's legit claude.exe, PJ's own FanAir Fan Selector.exe). All cleared by 2.3.7+ (OWN_HOME
+guard + housekeeping->note). Only PLANT-HEAD + RAKESH-IT are on 2.3.8; other 23 stuck on 2.3.0 (C$ push blocked).
+
+Built: (1) Live PCs "Fix everything + update agents" button -> _livepcs_fix_everything: queue_agent_want("ALL",
+"fix-now") + _livepcs_update_all(_from_fix_all=True). (2) Agent want "fix-now" runs Self-Heal + Protect-Data +
+re-enable wuauserv (2.3.9). (3) _agent_want_token now merges the "ALL" bucket so one queue reaches every PC.
+(4) Fix proceeds over LAN even without admin creds (only the file push needs them). (5) GPO/login-script wrapper
+Deploy-NetworkDoctor-AllPCs.cmd (in outputs) that runs the app-made Setup-ND-agent.cmd once per PC.
+Tests: +FixEverythingButton(2), +AllWantReachesEveryPc(1). Suite 1564.
+NOTE: fix-now only reached by 2.3.2+ agents; 2.3.0 ones get it after the agent push/GPO install.
+
 ## Cleared brute-force alert kept re-raising; plant-head PC not in Live PCs (2 Dec, v7.19)
 
 Rakesh (1): clearing the 3D-EXPERIENCES failed-login alert re-showed it with the SAME count, no new attempt.

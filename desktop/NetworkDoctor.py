@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.19"
+VERSION = "7.20"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1034,7 +1034,9 @@ class App(tk.Tk):
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Refresh", command=self._livepcs_refresh).pack(side="left")
-        ttk.Button(top, text="Update all agents now",
+        ttk.Button(top, text="Fix everything + update agents",
+                   command=self._livepcs_fix_everything).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Update agents only",
                    command=self._livepcs_update_all).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
@@ -1156,7 +1158,30 @@ class App(tk.Tk):
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
 
-    def _livepcs_update_all(self):
+    def _livepcs_fix_everything(self):
+        """One button that does the two things Rakesh asked for (2 Dec): (1) tell EVERY reporting PC to run its
+        safe self-fixes now (System Protection back on + restore point, agent self-heal, Windows Update back on)
+        by queueing a 'fix-now' job for ALL, which every agent picks up over the LAN within ~2 minutes; and
+        (2) push the newest agent to every PC so the old ones that can't self-update get current (which also
+        clears the old agent's false-positive warnings). The fixes reach even PCs the admin share can't, because
+        they travel over the same LAN channel the agents already use to report."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Fix everything on all PCs and update their agents?\n\n"
+                                        "- Every PC runs its safe self-fixes (turns System Protection back on, "
+                                        "makes a restore point, re-enables Windows Update, repairs the agent).\n"
+                                        "- The latest agent is pushed to every PC, which also clears the old "
+                                        "false-alarm warnings.\n\nNothing is deleted; all changes are safe and "
+                                        "reversible."):
+            return
+        # Queue the self-fix for ALL PCs - this reaches every reporting agent over the LAN, even ones the admin
+        # share cannot touch. Agents run it once (fresh token) on their next check.
+        self.queue_agent_want("ALL", "fix-now", True)
+        self._log_event("info", "Queued 'fix everything' for all PCs; pushing latest agent.", "Agent")
+        self.livepcs_count.set("Fix queued for all PCs - they apply it within ~2 min. Now updating agents...")
+        # Then push the latest agent (the heavy part) using the existing flow.
+        self._livepcs_update_all(_from_fix_all=True)
+
+    def _livepcs_update_all(self, _from_fix_all=False):
         """One click: push the newest agent to EVERY online Windows PC over the admin share, so old agents
         (2.2.0/2.3.0 that can't self-update) jump onto the self-updating build in one pass - no visiting any PC
         and no auto-deploy opt-in needed (Rakesh, 2 Dec: 'update all agent at once'). After this, every PC
@@ -1166,15 +1191,26 @@ class App(tk.Tk):
         from tkinter import messagebox
         creds = DP.admin_creds(self._settings().get("admin_logins") or [])
         if not creds:
-            messagebox.showinfo(APP, "To push to the PCs by itself, Network Doctor needs one admin login.\n\n"
-                                     "Open Setup > 'Deploy the PC agent', type an office admin user and "
-                                     "password once, click 'Save login', then press this button again.")
+            # When this came from "Fix everything", the self-fix was ALREADY queued and will reach every PC over
+            # the LAN - only the agent-file push needs admin. So don't make the whole thing fail; just say the
+            # push part needs a login, and let the fix proceed.
+            msg = ("The safe self-fixes are on their way to every PC now.\n\nTo also update the agents from here, "
+                   "Network Doctor needs one admin login: Setup > 'Deploy the PC agent' > type an admin user and "
+                   "password > 'Save login', then press the button again."
+                   if _from_fix_all else
+                   "To push to the PCs by itself, Network Doctor needs one admin login.\n\nOpen Setup > 'Deploy "
+                   "the PC agent', type an office admin user and password once, click 'Save login', then press "
+                   "this button again.")
+            messagebox.showinfo(APP, msg)
             return
         targets = DP.windows_targets(getattr(self, "devices", []) or [])
         if not targets:
-            messagebox.showinfo(APP, "No online PCs found yet. Run a scan first, then press this again.")
+            if not _from_fix_all:
+                messagebox.showinfo(APP, "No online PCs found yet. Run a scan first, then press this again.")
             return
-        if not messagebox.askyesno(APP, "Push the latest agent (%s) to all %d online PC(s) now, using the saved "
+        if _from_fix_all:
+            pass  # already confirmed in _livepcs_fix_everything; go straight to the push
+        elif not messagebox.askyesno(APP, "Push the latest agent (%s) to all %d online PC(s) now, using the saved "
                                         "admin login?\n\nNothing on the PCs changes except updating the agent. "
                                         "Old agents that could not update themselves will be fixed in this one "
                                         "pass, and every PC self-updates by itself afterwards."
@@ -5264,11 +5300,21 @@ class App(tk.Tk):
 
     def _agent_want_token(self, pc, what):
         """Serve a queued job to the agent over the LAN port. Returns a token string (so the agent runs it once)
-        or None. A job cleared by IT returns None, which is how 'uncontain' and 'netshield off' reach the PC."""
+        or None. A job cleared by IT returns None, which is how 'uncontain' and 'netshield off' reach the PC.
+        A job queued under the pseudo-PC 'ALL' is served to every PC (used by the Live PCs "Fix everything"
+        button), newest token winning so a per-PC job can still override."""
         if not pc or not what:
             return None
-        jobs = self._agent_want_jobs().get(str(pc).upper()) or {}
-        return jobs.get(what)
+        jobs = self._agent_want_jobs()
+        mine = (jobs.get(str(pc).upper()) or {}).get(what)
+        everyone = (jobs.get("ALL") or {}).get(what)
+        # Prefer whichever token is newer so clearing one channel doesn't strand the job on the other.
+        if mine and everyone:
+            try:
+                return mine if int(mine) >= int(everyone) else everyone
+            except (TypeError, ValueError):
+                return mine
+        return mine or everyone
 
     def queue_agent_want(self, pc, what, on=True):
         """Queue (on=True) or clear (on=False) a job for one PC (or 'ALL'). Used for auto-containment control:
