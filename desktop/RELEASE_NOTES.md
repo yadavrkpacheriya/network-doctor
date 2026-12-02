@@ -1,3 +1,13 @@
+## Network Doctor 7.17
+
+### Password-guessing alerts now say HOW, WHO and WHICH APP
+Failed-login alerts (Event 4625) now spell out whether the attempt is **physically at the PC's keyboard**,
+**remote over Remote Desktop**, or **from another device on your LAN** - each with the matching fix (a physical
+attempt no longer tells you to "close Remote Desktop"). For a remote attempt the alert also shows the **source
+IP and port**, **who the IP resolves to** (a confirmed known server like Tally is named, otherwise "unknown
+host on the internet"), and **which program on the PC handled it** - so you can confirm whether it is a real
+breach or just one of your own apps or a known server. (Agent 2.3.8.)
+
 ## Network Doctor 7.16
 
 ### Troubleshoot now opens the right fix for password-guessing alerts

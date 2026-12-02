@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -911,14 +911,21 @@ function Send-Auth($mins = 6) {
         $from = if ($ip -and $ip -notin @('-', '::1', '127.0.0.1')) { $ip } elseif ($host2) { $host2 } else { 'this PC / console' }
         $lt = $d['LogonType']   # 10 = RDP (remote desktop), 3 = network share, 2 = at the keyboard
         $kind = switch ($lt) { '10' { 'RDP' } '3' { 'network' } '2' { 'console' } default { "type $lt" } }
-        $key = "$acct|$from|$kind"
-        if (-not $agg[$key]) { $agg[$key] = 0 }
-        $agg[$key]++
+        # Which program on THIS PC handled the attempt - so Rakesh can tell a real RDP/network attack from some
+        # app's own traffic (Event 4625 ProcessName is the local process, e.g. svchost for RDP, the EXE for a
+        # service login). Blank/System ones are normalised so they group cleanly.
+        $proc = [IO.Path]::GetFileName([string]$d['ProcessName'])
+        if (-not $proc -or $proc -eq '-') { $proc = 'Windows (svchost)' }
+        $srcPort = [string]$d['IpPort']
+        $key = "$acct|$from|$kind|$proc|$srcPort"
+        if (-not $agg[$key]) { $agg[$key] = @{ n = 0; port = $srcPort } }
+        $agg[$key].n++
     }
     foreach ($k in $agg.Keys) {
         $p = $k -split '\|'
-        Append "auth-$pc-$month.csv" "time,pc,account,source,logon,fails" `
-            (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $p[0]), (Csv $p[1]), $p[2], $agg[$k] -join ",")
+        Append "auth-$pc-$month.csv" "time,pc,account,source,logon,process,src_port,fails" `
+            (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $p[0]), (Csv $p[1]), $p[2],
+             (Csv $p[3]), (Csv $p[4]), $agg[$k].n -join ",")
     }
 }
 function Removable { Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ForEach-Object { $_.DeviceID } }

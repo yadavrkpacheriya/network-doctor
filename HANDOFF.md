@@ -1,3 +1,15 @@
+## Brute-force alerts: method + source IP/app details (2 Dec, v7.17 / agent 2.3.8)
+
+Rakesh: (1) alert should say if the attempt is remote/physical/LAN; (2) for remote, show the source IP + who
+it resolves to + which app, so he can tell a real breach from his own app or a known server (Tally).
+Agent (Send-Auth): now records ProcessName + IpPort into auth-*.csv (header gained process,src_port). 2.3.8.
+nd_endpoint.read_auth reads the new columns (old CSVs -> blank, back-compatible). auth_alerts now: names the
+method (physical/RDP-internet/RDP-LAN/network-internet/network-LAN), and for external attempts appends
+"Source IP: <ip>:<port> (<identity>). Handled on the PC by: <procs>." New EP.ip_identity(ip) labels an
+external IP: KNOWN_IPS (Tally) first, then reverse DNS (1s timeout), else "unknown host on the internet";
+returns "" for blank/LAN. nd_alerts bruteforce branch handles the physical/console case (advice = check who's
+at the PC, NOT close RDP). Tests: +AlertSaysHowTheyAreTrying(3), +RemoteAttemptShowsIpAndApp(5). Suite 1555.
+
 ## Brute-force alert opened the wrong Troubleshoot issue (2 Dec, v7.16)
 
 Rakesh: clicked Troubleshoot on a failed-login alert and it opened a port-forward/UPnP "exposed" issue not in

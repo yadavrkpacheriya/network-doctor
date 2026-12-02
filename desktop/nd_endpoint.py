@@ -622,7 +622,11 @@ def read_auth(folder, since_days=1, now=None):
                     out.append({"time": t, "pc": (r.get("pc") or "").strip(),
                                 "account": (r.get("account") or "").strip(),
                                 "source": (r.get("source") or "").strip(),
-                                "logon": (r.get("logon") or "").strip(), "fails": fails})
+                                "logon": (r.get("logon") or "").strip(), "fails": fails,
+                                # newer agents (2.3.8+) add which program handled it + the source port; older
+                                # CSVs simply leave these blank.
+                                "process": (r.get("process") or "").strip(),
+                                "src_port": (r.get("src_port") or "").strip()})
         except OSError:
             continue
     out.sort(key=lambda e: e["time"], reverse=True)
@@ -637,6 +641,39 @@ def _is_external(src):
                 or s in ("this PC / console", "::1"))
 
 
+def ip_identity(ip, rdns=True, timeout=1.0):
+    """A short 'who is this IP' label for an external source in a brute-force alert, so Rakesh can tell a real
+    attacker from a known server or his own apps. Order: a confirmed known IP (Tally etc.), then reverse DNS
+    (the name the IP's owner publishes), else just 'unknown host'. Best-effort and fast - never raises, and the
+    reverse lookup is given a short timeout so a slow DNS never stalls the alert. Returns '' for a blank/LAN IP."""
+    s = (ip or "").strip()
+    if not s or not _is_external(s):
+        return ""
+    try:
+        import nd_rogue as _rg
+        known = getattr(_rg, "KNOWN_IPS", {})
+        if s in known:
+            return known[s]
+    except Exception:  # noqa: BLE001
+        pass
+    if rdns:
+        import socket as _sock
+        old = _sock.getdefaulttimeout()
+        try:
+            _sock.setdefaulttimeout(timeout)
+            name = _sock.gethostbyaddr(s)[0]
+            if name and name != s:
+                return "resolves to " + name
+        except Exception:  # noqa: BLE001 - no PTR record, timeout, or lookup blocked
+            pass
+        finally:
+            try:
+                _sock.setdefaulttimeout(old)
+            except Exception:  # noqa: BLE001
+                pass
+    return "unknown host on the internet"
+
+
 def auth_alerts(events, warn=10, crit=30):
     """Brute-force alerts from failed-logon rows, grouped by PC + account + source over the window:
     [(sev, title, text)]. A login coming from the internet (a real IP, not a LAN address) or RDP is treated
@@ -644,21 +681,64 @@ def auth_alerts(events, warn=10, crit=30):
     groups = {}
     for e in events:
         g = groups.setdefault((e["pc"], e["account"], e["source"]),
-                              {"fails": 0, "logon": e["logon"], "last": ""})
+                              {"fails": 0, "logon": e["logon"], "last": "", "procs": set(), "port": ""})
         g["fails"] += e["fails"]
         g["last"] = max(g["last"], e["time"])
+        if e.get("process"):
+            g["procs"].add(e["process"])
+        if e.get("src_port") and not g["port"]:
+            g["port"] = e["src_port"]
     out = []
     for (pc, acct, src), g in sorted(groups.items(), key=lambda kv: -kv[1]["fails"]):
         ext = _is_external(src)
-        rdp = g["logon"] == "RDP"
+        logon = str(g["logon"] or "").strip()
+        rdp = logon == "RDP"
+        console = logon == "console"   # LogonType 2: physically at this PC's keyboard
         if g["fails"] < warn and not (ext and g["fails"] >= 5):
             continue
         sev = "critical" if (g["fails"] >= crit or ext or rdp) else "warning"
+        # How they are trying - so Rakesh can tell a remote attack from someone standing at the PC.
+        if console:
+            how = "physically at this PC's keyboard"
+        elif rdp and ext:
+            how = "over Remote Desktop, from the internet"
+        elif rdp:
+            how = "over Remote Desktop, from inside the network"
+        elif ext:
+            how = "over the network, from the internet"
+        else:
+            how = "over a network / file share, from inside the network"
         where = f"from {src}" + (" (from the internet!)" if ext else "") + (" over Remote Desktop" if rdp else "")
+        # The first sentence of the body names the method in plain words; the title keeps its short form.
+        if console:
+            advice = ("Someone is at this PC trying passwords by hand - check who is using it right now and "
+                      "change the '%s' password. " % acct)
+        elif ext or rdp:
+            advice = ("This is coming from OUTSIDE your network - close Remote Desktop to the internet and change "
+                      "the '%s' password now. " % acct)
+        else:
+            advice = ("It is from another device inside the network - find that device and change the '%s' "
+                      "password. " % acct)
+        # For a REMOTE attempt, spell out exactly who/what, so Rakesh can confirm whether it is a real breach or
+        # just one of his own apps / a known server (Rakesh, 2 Dec: "find the IP and app details... can't be sure
+        # it is Network Doctor or another app"). The source IP, who it resolves to, the port, and which program
+        # on the PC handled the attempt.
+        detail = ""
+        if ext:
+            who = ip_identity(src)
+            detail = "Source IP: %s" % src
+            if g.get("port"):
+                detail += ":%s" % g["port"]
+            if who:
+                detail += " (%s)" % who
+            procs = sorted(p for p in g.get("procs", set()) if p)
+            if procs:
+                detail += ". Handled on the PC by: %s" % ", ".join(procs)
+            detail += ". "
         out.append((sev, f"{g['fails']} failed logins on {pc}: account '{acct}' {where}",
-                    f"Last at {g['last']}. Someone is trying to guess the '{acct}' password. "
-                    + ("This is coming from OUTSIDE your network - close Remote Desktop to the internet and change "
-                       "the password now. " if ext or rdp else "It is from inside the network - find that device. ")
+                    f"Last at {g['last']}. Someone is trying to guess the '{acct}' password, {how}. "
+                    + detail
+                    + advice
                     + "Seen by the agent reading Windows Event ID 4625."))
     return out
 

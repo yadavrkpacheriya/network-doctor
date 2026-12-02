@@ -213,32 +213,49 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
     if "failed logins on" in low or "trying to guess" in low or "event id 4625" in low:
         ext = "from the internet" in low
         rdp = "remote desktop" in low
-        where = ("from the internet" if ext else "over Remote Desktop" if rdp else "from inside the network")
-        return _fix(1 if (ext or rdp) else 2, "bruteforce",
-                    "Someone is guessing a PC's password",
-                    "Windows logged repeated failed sign-ins on this PC (Event 4625) - a password-guessing "
-                    "(brute-force) attempt" + (", and it is coming from the internet over Remote Desktop, which "
-                    "is how these PCs get broken into within days." if (ext or rdp) else
-                    ", from another device on your own network."),
-                    ("Stop Remote Desktop being reachable from the internet and change that account's password now."
-                     if (ext or rdp) else
-                     "Find the device on your network that is trying these logins, and change the account's password."),
-                    (["On the router: close the Remote Desktop port forward (TCP 3389) and turn off UPnP, so this "
-                      "PC can no longer be reached from the internet (Firewall / port-forward list).",
-                      "On the PC in the alert: change that account's password to a long one, and lock the account "
-                      "after a few wrong tries (Account Lockout Policy).",
-                      "If Remote Desktop is needed from outside, use a VPN - never a direct port forward.",
-                      "Check that account on the PC for any sign-in that actually SUCCEEDED (Event 4624).",
-                      "Re-check: the failed-login alert should stop."] if (ext or rdp) else
-                     ["Find the device trying the logins (the source in the alert) - Inventory shows its name/user.",
-                      "On the PC in the alert: change that account's password and lock the account after a few "
-                      "wrong tries.",
-                      "If it is a service or scheduled task using an old password, fix the stored password there.",
-                      "Re-check: the failed-login alert should stop."]),
+        physical = "physically" in low or "at this pc's keyboard" in low or "at the keyboard" in low
+        remote = ext or rdp
+        # Say plainly HOW they are trying: physically at the PC, remotely over the internet/RDP, or from another
+        # device on the LAN - each needs a different response (Rakesh, 2 Dec).
+        if physical:
+            why = ("Windows logged repeated failed sign-ins on this PC (Event 4625) made PHYSICALLY at this PC's "
+                   "keyboard - someone is standing at the machine trying passwords by hand, not over the network.")
+            fix = "Check who is at this PC right now, then change that account's password."
+            steps = ["Go to the PC in the alert and see who is using it - this is a person at the keyboard, not a "
+                     "remote attacker.",
+                     "If it is not someone who should be there, lock the PC (Win+L) and change that account's "
+                     "password.",
+                     "Turn on a lock-after-wrong-tries policy and auto-lock on idle so a walk-up guesser is stopped.",
+                     "Check that account for any sign-in that actually SUCCEEDED (Event 4624).",
+                     "Re-check: the failed-login alert should stop."]
+        elif remote:
+            why = ("Windows logged repeated failed sign-ins on this PC (Event 4625) coming REMOTELY "
+                   + ("over Remote Desktop from the internet" if (rdp and ext) else
+                      "over Remote Desktop" if rdp else "over the network from the internet")
+                   + " - this is how these PCs get broken into within days.")
+            fix = "Stop Remote Desktop being reachable from the internet and change that account's password now."
+            steps = ["On the router: close the Remote Desktop port forward (TCP 3389) and turn off UPnP, so this "
+                     "PC can no longer be reached from the internet (Firewall / port-forward list).",
+                     "On the PC in the alert: change that account's password to a long one, and lock the account "
+                     "after a few wrong tries (Account Lockout Policy).",
+                     "If Remote Desktop is needed from outside, use a VPN - never a direct port forward.",
+                     "Check that account on the PC for any sign-in that actually SUCCEEDED (Event 4624).",
+                     "Re-check: the failed-login alert should stop."]
+        else:
+            why = ("Windows logged repeated failed sign-ins on this PC (Event 4625) coming from ANOTHER DEVICE on "
+                   "your own network - over a network / file share, not from the internet.")
+            fix = "Find the device on your network that is trying these logins, and change the account's password."
+            steps = ["Find the device trying the logins (the source in the alert) - Inventory shows its name/user.",
+                     "On the PC in the alert: change that account's password and lock the account after a few "
+                     "wrong tries.",
+                     "If it is a service or scheduled task using an old password, fix the stored password there.",
+                     "Re-check: the failed-login alert should stop."]
+        return _fix(1 if remote else 2, "bruteforce", "Someone is guessing a PC's password",
+                    why, fix, steps,
                     auto=[("Block this PC's internet from outside (keeps the office LAN)", "router",
                            _no_internet(lan, f"ND: no-inbound {ip}", ip=ip, out=False, inp=True),
                            f'/do {{/ip firewall filter remove [find where comment="ND: no-inbound {ip}"]}} '
-                           f'on-error={{}}') if ip and (ext or rdp) else None])
+                           f'on-error={{}}') if ip and remote else None])
 
     if "stopped responding" in low and ("login service" in low or "saved login" in low):
         return _fix(1 if "camera(s) / recorder(s)" in low else 2, "device_down",

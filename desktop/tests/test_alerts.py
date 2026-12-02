@@ -213,3 +213,78 @@ class BruteForceNotMisclassifiedAsExposed(unittest.TestCase):
     def test_genuine_exposure_still_exposed(self):
         r = self._explain("192.168.0.201 can be opened from the internet - a port forward exposes this DVR")
         self.assertEqual(r["kind"], "exposed")
+
+
+class AlertSaysHowTheyAreTrying(unittest.TestCase):
+    """Rakesh, 2 Dec: the alert should say whether the login attempt is remote, over the LAN, or physically at
+    the keyboard - and the Troubleshoot advice must match the method."""
+
+    def _rows(self, logon, source):
+        return [{"pc": "X", "account": "admin", "source": source, "logon": logon,
+                 "fails": 15, "time": "2026-12-02 13:00:00"}]
+
+    def test_text_names_the_method(self):
+        import nd_endpoint as EP
+        cases = {
+            ("RDP", "203.0.113.9"): "over Remote Desktop, from the internet",
+            ("console", "this PC / console"): "physically at this PC's keyboard",
+            ("network", "192.168.0.44"): "over a network / file share, from inside the network",
+        }
+        for (logon, src), phrase in cases.items():
+            _, _, text = EP.auth_alerts(self._rows(logon, src))[0]
+            self.assertIn(phrase, text, f"{logon} should say: {phrase}")
+
+    def test_physical_fix_is_not_close_rdp(self):
+        import nd_endpoint as EP, nd_alerts as AL
+        _, title, text = EP.auth_alerts(self._rows("console", "this PC / console"))[0]
+        r = AL.explain(title + " " + text, "warning", "192.168.0.70", "192.168.0.1", "192.168.0.0/24")
+        self.assertEqual(r["kind"], "bruteforce")
+        self.assertIn("at this PC", r["fix"])
+        self.assertNotIn("Remote Desktop", r["fix"])
+
+    def test_remote_fix_closes_rdp(self):
+        import nd_endpoint as EP, nd_alerts as AL
+        _, title, text = EP.auth_alerts(self._rows("RDP", "203.0.113.9"))[0]
+        r = AL.explain(title + " " + text, "critical", "192.168.0.70", "192.168.0.1", "192.168.0.0/24")
+        self.assertIn("Remote Desktop", r["fix"])
+
+
+class RemoteAttemptShowsIpAndApp(unittest.TestCase):
+    """Rakesh, 2 Dec: for a remote attempt, show the source IP + who it resolves to + which app handled it, so
+    he can tell a real breach from his own app or a known server (e.g. Tally)."""
+
+    def test_known_ip_is_labelled(self):
+        import nd_endpoint as EP
+        rows = [{"pc": "X", "account": "lenovo", "source": "103.155.204.191", "logon": "RDP",
+                 "process": "svchost.exe", "src_port": "51515", "fails": 7, "time": "2026-12-02 13:34:23"}]
+        _, _, text = EP.auth_alerts(rows)[0]
+        self.assertIn("Source IP: 103.155.204.191:51515", text)
+        self.assertIn("Tally", text)                 # known IP named, not "unknown"
+        self.assertIn("svchost.exe", text)           # which app handled it
+
+    def test_unknown_ip_marked_unknown(self):
+        import nd_endpoint as EP
+        rows = [{"pc": "X", "account": "admin", "source": "45.148.10.9", "logon": "RDP",
+                 "process": "svchost.exe", "src_port": "40001", "fails": 12, "time": "2026-12-02 13:00:00"}]
+        _, _, text = EP.auth_alerts(rows)[0]
+        self.assertIn("Source IP: 45.148.10.9", text)
+        self.assertIn("unknown host", text)
+
+    def test_internal_attempt_has_no_ip_identity_block(self):
+        import nd_endpoint as EP
+        rows = [{"pc": "X", "account": "user", "source": "192.168.0.44", "logon": "network",
+                 "process": "System", "src_port": "", "fails": 14, "time": "2026-12-02 12:00:00"}]
+        _, _, text = EP.auth_alerts(rows)[0]
+        self.assertNotIn("Source IP:", text)         # LAN source isn't tagged as an internet host
+
+    def test_ip_identity_blank_for_lan(self):
+        import nd_endpoint as EP
+        self.assertEqual(EP.ip_identity("192.168.0.44"), "")
+        self.assertEqual(EP.ip_identity(""), "")
+
+    def test_old_agent_rows_without_process_still_work(self):
+        import nd_endpoint as EP
+        rows = [{"pc": "X", "account": "lenovo", "source": "45.148.10.9", "logon": "RDP",
+                 "fails": 9, "time": "2026-12-02 13:00:00"}]   # no process/src_port keys
+        sev, title, text = EP.auth_alerts(rows)[0]
+        self.assertIn("Source IP: 45.148.10.9", text)          # still shows the IP
