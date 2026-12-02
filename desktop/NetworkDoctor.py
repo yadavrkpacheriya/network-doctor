@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.13"
+VERSION = "7.14"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1025,6 +1025,8 @@ class App(tk.Tk):
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Refresh", command=self._livepcs_refresh).pack(side="left")
+        ttk.Button(top, text="Update all agents now",
+                   command=self._livepcs_update_all).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
         pv = ttk.PanedWindow(f, orient="vertical")
@@ -1144,6 +1146,68 @@ class App(tk.Tk):
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _livepcs_update_all(self):
+        """One click: push the newest agent to EVERY online Windows PC over the admin share, so old agents
+        (2.2.0/2.3.0 that can't self-update) jump onto the self-updating build in one pass - no visiting any PC
+        and no auto-deploy opt-in needed (Rakesh, 2 Dec: 'update all agent at once'). After this, every PC
+        self-updates by itself. Runs off the UI thread; reuses the same admin login and deploy_all as the Setup
+        button. Guest devices are fine to include here - the user asked for all - but we still only target
+        Windows PCs the scan found online."""
+        from tkinter import messagebox
+        creds = DP.admin_creds(self._settings().get("admin_logins") or [])
+        if not creds:
+            messagebox.showinfo(APP, "To push to the PCs by itself, Network Doctor needs one admin login.\n\n"
+                                     "Open Setup > 'Deploy the PC agent', type an office admin user and "
+                                     "password once, click 'Save login', then press this button again.")
+            return
+        targets = DP.windows_targets(getattr(self, "devices", []) or [])
+        if not targets:
+            messagebox.showinfo(APP, "No online PCs found yet. Run a scan first, then press this again.")
+            return
+        if not messagebox.askyesno(APP, "Push the latest agent (%s) to all %d online PC(s) now, using the saved "
+                                        "admin login?\n\nNothing on the PCs changes except updating the agent. "
+                                        "Old agents that could not update themselves will be fixed in this one "
+                                        "pass, and every PC self-updates by itself afterwards."
+                                        % (nd_agent.AGENT_VERSION, len(targets))):
+            return
+        import tempfile
+        src = tempfile.mkdtemp(prefix="nd-agent-all-")
+        try:
+            for name, text in nd_agent.FILES.items():
+                with open(os.path.join(src, name), "w", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not prepare the agent files: %s" % e)
+            return
+        central = self._settings().get("endpoint_dir") or ""
+        self.livepcs_count.set("Updating agents on %d PC(s)... this can take a minute." % len(targets))
+
+        def work():
+            def prog(i, total, res):
+                self.q.put(("call", lambda: self.livepcs_count.set("Updating agents... %d of %d done" % (i, total))))
+            try:
+                results = DP.deploy_all(targets, creds, central, src, progress=prog)
+            except Exception as e:  # noqa: BLE001
+                self.q.put(("call", lambda: messagebox.showerror(APP, "Update failed: %s" % e)))
+                return
+            self.q.put(("call", lambda: done(results)))
+
+        def done(results):
+            ok = sum(1 for r in results if r.get("ok"))
+            fails = [r for r in results if not r.get("ok")]
+            self._log_event("info", "Pushed agent %s to %d of %d online PC(s)." %
+                            (nd_agent.AGENT_VERSION, ok, len(results)), "Agent")
+            msg = "Agent updated on %d of %d PC(s).\n\nEvery PC now self-updates by itself from here on." % (
+                ok, len(results))
+            if fails:
+                msg += "\n\nCould not reach (they may be off, or need File & Printer Sharing / admin rights):\n"
+                msg += "\n".join("  %s - %s" % (f.get("name", f["ip"]), f.get("detail", "")) for f in fails[:20])
+            (messagebox.showinfo if ok else messagebox.showwarning)(APP, msg)
+            self._livepcs_refresh()
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _tab_rca(self):
         f = self.nav.page("rca")

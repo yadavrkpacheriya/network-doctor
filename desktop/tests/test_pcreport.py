@@ -354,3 +354,22 @@ class LiveMetricsAndFreshness(unittest.TestCase):
         # old agent must be queued for re-push, and NOT counted as covered by a self-updating agent
         self.assertEqual(EP.stale_agent_ips(d), {"192.168.0.50"})
         self.assertEqual(EP.recent_agent_ips(d, min_version=EP.SELF_UPDATE_FLOOR), {"192.168.0.90"})
+
+
+class UpdateAllAgentsButton(unittest.TestCase):
+    """Rakesh, 2 Dec: 'update all agent at once'. A one-click Live PCs button must push the newest agent to
+    every online Windows PC over the admin share, independent of the auto-deploy opt-in."""
+
+    def test_handler_exists_and_uses_deploy_all(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("def _livepcs_update_all(self):", src)
+        # it must target online Windows PCs and push via the shared deploy_all path
+        start = src.index("def _livepcs_update_all(self):")
+        body = src[start:start + 3500]
+        self.assertIn("DP.windows_targets(", body)
+        self.assertIn("DP.deploy_all(", body)
+
+    def test_button_is_on_the_live_pcs_tab(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("Update all agents now", src)
+        self.assertIn("command=self._livepcs_update_all", src)

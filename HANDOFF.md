@@ -1,3 +1,11 @@
+## One-click "Update all agents now" (2 Dec, v7.14)
+
+Rakesh: "yes update all agent at once". Added _livepcs_update_all + an "Update all agents now" button on the
+Live PCs tab. Pushes nd_agent.FILES to every DP.windows_targets() PC via DP.deploy_all over the saved admin
+login, off the UI thread, independent of the auto_deploy_agent opt-in. Fixes old non-self-updating agents in
+one pass; self-update takes over after. Needs one saved admin login (prompts to Setup if none). Tests:
++UpdateAllAgentsButton (2). Suite 1541 pass.
+
 ## Live PCs: real metrics, trust signals, old agents auto-fixed (2 Dec, v7.13 / agent 2.3.7)
 
 Rakesh: CPU/RAM/disk blank, every PC "Warning", agents stuck on 2.3.0/2.2.0, wants it ALL automatic (no 4th

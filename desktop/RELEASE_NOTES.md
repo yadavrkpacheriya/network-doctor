@@ -1,3 +1,11 @@
+## Network Doctor 7.14
+
+### "Update all agents now" - one button, every PC
+The Live PCs menu has a new **Update all agents now** button. One click pushes the latest agent to every
+online PC over the saved admin login - no visiting any PC - so the old 2.2.0 / 2.3.0 agents that could not
+update themselves jump onto the self-updating build in a single pass. After this, every PC self-updates by
+itself (~2 minutes) whenever you publish a new version. Needs one admin login saved under Setup.
+
 ## Network Doctor 7.13
 
 ### Live PCs: real CPU/RAM/disk, trustworthy "Live" status, and old agents fixed by the app
