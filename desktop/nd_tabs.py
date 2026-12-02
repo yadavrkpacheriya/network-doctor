@@ -3019,6 +3019,8 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     # everything about the office PCs / laptops in one place
     ("computers_s", "Computers", "#1d4ed8", "#dbeafe", [("computers", "PCs & laptops"),
                                                         ("t_pchealth", "PC health")]),
+    # live data from every PC that runs the agent, in one place
+    ("livepcs_s", "Live PCs", "#0f766e", "#ccfbf1", [("livepcs", "Live PCs")]),
     # everything wrong + why
     ("alerts_s", "Network Issues", "#c2410c", "#ffedd5", [("alerts", "Alerts"), ("problems", "Problems"),
                                                           ("rca", "Root cause"), ("checks", "Health checks"),
@@ -3057,7 +3059,7 @@ ONLINE_PAGES = {"t_speed", "t_web", "t_dns", "t_remote", "expose", "slow"}
 # other section is hidden to keep it simple; switch back to Online/Auto to see them all again.
 VIEW_CHOICES = ("Table", "List", "Table (all tabs)", "List (all tabs)")
 
-OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "fix_s", "setup_s"]
+OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "livepcs_s", "fix_s", "setup_s"]
 
 
 class SectionNav:

@@ -1,3 +1,11 @@
+## Network Doctor 7.8
+
+### New "Live PCs" menu - every system's live data in one place
+A dedicated menu showing one row per PC that runs the agent: its IP, agent version, CPU / RAM / disk,
+when it last reported, and its state - colour-coded, worst first. Click a PC to see its recent findings,
+and if it is auto-contained the Undo / Limited / Turn-off buttons are right there. Works offline too,
+since it reads what the agents already sent.
+
 ## Network Doctor 7.7
 
 ### Auto-protect is on by default, and tells you with buttons to choose

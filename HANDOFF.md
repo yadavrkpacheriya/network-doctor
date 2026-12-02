@@ -1558,3 +1558,11 @@ Rakesh: "auto protect the pc and just notify me where i can check and select und
 - UI note: the desktop window still needs a visible list/buttons mirror of snap["contained"] (phone has it);
   backend + phone are done.
 
+## 2026-12-02 09:25 - Live PCs menu (app 7.8)
+Rakesh: "make a menu for these system live data separately." New top-menu section "Live PCs" (livepcs_s,
+teal, after Computers; also in OFFLINE_SECTIONS since it reads local agent files). nd_endpoint.live_pcs()
+merges pc-*.json (agent ver, OS, CPU/RAM/disk, uptime) + freshest health severity + contained_pcs() into one
+row per PC, worst-first. Page _tab_livepcs: colour-coded tree (critical/warning/contained/stale), detail pane
+with recent findings, and for a contained PC the Undo / Limited / Turn-off buttons wired to _remote(). Tests:
+LivePcsMenu (4). 1498 pass, selftest 0.
+

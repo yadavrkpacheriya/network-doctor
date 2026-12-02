@@ -288,6 +288,53 @@ def read_reports(folder):
     return uniq
 
 
+def live_pcs(folder, now=None):
+    """One row per agent PC for the Live PCs menu: everything the agents reported, merged. Pulls the pc-*.json
+    (version, OS, CPU/RAM, uptime), the freshest health severity, whether it is currently contained, and how
+    long since its last file changed. Read-only; never raises. Rakesh, 2 Dec: one menu for every system's
+    live data. Returns [{pc, ip, agent, os, cpu, ram, disk, uptime, last, age_s, worst, contained, findings}]."""
+    import time as _t
+    now = now or _t.time()
+    rows = {}
+    for d in read_reports(folder):
+        pc = (d.get("hostname") or d.get("ip") or "").upper()
+        if not pc:
+            continue
+        rows[pc] = {"pc": d.get("hostname") or pc, "ip": d.get("ip", ""),
+                    "agent": str(d.get("agent") or d.get("version") or ""),
+                    "os": str(d.get("os") or d.get("windows") or "")[:40],
+                    "cpu": d.get("cpu_pct", d.get("cpu", "")), "ram": d.get("ram_free_pct", d.get("ram", "")),
+                    "disk": d.get("disk_free_pct", d.get("disk", "")), "uptime": d.get("uptime", ""),
+                    "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
+    # freshness from the pc-*.json file mtime
+    for path in _files(folder, "pc-*.json"):
+        pc = os.path.basename(path)[3:-5].upper()
+        if pc in rows:
+            try:
+                age = now - os.path.getmtime(path)
+                rows[pc]["age_s"] = int(age)
+                rows[pc]["last"] = _t.strftime("%H:%M", _t.localtime(os.path.getmtime(path)))
+            except OSError:
+                pass
+    # worst current health severity + collect the recent findings per PC
+    order = {"ok": 0, "note": 1, "warning": 2, "critical": 3}
+    for h in read_health(folder, since_days=2, now=now):
+        pc = (h.get("pc") or "").upper()
+        if pc not in rows:
+            continue
+        sev = (h.get("severity") or "").lower()
+        if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
+            rows[pc]["worst"] = sev
+        if sev in ("warning", "critical") and len(rows[pc]["findings"]) < 6:
+            rows[pc]["findings"].append({"when": h.get("when"), "sev": sev,
+                                         "item": h.get("item", ""), "detail": h.get("detail", "")})
+    for c in contained_pcs(folder, now=now):
+        pc = (c.get("pc") or "").upper()
+        if pc in rows:
+            rows[pc]["contained"] = c.get("state", "full")
+    return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
+
+
 def recent_agent_ips(folder, hours=48, now=None):
     """IPs of PCs whose agent reported within the last `hours` (their pc-*.json file is fresh). Used by auto-deploy
     to skip PCs that already run the agent (it self-updates), so it only installs on machines that still need it."""

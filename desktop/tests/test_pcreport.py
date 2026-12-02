@@ -212,3 +212,54 @@ class ContainmentNotifiesWithButtons(unittest.TestCase):
         self.assertIn('"action": "uncontain"', blk)
         self.assertIn('"action": "contain_limited"', blk)
         self.assertIn('"action": "netshield_off"', blk)
+
+
+class LivePcsMenu(unittest.TestCase):
+    """Rakesh, 2 Dec: one menu showing every agent PC's live data separately."""
+
+    def _folder(self):
+        import tempfile, os, time
+        d = tempfile.mkdtemp()
+        now = time.time()
+        import json
+        json.dump({"hostname": "GOVIND", "agent": "2.3.6", "os": "Windows 10",
+                   "adapters": [{"ip": "192.168.0.44"}], "cpu_pct": 12, "ram_free_pct": 60, "disk_free_pct": 55},
+                  open(os.path.join(d, "pc-GOVIND.json"), "w"))
+        json.dump({"hostname": "BRIJESH", "agent": "2.3.6", "adapters": [{"ip": "192.168.0.51"}]},
+                  open(os.path.join(d, "pc-BRIJESH.json"), "w"))
+        t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 120))
+        with open(os.path.join(d, "health-BRIJESH-202612.csv"), "w") as f:
+            f.write("time,pc,kind,severity,item,detail\n")
+            f.write("%s,BRIJESH,contained,critical,Auto-containment,QUARANTINED calling 1.2.3.4\n" % t)
+            f.write("%s,BRIJESH,rogue_program,warning,uTorrent,auto-start\n" % t)
+        return d, now
+
+    def test_one_row_per_pc_with_live_fields(self):
+        import nd_endpoint as EP
+        d, now = self._folder()
+        rows = EP.live_pcs(d, now=now)
+        self.assertEqual({r["pc"] for r in rows}, {"GOVIND", "BRIJESH"})
+        g = next(r for r in rows if r["pc"] == "GOVIND")
+        self.assertEqual(g["agent"], "2.3.6")
+        self.assertEqual(g["cpu"], 12)
+
+    def test_contained_pc_sorts_first_and_is_flagged(self):
+        import nd_endpoint as EP
+        d, now = self._folder()
+        rows = EP.live_pcs(d, now=now)
+        self.assertEqual(rows[0]["pc"], "BRIJESH")          # worst first
+        self.assertEqual(rows[0]["contained"], "full")
+        self.assertTrue(rows[0]["findings"])                 # carries its findings
+
+    def test_the_menu_section_exists(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src = open(os.path.join(here, "nd_tabs.py"), encoding="utf-8").read()
+        self.assertIn('("livepcs_s", "Live PCs"', src)
+        self.assertIn('("livepcs", "Live PCs")', src)
+
+    def test_the_app_builds_the_page(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("def _tab_livepcs", src)
+        self.assertIn("self._tab_livepcs()", src)       # it is actually constructed
+        self.assertIn("EP.live_pcs(", src)

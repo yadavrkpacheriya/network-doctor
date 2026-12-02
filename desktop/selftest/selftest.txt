@@ -1,4 +1,4 @@
-Network Doctor 7.6 self-test, 43 pages
+Network Doctor 7.7 self-test, 44 pages
 ok    Home > Overview
 ok    Assistant > Fix Assistant
 ok    Scan & Devices > All devices
@@ -9,6 +9,7 @@ ok    Inventory > IP-MAC binding
 ok    Cameras > Cameras & DVR/NVR
 ok    Computers > PCs & laptops
 ok    Computers > PC health
+ok    Live PCs > Live PCs
 ok    Network Issues > Alerts
 ok    Network Issues > Problems
 ok    Network Issues > Root cause

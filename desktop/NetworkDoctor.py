@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.7"
+VERSION = "7.8"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -713,6 +713,7 @@ class App(tk.Tk):
         self._tab_devices()
         self._tab_map()
         self._tab_monitor()
+        self._tab_livepcs()
         self._tab_usage()
         self._tab_slow()
         self._tab_bandwidth()
@@ -1014,6 +1015,123 @@ class App(tk.Tk):
         self.tt.bind("<Double-1>", self._talker_open)
         ttk.Label(b, text="Events timeline (newest first)", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         self.te = make_tree(b, ("sev", "src", "ev"), ("Level", "Source", "Event"), (70, 110, 520), first=("Time", 80))
+
+    def _tab_livepcs(self):
+        """One menu for every agent PC's live data (Rakesh, 2 Dec): a colour-coded row per PC - last report,
+        agent version, CPU/RAM/disk, health, and whether it is contained - with a detail pane below showing
+        that PC's recent findings and, if it is quarantined, the Undo / Limited / Turn-off buttons."""
+        f = self.nav.page("livepcs")
+        self._page_header(f, "livepcs", "Live PCs - every system reporting now")
+        top = ttk.Frame(f, padding=(0, 6))
+        top.pack(fill="x")
+        ttk.Button(top, text="Refresh", command=self._livepcs_refresh).pack(side="left")
+        self.livepcs_count = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
+        pv = ttk.PanedWindow(f, orient="vertical")
+        pv.pack(fill="both", expand=True)
+        a = ttk.Frame(pv); pv.add(a, weight=3)
+        self.livepcs_tv = make_tree(
+            a, ("ip", "agent", "cpu", "ram", "disk", "last", "state"),
+            ("IP", "Agent", "CPU %", "RAM free %", "Disk free %", "Last report", "State"),
+            (110, 70, 70, 95, 95, 95, 150), first=("PC", 170), sr=True)
+        for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
+                         ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
+            self.livepcs_tv.tag_configure(tag, background=col)
+        self.livepcs_tv.bind("<<TreeviewSelect>>", self._livepcs_pick)
+        b = ttk.Frame(pv, padding=(2, 6)); pv.add(b, weight=2)
+        self.livepcs_detail = tk.Text(b, height=8, wrap="word", font=("Segoe UI", 9),
+                                      relief="flat", background="#f8fafc")
+        self.livepcs_detail.pack(fill="both", expand=True)
+        self.livepcs_detail.insert("1.0", "Select a PC to see its latest findings.")
+        self.livepcs_detail.configure(state="disabled")
+        self.livepcs_actions = ttk.Frame(b)
+        self.livepcs_actions.pack(fill="x", pady=(4, 0))
+        self._livepcs_rows = {}
+        self._livepcs_refresh()
+
+    def _livepcs_refresh(self):
+        import nd_endpoint as EP
+        tv = getattr(self, "livepcs_tv", None)
+        if not tv:
+            return
+        try:
+            rows = EP.live_pcs(self._settings().get("endpoint_dir") or "")
+        except Exception:  # noqa: BLE001
+            rows = []
+        tv.delete(*tv.get_children())
+        self._livepcs_rows = {}
+        bad = 0
+        for r in rows:
+            self._livepcs_rows[r["pc"]] = r
+            tag = ""
+            if r.get("contained"):
+                tag = "contained"
+            elif r["worst"] == "critical":
+                tag = "critical"
+            elif r["worst"] == "warning":
+                tag = "warning"
+            elif r.get("age_s") is not None and r["age_s"] > 3600:
+                tag = "stale"
+            if r["worst"] in ("critical", "warning") or r.get("contained"):
+                bad += 1
+            state = ("QUARANTINED" if r.get("contained") == "full"
+                     else "Limited block" if r.get("contained") == "limited"
+                     else r["worst"].title() if r["worst"] != "ok" else "OK")
+            def pct(v):
+                return str(v) if v not in ("", None) else "-"
+            tv.insert("", "end", iid=r["pc"], text=r["pc"],
+                      values=(r.get("ip", ""), r.get("agent", ""), pct(r.get("cpu")), pct(r.get("ram")),
+                              pct(r.get("disk")), r.get("last", "-") or "-", state),
+                      tags=(tag,) if tag else ())
+        self.livepcs_count.set("%d PC(s) reporting - %d need attention" % (len(rows), bad))
+
+    def _livepcs_pick(self, _=None):
+        tv = self.livepcs_tv
+        sel = tv.selection()
+        for w in self.livepcs_actions.winfo_children():
+            w.destroy()
+        d = self.livepcs_detail
+        d.configure(state="normal")
+        d.delete("1.0", "end")
+        if not sel:
+            d.configure(state="disabled")
+            return
+        r = self._livepcs_rows.get(sel[0])
+        if not r:
+            d.configure(state="disabled")
+            return
+        lines = ["%s  (%s)   agent %s   %s" % (r["pc"], r.get("ip", "?"), r.get("agent", "?"), r.get("os", "")),
+                 "Last report: %s    Uptime: %s" % (r.get("last", "-") or "-", r.get("uptime", "-") or "-"), ""]
+        if r.get("contained"):
+            lines.append("** This PC is auto-contained (%s). Use the buttons below. **"
+                         % ("internet blocked" if r["contained"] == "full" else "only the bad address blocked"))
+            lines.append("")
+        if r.get("findings"):
+            lines.append("Recent findings:")
+            for x in r["findings"]:
+                lines.append("  [%s] %s - %s" % (x.get("sev", ""), x.get("item", ""), x.get("detail", "")))
+        else:
+            lines.append("No warnings or critical findings. This PC looks healthy.")
+        d.insert("1.0", "\n".join(lines))
+        d.configure(state="disabled")
+        if r.get("contained"):
+            pc = r["pc"]
+            ttk.Button(self.livepcs_actions, text="Undo - full internet",
+                       command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
+            ttk.Button(self.livepcs_actions, text="Limited - block only the bad address",
+                       command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=6)
+            ttk.Button(self.livepcs_actions, text="Turn off auto-protect here",
+                       command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=6)
+
+    def _livepcs_act(self, action, pc):
+        from tkinter import messagebox
+        try:
+            res = self._remote(action, {"pc": pc})
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not do that: %s" % e)
+            return
+        messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
+        self.after(1200, self._livepcs_refresh)
 
     def _tab_rca(self):
         f = self.nav.page("rca")
