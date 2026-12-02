@@ -675,9 +675,18 @@ def ip_identity(ip, rdns=True, timeout=1.0):
 
 
 def auth_alerts(events, warn=10, crit=30):
+    """Brute-force alerts, [(sev, title, text)], most-tries first. Thin wrapper over auth_alert_rows for
+    callers/tests that only need the first three fields."""
+    return [(sev, title, text) for (sev, title, text, _fp, _fails)
+            in auth_alert_rows(events, warn=warn, crit=crit)]
+
+
+def auth_alert_rows(events, warn=10, crit=30):
     """Brute-force alerts from failed-logon rows, grouped by PC + account + source over the window:
-    [(sev, title, text)]. A login coming from the internet (a real IP, not a LAN address) or RDP is treated
-    as worse. Returns most-tries first."""
+    [(sev, title, text, fingerprint, fails)]. A login coming from the internet (a real IP, not a LAN address)
+    or RDP is treated as worse. Returns most-tries first. The fingerprint (pc|account|source) is stable across
+    scans so the app can remember a cleared alert and only re-raise it when `fails` rises - a NEW attempt - not
+    every time the same ~24h-old CSV row is re-read."""
     groups = {}
     for e in events:
         g = groups.setdefault((e["pc"], e["account"], e["source"]),
@@ -735,11 +744,13 @@ def auth_alerts(events, warn=10, crit=30):
             if procs:
                 detail += ". Handled on the PC by: %s" % ", ".join(procs)
             detail += ". "
+        fp = "%s|%s|%s" % (pc, acct, src)      # stable across scans - used to remember a cleared alert
         out.append((sev, f"{g['fails']} failed logins on {pc}: account '{acct}' {where}",
                     f"Last at {g['last']}. Someone is trying to guess the '{acct}' password, {how}. "
                     + detail
                     + advice
-                    + "Seen by the agent reading Windows Event ID 4625."))
+                    + "Seen by the agent reading Windows Event ID 4625.",
+                    fp, g["fails"]))
     return out
 
 

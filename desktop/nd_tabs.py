@@ -2807,6 +2807,21 @@ class TroubleshootWindow(tk.Toplevel):
     def fixed(self):
         self.app.alert_log.set_status({self.alert["id"]}, "fixed")
         self.app.alert_log.save()
+        # If this is a brute-force (failed-login) alert, remember the count being dismissed and drop it from the
+        # live set, so the same ~24h-old login row does not raise it again next scan. It re-raises only on a NEW
+        # attempt (higher count). Without this, "Mark fixed" on a login alert re-appeared immediately.
+        try:
+            title = self.alert.get("title") or self.alert.get("text") or ""
+            for key, a in list(getattr(self.app, "alerts_active", {}).items()):
+                if key.startswith("bruteforce:") and a.get("title") and a["title"] in title:
+                    cleared = getattr(self.app, "_bruteforce_cleared", None)
+                    if cleared is None:
+                        cleared = self.app._bruteforce_cleared = {}
+                    if a.get("fp"):
+                        cleared[a["fp"]] = max(cleared.get(a["fp"], 0), a.get("fails", 0))
+                    self.app.alerts_active.pop(key, None)
+        except Exception:  # noqa: BLE001
+            pass
         self.app.alerts_tab.refresh()
         self.destroy()
 

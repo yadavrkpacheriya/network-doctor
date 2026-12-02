@@ -1,3 +1,11 @@
+## Network Doctor 7.19
+
+### Cleared password-guessing alerts stay cleared
+A failed-login alert kept coming back with the same attempt count even after you cleared it, because the app
+re-read the same login record (kept for ~24h) on every scan and raised it again. Now, when you clear or mark
+a failed-login alert fixed, the app remembers the count you cleared and only raises it again if a NEW attempt
+pushes the count higher. No new attempts = no repeat alert.
+
 ## Network Doctor 7.18
 
 ### "Update all agents" now tells you the result (and why some fail)

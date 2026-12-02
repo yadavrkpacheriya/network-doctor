@@ -1,3 +1,18 @@
+## Cleared brute-force alert kept re-raising; plant-head PC not in Live PCs (2 Dec, v7.19)
+
+Rakesh (1): clearing the 3D-EXPERIENCES failed-login alert re-showed it with the SAME count, no new attempt.
+Cause: auth_alerts is regenerated from auth-*.csv (kept ~24h) every scan, and clearing removed it from
+alerts_active so the same row re-raised. Fix: added EP.auth_alert_rows -> (sev,title,text,fp,fails) with
+fp=pc|account|source; auth_alerts now wraps it (still 3-tuple). App keeps self._bruteforce_cleared[fp]=fails;
+the raise loop skips fails<=cleared; clear_all_alerts and the per-alert fixed() both record the cleared count.
+Re-raises only when fails rises (a real new attempt). Tests: +ClearedBruteForceDoesNotReRaise(4). Suite 1561.
+
+Rakesh (2, OPEN - diagnosed, not code): plant-head PC has the agent installed but is not in Live PCs even after
+scanning. Live PCs reads pc-*.json uploaded by the agent; a SCAN does nothing for it. Sync-Http returns early
+unless $RepKey+$RepUrls are set from report.txt (line1=http://host[:port], line2=key). So the plant-head agent
+almost certainly has no/empty/mis-formatted report.txt (no app URL+key), so it never uploads. Next: check
+C:\ProgramData\NetworkDoctor\report.txt on that PC, and that the agent scheduled task is running.
+
 ## Update-all-agents gave no popup; feedback fixed (2 Dec, v7.18)
 
 Rakesh: clicked Update all agents, ~1 of 24 updated, NO popup. Root cause: the queue pump (_poll) ran

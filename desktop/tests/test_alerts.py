@@ -288,3 +288,47 @@ class RemoteAttemptShowsIpAndApp(unittest.TestCase):
                  "fails": 9, "time": "2026-12-02 13:00:00"}]   # no process/src_port keys
         sev, title, text = EP.auth_alerts(rows)[0]
         self.assertIn("Source IP: 45.148.10.9", text)          # still shows the IP
+
+
+class ClearedBruteForceDoesNotReRaise(unittest.TestCase):
+    """Rakesh, 2 Dec: clearing a failed-login alert kept showing the SAME alert again with the SAME count and
+    no new attempt. Cause: the alert is regenerated from the ~24h auth CSV every scan. auth_alert_rows must
+    expose a stable fingerprint + count so the app can remember a cleared alert and only re-raise on a higher
+    count (a genuinely new attempt)."""
+
+    def _rows(self, fails):
+        return [{"pc": "3D", "account": "lenovo", "source": "1.2.3.4", "logon": "RDP",
+                 "process": "svchost.exe", "src_port": "515", "fails": fails, "time": "2026-12-02 13:34:23"}]
+
+    def test_rows_expose_fingerprint_and_count(self):
+        import nd_endpoint as EP
+        sev, title, text, fp, fails = EP.auth_alert_rows(self._rows(7))[0]
+        self.assertEqual(fp, "3D|lenovo|1.2.3.4")
+        self.assertEqual(fails, 7)
+
+    def test_fingerprint_is_stable_as_count_grows(self):
+        import nd_endpoint as EP
+        fp7 = EP.auth_alert_rows(self._rows(7))[0][3]
+        fp9 = EP.auth_alert_rows(self._rows(9))[0][3]
+        self.assertEqual(fp7, fp9)   # same attack, so the app can match a cleared one to a new count
+
+    def test_auth_alerts_wrapper_still_three_tuple(self):
+        import nd_endpoint as EP
+        self.assertEqual(len(EP.auth_alerts(self._rows(7))[0]), 3)
+
+    def test_clear_then_reraise_logic(self):
+        # mirror the app's guard: suppressed at the cleared count, re-raised only when higher
+        import nd_endpoint as EP
+        cleared = {}
+        def scan(fails):
+            out = []
+            for sev, title, text, fp, f in EP.auth_alert_rows(self._rows(fails)):
+                if f <= cleared.get(fp, 0):
+                    continue
+                out.append(f)
+            return out
+        self.assertEqual(scan(7), [7])          # fresh -> fires
+        for *_, fp, f in EP.auth_alert_rows(self._rows(7)):
+            cleared[fp] = f                      # user clears at 7
+        self.assertEqual(scan(7), [])           # same count -> suppressed
+        self.assertEqual(scan(9), [9])          # new attempt -> fires

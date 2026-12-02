@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.18"
+VERSION = "7.19"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -857,6 +857,15 @@ class App(tk.Tk):
                                         f"nothing on the network. Any problem that is still happening will be "
                                         f"reported again on the next check."):
             return
+        # Remember the fail-count of each brute-force alert being cleared, so the same ~24h-old login row does
+        # not raise it again on the next scan. It will re-raise only when a NEW attempt pushes the count higher.
+        cleared = getattr(self, "_bruteforce_cleared", None)
+        if cleared is None:
+            cleared = self._bruteforce_cleared = {}
+        for key, a in list(self.alerts_active.items()):
+            if key.startswith("bruteforce:") and a.get("fp"):
+                cleared[a["fp"]] = max(cleared.get(a["fp"], 0), a.get("fails", 0))
+                self.alerts_active.pop(key, None)
         self.alert_log.clear()
         try:
             self.alerts_tab.refresh()
@@ -4920,14 +4929,26 @@ class App(tk.Tk):
             dev = next((d for d in self.devices if (d.get("name") or "").lower() == (pc or "").lower()), None)
             dept = (dev.get("dept") if dev else "") or ""
             return f"{user or '?'} on {pc or '?'}" + (f" - {dept}" if dept else "")
-        # password-guessing (brute force): Windows failed logons the agents reported
+        # password-guessing (brute force): Windows failed logons the agents reported.
+        # IMPORTANT: these come from the agent's auth-*.csv, which keeps a failed-login row for ~24h. So the
+        # SAME past attempt (same PC+account+source+count) is read on every scan. Without the guard below,
+        # clearing the alert just let the same old row raise it again on the next tick - "same alert again and
+        # again, attempt count unchanged, no new attempt" (Rakesh, 2 Dec). We now remember the count the user
+        # cleared for each PC+account+source and only re-raise when a NEW attempt pushes the count higher.
+        cleared = getattr(self, "_bruteforce_cleared", None)
+        if cleared is None:
+            cleared = self._bruteforce_cleared = {}
         try:
-            for sev, title, text in EP.auth_alerts(data.get("auth") or []):
-                key = "bruteforce:" + title
-                if key in self.alerts_active:
-                    continue
+            for sev, title, text, fp, fails in EP.auth_alert_rows(data.get("auth") or []):
+                if fails <= cleared.get(fp, 0):
+                    continue                         # already cleared at this count - no new attempt since
+                key = "bruteforce:" + fp
+                active = self.alerts_active.get(key)
+                if active and active.get("fails", 0) >= fails:
+                    continue                         # same count already showing - don't duplicate
                 self.alerts_active[key] = {"title": title, "sev": sev, "first": time.time(),
-                                           "last": time.time(), "source": "LeakWatch (login)"}
+                                           "last": time.time(), "source": "LeakWatch (login)",
+                                           "fails": fails, "fp": fp}
                 self._raise_alert(sev, title, [text], "LeakWatch (login)")
         except Exception:  # noqa: BLE001
             pass
