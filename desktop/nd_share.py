@@ -236,6 +236,16 @@ class ShareServer:
                 return self._agent_want(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
+            if path == "/api/setup-cmd" and method == "GET" and _lan_only(client):
+                # Bootstrap: a fresh PC on the LAN (no agent yet, so not paired) must be able to pull the 1-file
+                # agent setup to install itself. LAN-only. It installs the agent pointed at THIS app - it carries
+                # no account secret a LAN device couldn't otherwise obtain, and standalone PCs (no domain/share)
+                # have no other way in (Rakesh, 2 Dec: PCs are individual, not on a domain or workgroup).
+                res = self.command_fn("setup_cmd", {"_auth": "", "_ip": client, "_lan": True})
+                if not isinstance(res, dict) or not res.get("ok"):
+                    return self._send(h, 500, res if isinstance(res, dict) else {"error": "build failed"})
+                return self._send_file(h, res.get("filename", "Setup-NetworkDoctor.cmd"),
+                                       res.get("text", ""), "application/octet-stream")
             if not self._authorised(h):
                 return self._send(h, 401, {"error": "not paired"})
             self.last_client = (client, time.time())

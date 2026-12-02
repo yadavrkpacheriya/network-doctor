@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.23"
+VERSION = "7.24"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8304,6 +8304,19 @@ def selftest(app, out_dir):
                                          headers={"X-ND-Token": tok, "Content-Type": "application/json"}, method="POST")
             res = json.loads(urllib.request.urlopen(req, timeout=20).read())
             lines.append(f"{'ok  ' if res.get('ok') else 'FAIL'}  phone link /api/action ping: {res.get('message')}")
+            # Bootstrap check: a fresh (UNPAIRED) LAN PC must be able to download the 1-file agent setup, so a
+            # standalone PC with no domain/share can install itself. Hit it with NO token.
+            try:
+                boot = urllib.request.urlopen(base + "/api/setup-cmd", timeout=20)
+                body = boot.read()
+                ok_boot = boot.status == 200 and len(body) > 200 and b"echo" in body.lower()
+                lines.append(("ok    " if ok_boot else "FAIL  ") +
+                             "bootstrap /api/setup-cmd (unpaired LAN): %d bytes" % len(body))
+                if not ok_boot:
+                    errors.append("bootstrap setup-cmd returned too little or wrong content")
+            except Exception as _be:  # noqa: BLE001
+                errors.append("bootstrap /api/setup-cmd failed (a standalone PC could not self-install): %r" % _be)
+                lines.append("FAIL  bootstrap /api/setup-cmd")
             app.share.store["phones"].pop(tok, None)
         else:
             lines.append(f"FAIL  phone link did not start: {getattr(app.share, 'error', '')}")

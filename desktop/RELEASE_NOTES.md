@@ -1,3 +1,12 @@
+## Network Doctor 7.24
+
+### Standalone PCs can install the agent themselves over the LAN (no domain / no share)
+For PCs that are just on the same network - no domain, no workgroup - the Windows admin-share push fails
+("request not supported"), so those PCs could never be updated from the app. Now a fresh PC can pull the
+agent setup straight from the app over the LAN and install itself with one double-click - no shared folder,
+no admin login, no domain. Use the "Install-NetworkDoctor-on-this-PC.cmd" helper, or run the one-liner the
+app shows. After that, the PC self-updates automatically forever.
+
 ## Network Doctor 7.23
 
 ### Fixed the whole blank-shared-folder cluster (not just the popup)

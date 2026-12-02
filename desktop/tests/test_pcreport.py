@@ -519,3 +519,21 @@ class EndpointDirInterconnectedFixes(unittest.TestCase):
                    encoding="utf-8").read()
         ua = ps1.split("function Uninstall-Allowed", 1)[1].split("\nfunction ", 1)[0]
         self.assertIn('if (Want "uninstall") { return $true }', ua)
+
+
+class StandalonePcBootstrapOverLan(unittest.TestCase):
+    """Rakesh, 2 Dec: PCs are individual (no domain/workgroup/share), and the C$ push fails 'request not
+    supported'. A fresh PC must be able to pull the 1-file agent setup from the app over the LAN WITHOUT being
+    paired first, so it can bootstrap itself with one double-click."""
+
+    def test_setup_cmd_served_before_the_pairing_gate(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        # the LAN-only setup-cmd handler must appear BEFORE the 'not paired' 401 gate
+        i_setup = src.index('/api/setup-cmd" and method == "GET" and _lan_only')
+        i_gate = src.index('return self._send(h, 401, {"error": "not paired"})')
+        self.assertLess(i_setup, i_gate, "setup-cmd must be reachable before the pairing gate")
+
+    def test_setup_cmd_is_lan_only(self):
+        src = open("nd_share.py", encoding="utf-8").read()
+        i = src.index('/api/setup-cmd" and method == "GET" and _lan_only')
+        self.assertIn("_lan_only(client)", src[i:i + 120])
