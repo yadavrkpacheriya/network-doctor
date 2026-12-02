@@ -537,3 +537,23 @@ class StandalonePcBootstrapOverLan(unittest.TestCase):
         src = open("nd_share.py", encoding="utf-8").read()
         i = src.index('/api/setup-cmd" and method == "GET" and _lan_only')
         self.assertIn("_lan_only(client)", src[i:i + 120])
+
+
+class CentralShareResolvesOwnUncToLocal(unittest.TestCase):
+    """Rakesh, 2 Dec: agents pull updates from \\\\RAKESH-IT\\LeakLog; the app (running ON that PC) must keep
+    that folder fresh. Writing to our own UNC share is flaky (SMB loopback), so central_share() resolves a
+    self-hosted share to its LOCAL path. A share on another host is left as the UNC path."""
+
+    def test_non_unc_and_other_host_pass_through(self):
+        import nd_agent
+        self.assertEqual(nd_agent._local_path_for_own_share(""), "")
+        self.assertEqual(nd_agent._local_path_for_own_share("C:/LeakLog"), "")
+        self.assertEqual(nd_agent._local_path_for_own_share(r"\\SOMEOTHERPC\LeakLog"), "")
+
+    def test_helper_never_raises(self):
+        import nd_agent
+        for junk in (None, 123, r"\\", r"\\host", "\\\\host\\"):
+            try:
+                nd_agent._local_path_for_own_share(junk)
+            except Exception as e:  # noqa: BLE001
+                self.fail("raised on %r: %s" % (junk, e))

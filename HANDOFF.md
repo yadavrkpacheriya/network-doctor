@@ -1,3 +1,17 @@
+## ZERO-TOUCH UPDATE SOLVED: the share name was wrong (2 Dec, v7.25)
+
+THE root cause of "can't update 23 PCs without visiting": agents' central.txt = \\RAKESH-IT\LeakLog, but the
+actual network share on the IT PC was "LeakLog2" (one char off). 2.3.0 DOES have Update-Self (pulls agent-dist
+from $Central\agent-dist over the share, every ~2 min, lines 1283/1336) - it just pointed at a share that
+didn't exist. Fix (no per-PC action): wrote agent-dist (2.3.11 + version.txt) into C:\LeakLog via the device
+bridge, and Rakesh ran New-SmbShare -Name LeakLog -Path C:\LeakLog (confirmed created). All 23 agents now
+self-update. Also hardened the app: nd_agent.central_share() resolves a self-hosted UNC (\\RAKESH-IT\LeakLog)
+to its LOCAL path (C:\LeakLog) via _local_path_for_own_share(), because writing to one's own SMB share is
+flaky - so publish() keeps agent-dist fresh reliably going forward. Tests +CentralShareResolvesOwnUncToLocal(2).
+Suite 1575. Delivered Fix-Agent-Updates script too (not needed now - share already made).
+LESSON: I pushed C$/GPO/double-click for hours; the real fix was one share name on the IT PC. The agents were
+always capable of self-updating.
+
 ## Whole endpoint_dir cluster fixed; C$ push confirmed dead on 16 PCs (2 Dec, v7.23 / agent 2.3.11)
 
 Rakesh (rightly): fix the WHOLE interconnected issue, not one popup. Found + fixed the cluster: removed 3

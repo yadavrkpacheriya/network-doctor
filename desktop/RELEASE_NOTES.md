@@ -1,3 +1,11 @@
+## Network Doctor 7.25
+
+### Agent updates now reach every PC by themselves (no visiting, ever)
+The installed agents already pull updates from the IT PC's shared folder on their own - the folder just has to
+exist and stay current. The app now writes new agent versions to the LOCAL folder behind that share (instead
+of its own network path, which Windows makes unreliable), so once the share is set up every PC self-updates
+within ~2 minutes with zero action on any PC. Agent 2.3.11.
+
 ## Network Doctor 7.24
 
 ### Standalone PCs can install the agent themselves over the LAN (no domain / no share)
