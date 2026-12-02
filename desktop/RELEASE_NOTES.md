@@ -1,4 +1,4 @@
-## Network Doctor 7.10
+## Network Doctor 7.11
 
 ### Build reliability
 A flaky test-server shutdown on the build machine (not a bug in the app) had been failing the release
