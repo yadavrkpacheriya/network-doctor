@@ -1,3 +1,10 @@
+## Network Doctor 7.22
+
+### Removed the obsolete "No shared folder is set" nag
+Deploying the agent no longer pops up "No shared folder is set (endpoint_dir)... Continue anyway?". A blank
+shared folder is the normal, correct setup now - reports go to Downloads\NetworkDoctor and agents report over
+the LAN - so that warning was about a non-problem and only slowed you down every time. Gone.
+
 ## Network Doctor 7.21
 
 ### Safer by default + a self-test that catches bugs before you do

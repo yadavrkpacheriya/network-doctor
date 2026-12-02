@@ -473,3 +473,19 @@ class AllWantReachesEveryPc(unittest.TestCase):
         f.j = {"ALL": {"fix-now": "100"}, "HR": {"fix-now": "200"}}
         self.assertEqual(m(f, "HR", "fix-now"), "200")       # newer per-PC overrides
         self.assertIsNone(m(f, "X", "netshield"))
+
+
+class NoObsoleteSharedFolderNag(unittest.TestCase):
+    """Rakesh, 2 Dec: the 'No shared folder is set (endpoint_dir)... Continue anyway?' popup fired on every
+    deploy, nagging about a non-problem (blank endpoint_dir is normal now - reports go to Downloads\\NetworkDoctor
+    and over the LAN). It must not come back."""
+
+    def test_the_nag_is_gone(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertNotIn("No shared folder is set", src)
+        self.assertNotIn("built-in default share", src)
+
+    def test_deploy_does_not_block_on_blank_endpoint_dir(self):
+        # the install/update deploy path must not gate on a non-empty endpoint_dir
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertNotIn('if not central and not messagebox.askyesno', src)

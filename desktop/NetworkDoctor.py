@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.21"
+VERSION = "7.22"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2803,10 +2803,9 @@ class App(tk.Tk):
             messagebox.showinfo(APP, "No online PCs found. Run a scan first, then try again.")
             return
         central = self._settings().get("endpoint_dir") or ""
-        if not central and not messagebox.askyesno(APP, "No shared folder is set (Setup > endpoint_dir), so the "
-                                                         "installed agents will use their built-in default share. "
-                                                         "Continue anyway?"):
-            return
+        # NOTE: a blank endpoint_dir is the normal, correct state now - reports land in Downloads\NetworkDoctor
+        # and agents report over the LAN port, so there is nothing to warn about. The old "No shared folder is
+        # set... Continue anyway?" popup was obsolete noise that fired on every deploy; removed (Rakesh, 2 Dec).
         if not messagebox.askyesno(APP, f"Install / update the PC agent on {len(targets)} online PC(s) now, using "
                                         f"the saved admin login? Nothing on the PCs is changed except installing "
                                         f"the agent."):

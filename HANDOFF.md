@@ -1,3 +1,12 @@
+## Removed the obsolete endpoint_dir nag (2 Dec, v7.22)
+
+Rakesh (rightly) frustrated: the "No shared folder is set (endpoint_dir)... Continue anyway?" popup STILL
+fired on every deploy - the same nag from the start of the session I never actually killed. Blank endpoint_dir
+is the correct state now (reports -> Downloads\NetworkDoctor + LAN), so the warning was about a non-problem.
+Removed the askyesno at NetworkDoctor.py ~2806. Left the 3 genuine "set the share first" guards (agent-removal
+token, recorders) since those features truly need a share path and only fire when clicked. Added regression
+test NoObsoleteSharedFolderNag(2). Suite 1567.
+
 ## Autopsy fixes: safe-by-default + real self-test + handover (2 Dec, v7.21 / agent 2.3.10)
 
 Acted on the devil's-advocate + pre/post-mortem. Four fixes:
