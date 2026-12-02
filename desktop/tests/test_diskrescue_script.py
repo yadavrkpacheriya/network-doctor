@@ -1070,8 +1070,10 @@ class AutoContainmentIsSafeAndUndoable(unittest.TestCase):
                         encoding="utf-8").read()
         self.contain = self.ps1.split("function Contain-IfBreached", 1)[1].split("\nfunction ", 1)[0]
 
-    def test_off_by_default_requires_netshield_token(self):
-        self.assertIn("if (-not (NetShield-Wanted)) { return }", self.contain)
+    def test_off_by_default_requires_arming(self):
+        # safe-by-default: it only BLOCKS when armed; unarmed it notifies and returns without touching the network
+        self.assertIn("$armed = NetShield-Wanted", self.contain)
+        self.assertIn("if (-not $armed)", self.contain)
 
     def test_needs_both_a_high_score_and_a_beacon(self):
         self.assertIn("$_.Score -ge 6 -and $_.Beacon", self.contain)

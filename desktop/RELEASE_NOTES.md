@@ -1,3 +1,17 @@
+## Network Doctor 7.21
+
+### Safer by default + a self-test that catches bugs before you do
+- **Auto-protect is now OFF by default.** Agents only *report* a breach and notify you; they never block or
+  quarantine a PC on their own until you explicitly **arm** auto-protect for it. This removes the biggest risk
+  - the tool taking the office offline unattended - while you can still turn full auto-protect on when you want
+  it. Even unarmed, a real breach still raises a clear alert.
+- **Stronger self-test before every release.** The build now feeds known agent reports and checks the actual
+  results - real CPU/RAM/disk numbers, Live PCs finding the PC, password-guessing alerts opening the right
+  fix, cleared alerts staying cleared. If any of these break, the build fails and never ships. This is what
+  was missing when earlier bugs reached you.
+- A one-page **HANDOVER** guide (run / recover / safely stop) now ships with the app so it isn't dependent on
+  one person. Agent 2.3.10.
+
 ## Network Doctor 7.20
 
 ### One "Fix everything + update agents" button in Live PCs

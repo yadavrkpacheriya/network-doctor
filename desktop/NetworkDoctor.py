@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.20"
+VERSION = "7.21"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7178,12 +7178,15 @@ class App(tk.Tk):
                 msg = "%s back online; only the bad address stays blocked." % pc
             elif name == "netshield_off":
                 self.queue_agent_want(pc, "netshield-off", True)
+                self.queue_agent_want(pc, "netshield-arm", False)
                 self.queue_agent_want(pc, "netshield", False)
-                msg = "Auto-protect turned OFF for %s." % pc
+                msg = "Auto-protect set to REPORTING-ONLY for %s (it will notify, not block)." % pc
             else:
-                self.queue_agent_want(pc, "netshield", True)
+                # Arm auto-protect: the PC will auto-block a confirmed breach. Off by default, so this is a
+                # conscious choice (the autopsy's safe-by-default fix).
+                self.queue_agent_want(pc, "netshield-arm", True)
                 self.queue_agent_want(pc, "netshield-off", False)
-                msg = "Auto-protect turned ON for %s." % pc
+                msg = "Auto-protect ARMED for %s - it will block a confirmed breach by itself." % pc
             return {"ok": True, "message": msg}
         if name == "update_all_agents":
             # Phone asks the PC to push the newest agent to every online PC over the saved admin login - the
@@ -8304,6 +8307,65 @@ def selftest(app, out_dir):
     except Exception:
         errors.append(traceback.format_exc())
         lines.append("FAIL  phone link")
+    # --- DATA-CORRECTNESS CHECKS -------------------------------------------------------------------------
+    # The page-open checks above only prove nothing CRASHES. Every bug that wasted real time on 2 Dec was a
+    # CORRECTNESS bug with real agent data (Live PCs read the wrong folder -> 0 PCs; CPU/RAM/disk read the
+    # wrong JSON keys -> blank; a brute-force alert matched the exposure rule -> wrong fix; a cleared alert
+    # re-raised; the update popup was swallowed). So we now feed KNOWN agent reports and assert the exact
+    # outputs. If any of these fail, the build must not ship. Keeping them here (not only in pytest) means the
+    # packaged .exe/.deb is verified too, the way it actually runs.
+    def check(name, cond, got=""):
+        lines.append(("ok    " if cond else "FAIL  ") + "data: " + name + ("" if cond else "  -> " + str(got)))
+        if not cond:
+            errors.append("data check FAILED: %s -> %s" % (name, got))
+
+    try:
+        import tempfile as _tmp
+        d = _tmp.mkdtemp(prefix="nd-selftest-data-")
+        # a PC exactly as a real agent writes it: metrics under hw.*, old agent, housekeeping health only
+        with open(os.path.join(d, "pc-TESTPC.json"), "w", encoding="utf-8") as fh:
+            json.dump({"hostname": "TESTPC", "ip": "192.168.0.123", "agent": "2.3.0",
+                       "hw": {"cpu_load": 11, "mem_used_pct": 60, "disk_gb": 500, "disk_free_gb": 200,
+                              "last_boot": "20261201080000.000000+330", "os_name": "Windows 11 Pro"}}, fh)
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-TESTPC-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,TESTPC,reboot,warning,Windows,restart waiting\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+
+        rows = EP.live_pcs(d)
+        r = rows[0] if rows else {}
+        # 1) Live PCs finds the PC (the "showing 0" bug)
+        check("live_pcs finds the reporting PC", len(rows) == 1, len(rows))
+        # 2) metrics populate from hw.* (the blank CPU/RAM/disk bug)
+        check("CPU from hw.cpu_load", r.get("cpu") == 11, r.get("cpu"))
+        check("RAM free = 100-used", r.get("ram") == 40, r.get("ram"))
+        check("Disk free = free/total", r.get("disk") == 40, r.get("disk"))
+        # 3) housekeeping-only PC is NOT warning (the "everything warning" bug)
+        check("housekeeping stays ok (not warning)", r.get("worst") == "note", r.get("worst"))
+        # 4) old agent flagged + freshness present (the stuck-agent + trust-signal work)
+        check("old agent flagged", r.get("agent_old") is True, r.get("agent_old"))
+        check("freshness label present", bool(r.get("fresh")), r.get("fresh"))
+
+        # 5) brute-force external RDP classifies as bruteforce, NOT exposed (the wrong-troubleshoot bug)
+        auth = [{"pc": "TESTPC", "account": "admin", "source": "45.148.10.9", "logon": "RDP",
+                 "process": "svchost.exe", "src_port": "4001", "fails": 9, "time": "2026-12-02 13:00:00"}]
+        arows = EP.auth_alert_rows(auth)
+        check("brute-force alert produced", len(arows) == 1, len(arows))
+        if arows:
+            sev, title, text, fp, fails = arows[0]
+            rec = AL.explain(title + " " + text, sev, "192.168.0.70", "192.168.0.1", "192.168.0.0/24")
+            check("external login classified as bruteforce", rec.get("kind") == "bruteforce", rec.get("kind"))
+            check("brute-force fix mentions Remote Desktop", "Remote Desktop" in rec.get("fix", ""), rec.get("fix", "")[:40])
+            check("alert shows source IP", "Source IP: 45.148.10.9" in text, text[:60])
+            check("alert fingerprint stable", fp == "TESTPC|admin|45.148.10.9", fp)
+        # 6) genuine exposure still classifies as exposed (no regression)
+        rec2 = AL.explain("192.168.0.201 can be opened from the internet - a port forward exposes this DVR",
+                          "critical", "192.168.0.70", "192.168.0.1", "192.168.0.0/24")
+        check("real exposure still 'exposed'", rec2.get("kind") == "exposed", rec2.get("kind"))
+    except Exception:
+        errors.append(traceback.format_exc())
+        lines.append("FAIL  data checks raised")
+
     with open(os.path.join(out_dir, "selftest.txt"), "w", encoding="utf-8") as f:
         f.write(f"Network Doctor {VERSION} self-test, {n} pages\n" + "\n".join(lines) + "\n\nERRORS: " + str(len(errors)) + "\n")
         f.write("\n---\n".join(errors))

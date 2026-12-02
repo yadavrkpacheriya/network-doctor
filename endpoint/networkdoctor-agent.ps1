@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.10"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -468,19 +468,38 @@ function Scan-Rogue {
 }
 
 function NetShield-Wanted {
-    # Auto-containment is ON by default (Rakesh, 1 Dec: "auto protect the pc and just notify me"). IT can turn
-    # it OFF for a PC from Network Doctor (a want netshield-off token); turning it back ON clears that. The two
-    # signals in Contain-IfBreached (high score AND an outside beacon) are what make default-on safe.
-    if (Want "netshield-off") { Set-Content -LiteralPath (Join-Path $local "netshield.off") -Value "1" -Encoding ASCII }
-    if (Want "netshield")     { Remove-Item -LiteralPath (Join-Path $local "netshield.off") -Force -ErrorAction SilentlyContinue }
-    return (-not (Test-Path -LiteralPath (Join-Path $local "netshield.off")))
+    # SAFE BY DEFAULT: auto-containment is OFF until IT explicitly ARMS it, so a fresh/updated agent can never
+    # block or quarantine a PC on its own - it only reports and recommends. This removes the biggest risk in the
+    # autopsy (a SYSTEM agent taking the office offline unattended) while still letting Rakesh get the 1-Dec
+    # "auto protect and just notify me" behaviour by turning protection ON when he wants it.
+    #   want "netshield-arm"  -> create netshield.on   (auto-protect ARMED on this PC)
+    #   want "netshield-off"  -> remove netshield.on   (back to reporting-only)
+    # Legacy tokens still understood so older queued jobs behave sensibly:
+    #   want "netshield"      -> same as arm;  the old "netshield.off" marker, if present, also disarms.
+    if (Want "netshield-arm") { Set-Content -LiteralPath (Join-Path $local "netshield.on") -Value "1" -Encoding ASCII }
+    if (Want "netshield")     { Set-Content -LiteralPath (Join-Path $local "netshield.on") -Value "1" -Encoding ASCII }
+    if (Want "netshield-off") { Remove-Item -LiteralPath (Join-Path $local "netshield.on") -Force -ErrorAction SilentlyContinue }
+    $armed = Test-Path -LiteralPath (Join-Path $local "netshield.on")
+    $legacyOff = Test-Path -LiteralPath (Join-Path $local "netshield.off")
+    return ($armed -and -not $legacyOff)
 }
 
 function Contain-IfBreached($found) {
     try {
-        if (-not (NetShield-Wanted)) { return }
         $hit = @($found | Where-Object { $_.Score -ge 6 -and $_.Beacon }) | Sort-Object Score -Descending | Select-Object -First 1
         if (-not $hit) { return }
+        $armed = NetShield-Wanted
+        if (-not $armed) {
+            # SAFE MODE (default): we do NOT touch the network. We still NOTIFY so IT learns of the breach and
+            # can act (arm auto-protect, or quarantine from the app). Raised once per process so it is not spammy.
+            $seen = Join-Path $local ("notified-" + [string]$hit.Pid + ".txt")
+            if (-not (Test-Path -LiteralPath $seen)) {
+                Set-Content -LiteralPath $seen -Value "1" -Encoding ASCII -ErrorAction SilentlyContinue
+                Health-Row "breach" "critical" "Possible breach" ("$($hit.Name) (score $($hit.Score)) is calling out to the internet. Auto-protect is OFF on this PC, so nothing was blocked. In Network Doctor you can quarantine this PC, or arm auto-protect.")
+                Sync-Http
+            }
+            return
+        }
         # record the bad outside address this process was calling, so "limited quarantine" can block just it
         $badip = ""
         try {

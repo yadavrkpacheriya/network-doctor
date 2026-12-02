@@ -164,17 +164,30 @@ class PhonePushActuallyFires(unittest.TestCase):
 
 
 class ContainmentNotifiesWithButtons(unittest.TestCase):
-    """Rakesh, 2 Dec: auto-protect ON by default, then just notify him with Undo / Limited quarantine /
-    turn-off buttons he can pick."""
+    """Safe-by-default (autopsy fix, 2 Dec): auto-protect is OFF until IT explicitly ARMS it, so an agent can
+    never block/quarantine a PC on its own. It still NOTIFIES on a breach so Rakesh learns of it and can arm
+    protection or quarantine from the app."""
 
-    def test_auto_protect_is_on_by_default_in_the_agent(self):
+    def test_auto_protect_is_off_by_default_in_the_agent(self):
         import os
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
                    encoding="utf-8").read()
         ns = ps1.split("function NetShield-Wanted", 1)[1].split("\nfunction ", 1)[0]
-        # it is ON unless a netshield.off stamp exists
-        self.assertIn('return (-not (Test-Path -LiteralPath (Join-Path $local "netshield.off")))', ns)
+        # ARMED only when a netshield.on stamp exists (created by an explicit arm want), not on by default
+        self.assertIn('netshield.on', ns)
+        self.assertIn('$armed = Test-Path', ns)
+        self.assertIn("return ($armed -and -not $legacyOff)", ns)
+
+    def test_breach_still_notifies_when_not_armed(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                   encoding="utf-8").read()
+        cont = ps1.split("function Contain-IfBreached", 1)[1].split("\nfunction ", 1)[0]
+        # when not armed it raises a critical 'breach' health row and does NOT run the netsh block
+        self.assertIn('Health-Row "breach" "critical"', cont)
+        self.assertIn("if (-not $armed)", cont)
 
     def test_contained_pcs_reads_the_latest_state(self):
         import nd_endpoint as EP, tempfile, os, time

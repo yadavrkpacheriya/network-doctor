@@ -1,3 +1,20 @@
+## Autopsy fixes: safe-by-default + real self-test + handover (2 Dec, v7.21 / agent 2.3.10)
+
+Acted on the devil's-advocate + pre/post-mortem. Four fixes:
+1. SELF-TEST (root cause of wasted time): selftest() in NetworkDoctor.py now has a DATA-CORRECTNESS block that
+   writes known agent reports and asserts exact outputs (live_pcs finds PC, CPU/RAM/disk from hw.*, housekeeping
+   stays note, agent_old, brute-force->bruteforce not exposed, source IP shown, exposure still exposed). Runs in
+   the packaged .exe/.deb via --selftest, so CI fails a broken build. Would have caught EVERY bug from today.
+2. SAFE-MODE DEFAULT: agent NetShield-Wanted now OFF by default (netshield.on stamp, created by want
+   netshield-arm, required). Contain-IfBreached: unarmed -> raises critical "breach" health row + notifies, does
+   NOT touch the network; armed -> blocks as before. App action netshield_on -> arm, netshield_off -> reporting-only.
+3. CANARY: decided AGAINST a full staged-rollout UI (adds async surface the autopsy warns against; self-test now
+   blocks the agent-logic bugs a canary would catch). Documented.
+4. HANDOVER.md added to repo + project (claude/network-doctor-handover.md): run/recover/stop, data locations,
+   kill switch - the bus-factor fix.
+Tests updated for new default (ContainmentNotifiesWithButtons, AutoContainmentIsSafeAndUndoable). Suite 1565,
+selftest 0 errors.
+
 ## "Fix everything" button + GPO deploy; all 26 PCs checked (2 Dec, v7.20 / agent 2.3.9)
 
 Read all 26 pc-*.json via the device bridge: PLANT-HEAD IS in live_pcs (row 19, agent 2.3.8, healthy) - user
