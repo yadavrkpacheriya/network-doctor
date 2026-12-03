@@ -1128,3 +1128,27 @@ class ContainmentControlTravelsOverTheLanPort(unittest.TestCase):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertIn("def queue_agent_want", src)
         self.assertIn("def _agent_want_token", src)
+
+
+class DiskRescueOnlyOnServerPc(unittest.TestCase):
+    """Rakesh, 3 Dec: Disk Rescue must be ONLY on the IT PC - a disk-repair tool on a normal user's desktop
+    risks drive corruption. The agent gates the desktop shortcut on Is-ServerPc and removes it elsewhere."""
+
+    def setUp(self):
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.ps1 = open(os.path.join(os.path.dirname(here), "endpoint", "networkdoctor-agent.ps1"),
+                        encoding="utf-8").read()
+
+    def test_is_server_pc_helper_exists(self):
+        self.assertIn("function Is-ServerPc", self.ps1)
+        # it decides by matching the report host to this PC's own IPs
+        fn = self.ps1.split("function Is-ServerPc", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("$RepUrls", fn)
+        self.assertIn("GetHostAddresses", fn)
+
+    def test_disk_rescue_shortcut_is_gated_and_removed_elsewhere(self):
+        # the Disk Rescue block creates the shortcut only under Is-ServerPc and removes it otherwise
+        seg = self.ps1.split("Disk Rescue shortcut:", 1)[1][:1600]
+        self.assertIn("if (Is-ServerPc)", seg)
+        self.assertIn("Remove-Item -LiteralPath $rl", seg)

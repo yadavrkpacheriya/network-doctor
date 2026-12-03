@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.11"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.12"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1263,6 +1263,35 @@ function Agent-RunLine($mode) {
 }
 
 # Re-create anything a user removed. Runs as SYSTEM, so a standard user cannot stop it from coming back.
+function Is-ServerPc {
+    # True only on the PC that RUNS Network Doctor (the IT PC). We decide it by whether this PC's own IPv4
+    # addresses include the host the agent reports to ($RepUrls like http://192.168.0.70:8787). Rakesh, 3 Dec:
+    # the Disk Rescue tool must live ONLY on the IT PC - ordinary users must not run a disk-repair tool and risk
+    # corrupting a drive - so this gate keeps it off every other PC (and removes it if an old agent put it there).
+    try {
+        $hosts = @()
+        foreach ($u in $RepUrls) {
+            if ($u -match '^http://([A-Za-z0-9_.\-]+)') { $hosts += $Matches[1] }
+        }
+        if (-not $hosts) { return $false }
+        $mine = @()
+        foreach ($ip in ([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()))) {
+            if ($ip.AddressFamily -eq 'InterNetwork') { $mine += $ip.IPAddressToString }
+        }
+        foreach ($h in $hosts) {
+            if ($h -in @('127.0.0.1','localhost')) { return $true }
+            if ($mine -contains $h) { return $true }
+            # host might be a name - resolve it and compare
+            try {
+                foreach ($ha in ([System.Net.Dns]::GetHostAddresses($h))) {
+                    if ($ha.AddressFamily -eq 'InterNetwork' -and ($mine -contains $ha.IPAddressToString)) { return $true }
+                }
+            } catch {}
+        }
+    } catch {}
+    return $false
+}
+
 function Self-Heal {
     try {
         # the background task(s) must exist
@@ -1313,10 +1342,14 @@ function Self-Heal {
                 } catch {}
             }
         }
+        # Disk Rescue shortcut: ONLY on the IT PC (the one running Network Doctor). On every other PC we make
+        # sure it is NOT present - a disk-repair tool on a normal user's desktop is a way to corrupt a drive
+        # (Rakesh, 3 Dec: remove it from every PC except mine). The disk-rescue files themselves stay in the
+        # agent folder (IT may still trigger a rescue from the app); only the desktop shortcut is gated.
+        $rl = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Disk Rescue.lnk'
         $rescue = Join-Path $DST "disk-rescue.cmd"
-        if (Test-Path -LiteralPath $rescue) {
-            $rl = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Disk Rescue.lnk'
-            if (-not (Test-Path -LiteralPath $rl)) {
+        if (Is-ServerPc) {
+            if ((Test-Path -LiteralPath $rescue) -and -not (Test-Path -LiteralPath $rl)) {
                 try {
                     $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($rl)
                     $sc.TargetPath   = $rescue
@@ -1325,6 +1358,9 @@ function Self-Heal {
                     $sc.Save()
                 } catch {}
             }
+        } else {
+            # not the IT PC: remove the shortcut if any (this one or an old agent's copy left it behind)
+            if (Test-Path -LiteralPath $rl) { Remove-Item -LiteralPath $rl -Force -ErrorAction SilentlyContinue }
         }
     } catch {}
 }

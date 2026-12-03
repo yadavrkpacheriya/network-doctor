@@ -1,3 +1,15 @@
+## Disk Rescue only on IT PC; central_share dead code (3 Dec, v7.30 / agent 2.3.12)
+
+Rakesh: Disk Rescue shortcut was on EVERY PC - a disk-repair tool in users' hands risks corruption. Remove from
+all but the IT PC. FIX: agent Is-ServerPc() (matches $RepUrls host to this PC's own IPs) gates the Disk Rescue
+desktop shortcut - created only on the server, REMOVED on every other PC on next Self-Heal. Fix-my-PC stays on
+all. Agent 2.3.12. The 2.3.11 PCs self-update to 2.3.12 over HTTP (Update-Over-Http pulls from the app's
+/api/agent-dist, NOT the share) once the app ships 2.3.12 - so just ship v7.30, no share write needed.
+NOTE: SUMIT reinstall confirmed working (install log: "Done. reporting... 2.3.7"). 10+ PCs now current.
+Also: removed obsolete CentralShareResolvesOwnUncToLocal tests - that _local_path_for_own_share helper was an
+edit to the AUTO-GENERATED nd_agent.py (wiped by gen_agent.py); the share-to-local approach is abandoned anyway
+(share dead for SYSTEM), so dropped rather than moved into the generator. Suite 1583.
+
 ## App sets router DHCP DNS itself for accurate usage (3 Dec, v7.29)
 
 Rakesh gave the app the router login so it fixes usage-name accuracy without hand-editing DNS. Gap: app only

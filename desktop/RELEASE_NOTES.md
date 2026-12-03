@@ -1,3 +1,11 @@
+## Network Doctor 7.30
+
+### Disk Rescue is now only on the IT PC
+The "Disk Rescue" shortcut was appearing on every PC's desktop. A disk-repair tool in ordinary users' hands
+can corrupt a drive, so it now installs ONLY on the Network Doctor (IT) PC, and the agent removes it from
+every other PC automatically on its next self-heal. "Fix my PC" (the safe self-service button) stays on all
+PCs as before. Agent 2.3.12.
+
 ## Network Doctor 7.29
 
 ### Accurate site/usage names - the app sets the router DNS itself
