@@ -789,6 +789,27 @@ class _PcToolsTabState extends State<PcToolsTab> {
             child: ListTile(
                 leading: Icon(Icons.info_outline),
                 title: Text('Router changes need the router login saved on the PC (Setup > Router login).'))),
+      section('scan', 'Scan this PC', Icons.radar, [
+        const Text('Quick scan reads the event log, health and current usage - fast, a few seconds. '
+            'Full scan checks every file and folder and hunts hidden programs - a few minutes, but it runs '
+            'at the lowest priority so it never slows anyone down.'),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.flash_on), label: const Text('Quick scan'),
+              onPressed: () => runOnPc(context, 'quickscan', const {}, title: 'Quick scan')),
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.search), label: const Text('Full scan'),
+              onPressed: () async {
+                final go = await _confirm(context, 'Full scan',
+                    'Run a deep scan of every file and process on this PC? It can take a few minutes '
+                    'but runs at the lowest priority so it will not slow anyone down.');
+                if (go && context.mounted) {
+                  await runOnPc(context, 'fullscan', const {}, title: 'Full scan');
+                }
+              }),
+        ]),
+      ]),
       section('slow', 'Slow website? Find the cause', Icons.speed, [
         devPicker,
         const SizedBox(height: 8),

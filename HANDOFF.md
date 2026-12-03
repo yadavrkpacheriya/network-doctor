@@ -1,3 +1,40 @@
+## Fleet-wide slow/hang fixed + Quick vs Full scan (3 Dec, v7.33 / agent 2.3.14)
+
+Rakesh: "all PCs slow and hang... I made the agent to fix slow/hang but it makes them worse"; alert popup stuck
+4-5 min. Plus: wanted TWO scan modes - Quick (fast: event viewer + maintenance/health + usage) and Full (deep:
+every file/folder + hidden-process hunt), runnable from PC or phone.
+
+ROOT CAUSES (agent):
+ - Lower-Priority set CPU=Idle but NOT disk I/O -> a scan/DISM saturated the disk queue and the whole PC
+   stalled behind it (Idle CPU priority does nothing for disk). FIX: Lower-Priority now also calls
+   SetPriorityClass(PROCESS_MODE_BACKGROUND_BEGIN 0x00100000) -> background CPU+IO priority.
+ - Scan-Rogue (full Win32_Process + per-exe Test-Path) ran every 5 min AND at every startup with NO idle
+   guard; Get-PcHealth same at startup. After "update all agents", 26 PCs self-updated within ~2 min and ALL
+   ran their heavy startup pass at the same second -> fleet-wide freeze. FIX: periodic Scan-Rogue/Get-PcHealth
+   now gated behind new cheap Pc-Is-Busy (processor-queue>6); startup does a QUICK pass only (light Get-PcHealth
+   if not busy), the deep scans no longer run on every logon/update; startup also waits a random 0-45s so a
+   fleet update does not land all at once.
+
+QUICK vs FULL (on-demand, never auto except weekly idle tidy-up):
+ - Agent: Run-QuickScan (Send-Auth/Send-Passkey/Get-PcHealth/Send-Connections/Write-SelfReport - seconds) and
+   Run-FullScan (Send-Auth 720 + Scan-Rogue + Scan-FileSystem + DISM CheckHealth - minutes, at bg priority).
+   Triggered by Want "quickscan"/"fullscan" in Do-Requests.
+ - App (desktop Live PCs): "Quick scan all" / "Full scan all" toolbar buttons + per-PC "Quick/Full scan this
+   PC" in the detail pane (_livepcs_scan_all / _livepcs_scan_one -> queue_agent_want). Full scan asks to confirm.
+ - App backend _remote: new quickscan/fullscan actions (pc or ALL) so the phone's /api/action can trigger them.
+ - Phone (Flutter pc_actions.dart): new "Scan this PC" section with Quick scan / Full scan buttons
+   (runOnPc 'quickscan'/'fullscan'; Full scan confirms). mobile 1.53.0+65.
+
+ALSO FIXED (app freeze, same complaint): _livepcs_refresh now reads the report folder (every pc-*.json + health
+CSV) OFF the UI thread via a worker + _livepcs_render on the queue, guarded so the 30s auto-refresh can't stack;
+_tick's endpoint/passkey/pchealth checks moved to background threads.
+
+TESTS: updated test_rogue (periodic-but-gated + Run-FullScan, not blind-at-startup), test_pchealth (busy-gated
+6h health). All logic tests pass (121 passed, 1 skipped); the only failing test needs tkinter which this Linux
+CI container lacks (import nd_theme) - passes on Windows. Suite ~1595.
+
+SHIP: app ships agent 2.3.14 via /api/agent-dist; 2.3.1x PCs self-update over HTTP in ~2 min, no per-PC visit.
+
 ## Evidence-based brute-force detection (3 Dec, v7.32 / agent 2.3.13)
 
 Rakesh: false alerts cause alert fatigue -> real alerts get missed. Needs alerts that are trustworthy by

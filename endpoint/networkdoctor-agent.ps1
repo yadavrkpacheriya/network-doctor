@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.13"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.14"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -774,15 +774,81 @@ function Do-Requests {
         } catch {}
         Health-Row "fix_now" "ok" "Fix everything" "ran the safe self-fixes (protection on, agent healed, Windows Update on)"
     }
+    if (Want "quickscan") { Run-QuickScan }   # on-demand light pass from the PC or phone (2.3.14)
+    if (Want "fullscan")  { Run-FullScan }    # on-demand DEEP pass from the PC or phone (2.3.14)
+}
+
+function Run-QuickScan {
+    # QUICK scan (2.3.14): the light, fast pass Rakesh can trigger from the PC or phone, and the only scan that
+    # ever runs on its own. Reads what is already indexed or in memory - event viewer (failed logons, passkey
+    # prompts), the maintenance/health summary (drivers, disk %, pending reboot), and current network usage.
+    # No recursive file walk, no DISM, no Repair-Volume. Finishes in seconds and never saturates the disk.
+    Health-Row "quickscan" "ok" "Quick scan" "started - reading event viewer, health and usage (fast, no deep file scan)"
+    try { Send-Auth 60 } catch {}            # failed-login / brute-force from the event log
+    try { Send-Passkey 720 } catch {}        # website passkey / security-key prompts from the event log
+    try { [void](Get-PcHealth) } catch {}    # drivers, disk space %, pending reboot - the maintenance summary
+    try { Send-Connections } catch {}        # which app is on the network right now (usage data)
+    try { Write-SelfReport } catch {}        # refresh the report the app + phone read
+    try { Sync-Http } catch {}
+    Health-Row "quickscan" "ok" "Quick scan" "done"
+}
+
+function Run-FullScan {
+    # FULL scan (2.3.14): the DEEP pass. Walks every file/folder, hunts hidden processes exhaustively, and asks
+    # Windows to verify its own image. This is the heavy work that used to run on a schedule and froze the PCs -
+    # now it ONLY runs when Rakesh asks for it from the PC or phone. Still at Idle CPU + background I/O priority
+    # (Lower-Priority), so even a deep scan loses every argument with the user's own programs.
+    Lower-Priority
+    Health-Row "fullscan" "ok" "Full scan" "started - deep scan of every file and process (this can take several minutes)"
+    try { Send-Auth 720 } catch {}           # a wider look back at failed logons
+    try { [void](Get-PcHealth) } catch {}
+    try { [void](Scan-Rogue) } catch {}      # exhaustive hidden-process hunt
+    try { Scan-FileSystem } catch {}         # read-only file-system scan (minutes on a big disk)
+    try {
+        if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
+            Health-Row "fullscan" "warning" "Full scan" "Windows image reports damage - run Fix everything to repair it"
+        }
+    } catch {}
+    try { Write-SelfReport } catch {}
+    try { Write-FullReport -Force } catch {}
+    try { Sync-Http } catch {}
+    Health-Row "fullscan" "ok" "Full scan" "done - deep scan complete"
 }
 
 function Lower-Priority {
     # Everything this agent does is housekeeping: it must lose every argument with the user's own programs.
+    # CPU priority alone is NOT enough - the hangs Rakesh saw (3 Dec, "all PCs slow and hang") were DISK, not
+    # CPU: Idle CPU priority still lets a recursive scan or DISM saturate the disk queue, and the whole PC
+    # stalls behind it. So we also drop this process to background I/O priority (Vista+), which makes Windows
+    # schedule our reads/writes dead last behind every foreground program. This is the single most important
+    # change for the "everything freezes" complaint.
     try {
         $p = [System.Diagnostics.Process]::GetCurrentProcess()
         $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle
         $p.PriorityBoostEnabled = $false
     } catch {}
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'ND.Prio').Type) {
+            Add-Type -Namespace ND -Name Prio -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool SetPriorityClass(System.IntPtr h, uint c);
+'@ -ErrorAction SilentlyContinue
+        }
+        # 0x00100000 = PROCESS_MODE_BACKGROUND_BEGIN: lowers CPU *and* disk/memory I/O priority together.
+        [void][ND.Prio]::SetPriorityClass([System.Diagnostics.Process]::GetCurrentProcess().Handle, 0x00100000)
+    } catch {}
+}
+
+function Pc-Is-Busy {
+    # A CHEAP "is someone leaning on this PC right now" check, run immediately before each heavy op so it
+    # yields the moment real work starts (Pc-Is-Idle is for the weekly tidy-up and is heavier + stricter).
+    # One counter read, nothing enumerated. If we can't tell, assume busy and skip - skipping a scan is free,
+    # freezing a user's PC is not.
+    try {
+        $q = (Get-Counter '\System\Processor Queue Length' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue
+        if ($q -ne $null -and $q -gt 6) { return $true }
+        return $false
+    } catch { return $true }
 }
 
 function Pc-Is-Idle {
@@ -1623,15 +1689,22 @@ if (Update-Self) {
 }
 Lower-Priority      # housekeeping never outranks the user's own programs (2.0.0)
 Log-Usb "AGENT_START" "PC agent v$AgentVersion started" "" 0
+# Stagger the startup burst. When the app publishes a new version, EVERY PC self-updates within ~2 min and
+# every fresh agent would otherwise run its whole startup pass at the same second - 26 PCs all scanning at
+# once is what made "all PCs slow and hang" on 3 Dec right after an update. A random 0-45 s wait spreads them
+# out so no two land together, and the user never notices a background agent that is 30 s late to its first
+# report. (2.3.14)
+try { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 45) } catch {}
 Send-Details
 Lock-Gateway        # shield the router's address at every logon (background runs as SYSTEM, so it has the rights)
 Send-Auth 60        # catch password-guessing that happened in the last hour before the agent started
 Send-Passkey 720    # who asked this PC for a website passkey while the agent was not running
-[void](Get-PcHealth) # what is wrong with this PC right now: drivers, disk, pending reboot, Windows Update
-[void](Scan-Rogue)  # and: is something hiding on this PC (2.2.0)
+# Startup is a QUICK pass only (2.3.14): the light health read, never the deep scans. The heavy work
+# (full file scan, DISM, deep rogue hunt) only runs when the user asks for a Full scan from the PC or phone,
+# or on the weekly idle tidy-up - never automatically at every logon/update, which is what froze the PCs.
+if (-not (Pc-Is-Busy)) { [void](Get-PcHealth) }   # light: drivers, disk %, pending reboot
 Write-SelfReport    # and leave a full report the app and the phone can fetch (2.3.0)
 Write-FullReport -Force   # 2.3.2: append this run to the one cumulative NetworkDoctor-<PC>.txt
-Invoke-AutoCare     # and the weekly tidy-up, if it is due and nobody is working
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
 if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }   # a recorder starts with the PC, no logon needed
 $watchers = @{}
@@ -1678,10 +1751,10 @@ while ($true) {
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
-    if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }      # every ~6 h: drivers, disk, memory, backups
+    if ($tick % 7200 -eq 0 -and -not (Pc-Is-Busy)) { [void](Get-PcHealth) }  # every ~6 h, if PC not busy: drivers, disk, memory, backups
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
-    if ($tick % 100 -eq 0) { [void](Scan-Rogue) }         # every ~5 min: is something hiding on this PC
+    if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held

@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.32"
+VERSION = "7.33"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1038,6 +1038,10 @@ class App(tk.Tk):
                    command=self._livepcs_fix_everything).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Update agents only",
                    command=self._livepcs_update_all).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Quick scan all",
+                   command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Full scan all",
+                   command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
         pv = ttk.PanedWindow(f, orient="vertical")
@@ -1080,14 +1084,34 @@ class App(tk.Tk):
             self._livepcs_auto_on = False
 
     def _livepcs_refresh(self):
-        import nd_endpoint as EP
+        # Read the report folder OFF the UI thread - it scans every pc-*.json and health CSV, which with many
+        # PCs took long enough to freeze the window (Rakesh, 3 Dec: "not responding 8 of 10 times"). The heavy
+        # read runs in a worker; the table is rendered back on the UI thread via the queue. Guarded so only one
+        # refresh runs at a time (the 30s auto-refresh could otherwise stack up).
+        if getattr(self, "_livepcs_reading", False):
+            return
         tv = getattr(self, "livepcs_tv", None)
         if not tv:
             return
-        try:
-            rows = EP.live_pcs(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
-        except Exception:  # noqa: BLE001
-            rows = []
+        self._livepcs_reading = True
+
+        endpoint_dir = self._settings().get("endpoint_dir") or ""
+
+        def work():
+            try:
+                rows = EP.live_pcs(EP.reports_dir(endpoint_dir))
+            except Exception:  # noqa: BLE001
+                rows = []
+            self.q.put(("call", lambda: self._livepcs_render(rows)))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _livepcs_render(self, rows):
+        self._livepcs_reading = False
+        tv = getattr(self, "livepcs_tv", None)
+        if not tv or not tv.winfo_exists():
+            return
         tv.delete(*tv.get_children())
         self._livepcs_rows = {}
         bad = 0
@@ -1156,8 +1180,12 @@ class App(tk.Tk):
             lines.append("No warnings or critical findings. This PC looks healthy.")
         d.insert("1.0", "\n".join(lines))
         d.configure(state="disabled")
+        pc = r["pc"]
+        ttk.Button(self.livepcs_actions, text="Quick scan this PC",
+                   command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
+        ttk.Button(self.livepcs_actions, text="Full scan this PC",
+                   command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
         if r.get("contained"):
-            pc = r["pc"]
             ttk.Button(self.livepcs_actions, text="Undo - full internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
             ttk.Button(self.livepcs_actions, text="Limited - block only the bad address",
@@ -1174,6 +1202,46 @@ class App(tk.Tk):
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _livepcs_scan_one(self, pc, what):
+        from tkinter import messagebox
+        label = "Quick scan" if what == "quickscan" else "Full scan"
+        if what == "fullscan" and not messagebox.askyesno(
+                APP, "Run a FULL deep scan on %s?\n\nIt can take several minutes but runs at lowest "
+                "priority. Use Quick scan for a fast check." % pc):
+            return
+        try:
+            self.queue_agent_want(pc, what, True)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not queue the scan: %s" % e)
+            return
+        messagebox.showinfo(APP, "%s queued for %s. It runs within ~5 minutes; results appear here." % (label, pc))
+
+    def _livepcs_scan_all(self, what):
+        """Queue a Quick or Full scan for every reporting PC (Rakesh, 3 Dec). Quick = light event-viewer /
+        health / usage read, finishes in seconds. Full = deep every-file + hidden-process + image-check scan,
+        several minutes, and the only time the heavy work runs - it never runs on its own any more, which is
+        what froze the PCs. Each agent picks the job up over the LAN within ~5 min and runs it once."""
+        from tkinter import messagebox
+        label = "Quick scan" if what == "quickscan" else "Full scan"
+        if what == "fullscan":
+            if not messagebox.askyesno(APP, "Run a FULL deep scan on every PC?\n\n"
+                                       "It checks every file and folder and can take several minutes per PC. "
+                                       "It runs at lowest priority so it will not slow anyone down, but use "
+                                       "Quick scan for day-to-day checks.\n\nStart the full scan on all PCs?"):
+                return
+        n = 0
+        try:
+            for pc in list(self._livepcs_rows.keys()):
+                self.queue_agent_want(pc, what, True)
+                n += 1
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not queue the scan: %s" % e)
+            return
+        if n == 0:
+            self.queue_agent_want("ALL", what, True)
+        messagebox.showinfo(APP, "%s queued for %s. Each PC runs it within ~5 minutes and the results appear "
+                            "here and in the phone app." % (label, ("%d PCs" % n) if n else "all PCs"))
 
     def _livepcs_fix_everything(self):
         """One button that does the two things Rakesh asked for (2 Dec): (1) tell EVERY reporting PC to run its
@@ -3301,13 +3369,13 @@ class App(tk.Tk):
                 self._usage_spike_check()
             if time.time() - getattr(self, "_endpoint_t", 0) > 300:   # USB copies seen by the LeakWatch agent
                 self._endpoint_t = time.time()
-                self._endpoint_check()
+                threading.Thread(target=self._endpoint_check, daemon=True).start()
             if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
                 self._pk_t = time.time()
-                self._passkey_check()
+                threading.Thread(target=self._passkey_check, daemon=True).start()
             if time.time() - getattr(self, "_pch_t", 0) > 1800:       # what the agents found on the office PCs
                 self._pch_t = time.time()
-                self._pchealth_check()
+                threading.Thread(target=self._pchealth_check, daemon=True).start()
             if time.time() - getattr(self, "_poe_t", 0) > 300:        # router PoE load (quiet on non-PoE routers)
                 self._poe_t = time.time()
                 threading.Thread(target=self._poe_poll, daemon=True).start()
@@ -7273,6 +7341,25 @@ class App(tk.Tk):
             self.alert_log.save()
             self._refresh_alerts()
             return {"ok": True, "message": "Rejected - this fix won't be offered again"}
+        if name in ("quickscan", "fullscan"):
+            # Phone or PC asks a PC (or ALL) to run a scan (Rakesh, 3 Dec). Quick = fast event-viewer / health /
+            # usage read; Full = deep every-file + hidden-process scan, several minutes, lowest priority. The
+            # agent picks the job up over the LAN within ~5 min. 'pc' omitted or 'ALL' = every reporting PC.
+            pc = str(a.get("pc") or "").strip() or "ALL"
+            label = "Quick scan" if name == "quickscan" else "Full scan"
+            if pc.upper() == "ALL":
+                done = 0
+                try:
+                    for p in list(getattr(self, "_livepcs_rows", {}) or {}):
+                        self.queue_agent_want(p, name, True); done += 1
+                except Exception:  # noqa: BLE001
+                    done = 0
+                if not done:
+                    self.queue_agent_want("ALL", name, True)
+                return {"ok": True, "message": "%s queued for %s. Each runs within ~5 minutes." %
+                        (label, ("%d PCs" % done) if done else "all PCs")}
+            self.queue_agent_want(pc, name, True)
+            return {"ok": True, "message": "%s queued for %s (runs within ~5 minutes)." % (label, pc)}
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
             # Act on the auto-containment notification. `pc` = the PC name the contained alert carries.
             pc = str(a.get("pc") or "").strip()

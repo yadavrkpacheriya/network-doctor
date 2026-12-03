@@ -102,7 +102,10 @@ class AgentScript(unittest.TestCase):
     def test_it_looks_and_tidies_on_a_schedule(self):
         for bit in ("function Get-PcHealth", "function Invoke-AutoCare", "function Idle-Minutes",
                     "health-$pc-$month.csv", "pnputil.exe /scan-devices",
-                    "if ($tick % 600 -eq 0) { Invoke-AutoCare }", "if ($tick % 7200 -eq 0) { [void](Get-PcHealth) }",
+                    "if ($tick % 600 -eq 0) { Invoke-AutoCare }",
+                    # 2.3.14: the 6-hourly health pass only runs when the PC is NOT busy - the unconditional
+                    # version was part of what made every PC slow and hang (Rakesh, 3 Dec).
+                    "if ($tick % 7200 -eq 0 -and -not (Pc-Is-Busy)) { [void](Get-PcHealth) }",
                     "(conn|leak|auth|key|health)"):
             self.assertIn(bit, self.AGENT, bit)
 

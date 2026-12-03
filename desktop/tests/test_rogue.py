@@ -105,9 +105,15 @@ class AgentScoresTheSameWay(unittest.TestCase):
         with open(AGENT, encoding="utf-8", errors="replace") as f:
             self.s = f.read()
 
-    def test_the_agent_runs_it_at_start_and_every_few_minutes(self):
-        self.assertIn("[void](Scan-Rogue)  # and: is something hiding on this PC", self.s)
-        self.assertIn("if ($tick % 100 -eq 0) { [void](Scan-Rogue) }", self.s)
+    def test_the_agent_runs_it_periodically_but_only_when_the_pc_is_not_busy(self):
+        # 2.3.14 (Rakesh, 3 Dec: "all PCs slow and hang"): Scan-Rogue is heavy (full process table), so it no
+        # longer runs unconditionally at startup or every 5 min - the periodic run is gated behind Pc-Is-Busy,
+        # and a user can force a deep run on demand with the Full scan (Run-FullScan).
+        self.assertIn("if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }", self.s)
+        self.assertIn("function Run-FullScan", self.s)
+        self.assertIn("[void](Scan-Rogue)", self.s[self.s.index("function Run-FullScan"):])
+        # and it is NOT run blindly on every logon/update any more (that fired 26 PCs at once after an update)
+        self.assertNotIn("[void](Scan-Rogue)  # and: is something hiding on this PC", self.s)
 
     def test_the_agent_uses_the_same_points_and_thresholds(self):
         fn = self.s[self.s.index("function Scan-Rogue"):self.s.index("function Scan-FileSystem")]
