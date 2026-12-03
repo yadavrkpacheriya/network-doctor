@@ -1,3 +1,14 @@
+## Evidence-based brute-force detection (3 Dec, v7.32 / agent 2.3.13)
+
+Rakesh: false alerts cause alert fatigue -> real alerts get missed. Needs alerts that are trustworthy by
+construction. SOLID FIX: agent Send-Auth now records the 4625 SubStatus as a plain reason (bad_password,
+no_such_user, account_locked, account_disabled, ...). auth_alert_rows judges on EVIDENCE not counts:
+hard_signal = reason in {no_such_user, account_locked}; many_accounts = one source tried >=3 accounts (spray).
+Any hard signal -> critical alert even at low count, with self-justifying text ("usernames that do NOT exist",
+"N accounts tried = spraying"). Plain bad_password keeps old thresholds (remote>=warn, console only on burst>=10)
+so a mistyping user stays silent. Back-compat: no reason field (pre-2.3.13) -> count fallback. read_auth reads
+'reason'; CSV header gained 'reason'. Tests +EvidenceBasedBruteForce(6). Suite 1592.
+
 ## Console "password guessing" was the user mistyping, not the agent (3 Dec, v7.31)
 
 Rakesh suspected the agent generated the bruteforce alerts. CHECKED: agent tasks all /RU SYSTEM (no passwords),

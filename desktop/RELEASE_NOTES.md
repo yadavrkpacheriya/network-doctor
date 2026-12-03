@@ -1,3 +1,15 @@
+## Network Doctor 7.32
+
+### Login alerts you can trust - based on evidence, not just counts
+Password-guessing alerts now judge WHY each login failed (from the Windows event detail), so every alert that
+fires is a real attack and the noise is gone:
+- A user mistyping their own password stays silent (bad password, their own account, at the keyboard).
+- An attack fires even at a low count when there's hard evidence: someone trying a username that does not
+  exist, an account getting locked out, or one source trying several different accounts (password spraying).
+The alert now tells you the evidence ("trying usernames that do not exist", "N accounts tried from this
+source"), so you can trust why it fired. Remote (Remote Desktop / internet) brute-force still alerts, and the
+app still ignores its own deploy attempts. Agent 2.3.13.
+
 ## Network Doctor 7.31
 
 ### No more false "password guessing" alerts from your own staff

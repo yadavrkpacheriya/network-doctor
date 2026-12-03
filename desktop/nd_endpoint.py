@@ -626,7 +626,10 @@ def read_auth(folder, since_days=1, now=None):
                                 # newer agents (2.3.8+) add which program handled it + the source port; older
                                 # CSVs simply leave these blank.
                                 "process": (r.get("process") or "").strip(),
-                                "src_port": (r.get("src_port") or "").strip()})
+                                "src_port": (r.get("src_port") or "").strip(),
+                                # 2.3.13+: WHY it failed (bad_password / no_such_user / account_locked / ...).
+                                # This is the solid signal that tells a mistyping user from a real attacker.
+                                "reason": (r.get("reason") or "").strip()})
         except OSError:
             continue
     out.sort(key=lambda e: e["time"], reverse=True)
@@ -694,6 +697,7 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
     those are dropped here (the deploy side also stops retrying dead shares, so they stop happening)."""
     self_ips = set(self_ips or ())
     groups = {}
+    src_accounts = {}   # (pc, source) -> set of distinct accounts tried (spray detection)
     for e in events:
         src = e.get("source", "")
         acct = (e.get("account") or "").strip().lower()
@@ -701,7 +705,7 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
             continue   # the app's own failed deploy attempt - not a brute-force attack
         g = groups.setdefault((e["pc"], e["account"], e["source"]),
                               {"fails": 0, "logon": e["logon"], "last": "", "procs": set(), "port": "",
-                               "burst": 0})
+                               "burst": 0, "reasons": set()})
         g["fails"] += e["fails"]
         g["burst"] = max(g["burst"], int(e.get("fails") or 0))   # most failures in a single report window
         g["last"] = max(g["last"], e["time"])
@@ -709,24 +713,45 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
             g["procs"].add(e["process"])
         if e.get("src_port") and not g["port"]:
             g["port"] = e["src_port"]
+        if e.get("reason"):
+            g["reasons"].add(e["reason"])
+        src_accounts.setdefault((e["pc"], src), set()).add(acct)
     out = []
     for (pc, acct, src), g in sorted(groups.items(), key=lambda kv: -kv[1]["fails"]):
         ext = _is_external(src)
         logon = str(g["logon"] or "").strip()
         rdp = logon == "RDP"
         console = logon == "console"   # LogonType 2: at this PC's keyboard
-        # Console (keyboard) failures for a PC's OWN account are almost always the real user mistyping their
-        # lock-screen / login password a couple of times - NOT an attack. A genuine walk-up guesser enters many
-        # wrong passwords in ONE sitting, so for console we require a real BURST (many fails in a single ~hourly
-        # report window), not a slow trickle of 1-2 summed over days. This stops the false "someone is guessing"
-        # alerts Rakesh saw (3 Dec) where no wrong password was actually a problem.
-        if console:
-            CONSOLE_BURST = 10          # >=10 wrong tries in one window = someone actually hammering the keyboard
-            if g.get("burst", 0) < CONSOLE_BURST:
+        reasons = g.get("reasons") or set()
+        # EVIDENCE-BASED DECISION (not just counts), so every alert that fires is real and Rakesh never learns
+        # to ignore them (3 Dec). A user mistyping only ever produces "bad password" against THEIR OWN existing
+        # account at the keyboard. An attacker leaves tells a user never does:
+        #   - tries a username that DOESN'T EXIST (no_such_user) -> guessing accounts
+        #   - trips the ACCOUNT LOCKOUT (account_locked) -> hammered past the limit
+        #   - tries MANY DIFFERENT accounts from one source (credential spraying)
+        # Any of those is a hard signal: alert even at a low count. Plain bad-password keeps the old thresholds
+        # (remote at `warn`, console only on a real burst), so normal fumbles stay silent.
+        hard_signal = bool(reasons & {"no_such_user", "account_locked"})
+        many_accounts = len(src_accounts.get((pc, src), ())) >= 3   # one source trying 3+ accounts = spray
+        attack_evidence = hard_signal or many_accounts
+        if not attack_evidence:
+            if console:
+                # keyboard + only bad password + own account = the user mistyping; need a real burst
+                if g.get("burst", 0) < 10:
+                    continue
+            elif g["fails"] < warn and not (ext and g["fails"] >= 5):
                 continue
-        elif g["fails"] < warn and not (ext and g["fails"] >= 5):
-            continue
-        sev = "critical" if (g["fails"] >= crit or ext or rdp) else "warning"
+        # Hard evidence raises severity - these are real attacks regardless of count.
+        sev = "critical" if (g["fails"] >= crit or ext or rdp or hard_signal or many_accounts) else "warning"
+        # Name the hard evidence so the alert is self-justifying (Rakesh can trust why it fired).
+        evidence = ""
+        if "no_such_user" in reasons:
+            evidence += " Someone is trying usernames that do NOT exist on this PC - that is guessing, not a typo."
+        if "account_locked" in reasons:
+            evidence += " The account was locked out by too many wrong tries."
+        if many_accounts:
+            n = len(src_accounts.get((pc, src), ()))
+            evidence += " %d different accounts were tried from this source - this looks like password spraying." % n
         # How they are trying - so Rakesh can tell a remote attack from someone standing at the PC.
         if console:
             how = "physically at this PC's keyboard"
@@ -769,6 +794,7 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
         out.append((sev, f"{g['fails']} failed logins on {pc}: account '{acct}' {where}",
                     f"Last at {g['last']}. Someone is trying to guess the '{acct}' password, {how}. "
                     + detail
+                    + evidence + (" " if evidence else "")
                     + advice
                     + "Seen by the agent reading Windows Event ID 4625.",
                     fp, g["fails"]))

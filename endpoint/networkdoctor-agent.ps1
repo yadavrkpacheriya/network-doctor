@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.12"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.3.13"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -949,15 +949,31 @@ function Send-Auth($mins = 6) {
         $proc = [IO.Path]::GetFileName([string]$d['ProcessName'])
         if (-not $proc -or $proc -eq '-') { $proc = 'Windows (svchost)' }
         $srcPort = [string]$d['IpPort']
-        $key = "$acct|$from|$kind|$proc|$srcPort"
+        # WHY the logon failed (Event 4625 SubStatus) - this is what separates a real attack from a user
+        # mistyping: a fumbling user only ever produces "bad password" (C000006A) against THEIR OWN existing
+        # account. An attacker produces "no such user" (C0000064), "account locked" (C0000234), "disabled"
+        # (C0000072) etc. We pass a plain reason code so Network Doctor can judge on evidence, not just counts.
+        $sub = [string]$d['SubStatus']; if (-not $sub) { $sub = [string]$d['Status'] }
+        $reason = switch -Wildcard ($sub.ToLower()) {
+            '*c000006a*' { 'bad_password' }
+            '*c0000064*' { 'no_such_user' }
+            '*c0000234*' { 'account_locked' }
+            '*c0000072*' { 'account_disabled' }
+            '*c0000070*' { 'workstation_restriction' }
+            '*c000015b*' { 'logon_type_denied' }
+            '*c0000193*' { 'account_expired' }
+            '*c0000071*' { 'password_expired' }
+            default      { 'other' }
+        }
+        $key = "$acct|$from|$kind|$proc|$srcPort|$reason"
         if (-not $agg[$key]) { $agg[$key] = @{ n = 0; port = $srcPort } }
         $agg[$key].n++
     }
     foreach ($k in $agg.Keys) {
         $p = $k -split '\|'
-        Append "auth-$pc-$month.csv" "time,pc,account,source,logon,process,src_port,fails" `
+        Append "auth-$pc-$month.csv" "time,pc,account,source,logon,process,src_port,reason,fails" `
             (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $p[0]), (Csv $p[1]), $p[2],
-             (Csv $p[3]), (Csv $p[4]), $agg[$k].n -join ",")
+             (Csv $p[3]), (Csv $p[4]), (Csv $p[5]), $agg[$k].n -join ",")
     }
 }
 function Removable { Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ForEach-Object { $_.DeviceID } }

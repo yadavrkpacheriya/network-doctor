@@ -432,3 +432,51 @@ class ConsoleMistypesAreNotBruteForce(unittest.TestCase):
         ev = [{"pc": "X", "account": "lenovo", "source": "192.168.0.44", "logon": "network",
                "fails": 29, "time": "t"}]
         self.assertEqual(len(EP.auth_alert_rows(ev)), 1)
+
+
+class EvidenceBasedBruteForce(unittest.TestCase):
+    """Rakesh, 3 Dec: alerts must be trustworthy so he never learns to ignore them. Detection now judges on
+    WHY logons failed (4625 SubStatus), not just counts: a mistyping user (bad password, own account) stays
+    silent; an attacker's tells (no_such_user, account_locked, many accounts = spray) alert even at low counts."""
+
+    def _rows(self, evs):
+        import nd_endpoint as EP
+        return EP.auth_alert_rows(evs)
+
+    def test_mistyping_user_stays_silent(self):
+        evs = [{"pc": "ANKIT", "account": "PC", "source": "ANKIT", "logon": "console",
+                "reason": "bad_password", "fails": n, "time": "t%d" % i}
+               for i, n in enumerate([2, 3, 4, 3, 5, 1, 2])]
+        self.assertEqual(len(self._rows(evs)), 0)
+
+    def test_no_such_user_alerts_at_low_count(self):
+        evs = [{"pc": "X", "account": "admin", "source": "192.168.0.44", "logon": "network",
+                "reason": "no_such_user", "fails": 3, "time": "t"}]
+        out = self._rows(evs)
+        self.assertEqual(len(out), 1)
+        self.assertIn("do NOT exist", out[0][2])
+        self.assertEqual(out[0][0], "critical")
+
+    def test_credential_spray_alerts(self):
+        evs = [{"pc": "X", "account": a, "source": "192.168.0.99", "logon": "network",
+                "reason": "bad_password", "fails": 2, "time": "t"}
+               for a in ["admin", "root", "user", "test"]]
+        out = self._rows(evs)
+        self.assertTrue(out)
+        self.assertIn("spraying", out[0][2])
+
+    def test_account_locked_alerts(self):
+        evs = [{"pc": "X", "account": "rajani", "source": "ANKIT", "logon": "console",
+                "reason": "account_locked", "fails": 5, "time": "t"}]
+        self.assertEqual(len(self._rows(evs)), 1)
+
+    def test_remote_bad_password_burst_still_alerts(self):
+        evs = [{"pc": "X", "account": "lenovo", "source": "192.168.0.44", "logon": "network",
+                "reason": "bad_password", "fails": 29, "time": "t"}]
+        self.assertEqual(len(self._rows(evs)), 1)
+
+    def test_old_agent_without_reason_still_works(self):
+        # no 'reason' field (pre-2.3.13): falls back to count thresholds
+        evs = [{"pc": "X", "account": "lenovo", "source": "192.168.0.44", "logon": "network",
+                "fails": 29, "time": "t"}]
+        self.assertEqual(len(self._rows(evs)), 1)
