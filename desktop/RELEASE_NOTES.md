@@ -1,3 +1,10 @@
+## Network Doctor 7.28
+
+### Live PCs refreshes itself
+The Live PCs list only updated when you clicked Refresh, so PCs that had already updated still looked stuck on
+the old version. It now refreshes on its own every 30 seconds while the tab is open, so new agent versions and
+"last report" times appear as they happen.
+
 ## Network Doctor 7.27
 
 ### "Fix everything" now tells you the truth

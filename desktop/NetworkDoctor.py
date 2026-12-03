@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.27"
+VERSION = "7.28"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1061,6 +1061,23 @@ class App(tk.Tk):
         self.livepcs_actions.pack(fill="x", pady=(4, 0))
         self._livepcs_rows = {}
         self._livepcs_refresh()
+        if not getattr(self, "_livepcs_auto_on", False):
+            self._livepcs_auto_on = True
+            self._livepcs_autorefresh()
+
+    def _livepcs_autorefresh(self):
+        """Keep the Live PCs list current on its own so updates (new agent versions, freshness) show without the
+        user clicking Refresh - this is why updated PCs looked stuck on 2.3.0 (Rakesh, 3 Dec). Reschedules itself
+        every 30s while the tab's tree still exists; stops quietly once it's gone."""
+        try:
+            tv = getattr(self, "livepcs_tv", None)
+            if tv and tv.winfo_exists():
+                self._livepcs_refresh()
+                self.after(30000, self._livepcs_autorefresh)
+            else:
+                self._livepcs_auto_on = False   # tab closed - let a reopen start a fresh loop
+        except Exception:  # noqa: BLE001
+            self._livepcs_auto_on = False
 
     def _livepcs_refresh(self):
         import nd_endpoint as EP
