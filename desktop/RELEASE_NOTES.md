@@ -1,3 +1,11 @@
+## Network Doctor 7.27
+
+### "Fix everything" now tells you the truth
+On PCs still running the old 2.3.0 agent, the Fix button could do nothing - that agent can't receive the fix
+or update itself, and the admin-share push fails on standalone PCs. The button now says exactly that: how many
+PCs will be fixed now, how many are on the old agent and need the one-time installer (UPDATE-Network-Doctor.cmd)
+run once, instead of silently doing nothing.
+
 ## Network Doctor 7.26
 
 ### The app no longer flags its own deploy attempts as an attack

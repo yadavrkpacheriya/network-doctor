@@ -1,3 +1,20 @@
+## 3 issues: Fix button honest; usage=rdns limitation (3 Dec, v7.27)
+
+Rakesh: (1) "Fix everything" does nothing, (2) installed 2.3.7 but PCs still 2.3.0, (3) usage/app-site data wrong
+even on latest agents.
+(1) ROOT CAUSE: _livepcs_fix_everything queues a fix-now WANT (HTTP) + pushes agent (C$). 2.3.0 agents have
+NEITHER want-reading NOR HTTP update (git 345e049: 0 Want/Http-Get), and C$ is dead on standalone PCs. So on a
+2.3.0 fleet the button truly no-ops. FIX: button now counts old(agent_old) vs current, tells the user old PCs
+need UPDATE-Network-Doctor.cmd once, not silent no-op. v7.27.
+(2) The checked PCs (QUALITY-HEAD/SUMIT/RAJANI) are still 2.3.0 - the 2.3.7 install didn't land on these (user
+may have installed on different PCs, or install didn't take). GOVIND + 3D-EXPERIENCES ARE 2.3.11 (HTTP self-update
+works for 2.3.2+).
+(3) ROOT CAUSE of wrong usage: conn-*.csv stores only remote_ip (raw IPs, no domain). App names them via
+nd_core.reverse_dns (gethostbyaddr) - which returns generic CDN hostnames for Akamai/Google/MS IPs, NOT the real
+site. ACCURATE naming needs the router DHCP DNS = 192.168.0.70 so the app sees actual DNS queries (first screenshot:
+"no device uses this PC as its DNS server yet"). This is the DNS-filter/learning path, gated on the router setting.
+Tests +FixEverythingTellsTheTruthOnOldAgents(1), +AppDoesNotAlertOnItsOwnDeployAttempts(4). Suite 1580.
+
 ## Root cause: app alerted on its OWN deploy attempts (3 Dec, v7.26)
 
 Rakesh escalated 3 recurring bruteforce alerts. Root causes (2 kinds):

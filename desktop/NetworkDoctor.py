@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.26"
+VERSION = "7.27"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1166,19 +1166,37 @@ class App(tk.Tk):
         clears the old agent's false-positive warnings). The fixes reach even PCs the admin share can't, because
         they travel over the same LAN channel the agents already use to report."""
         from tkinter import messagebox
-        if not messagebox.askyesno(APP, "Fix everything on all PCs and update their agents?\n\n"
-                                        "- Every PC runs its safe self-fixes (turns System Protection back on, "
-                                        "makes a restore point, re-enables Windows Update, repairs the agent).\n"
-                                        "- The latest agent is pushed to every PC, which also clears the old "
-                                        "false-alarm warnings.\n\nNothing is deleted; all changes are safe and "
-                                        "reversible."):
+        # Be honest about what this can actually do on THIS fleet. The 'fix-now' self-fix and the HTTP self-update
+        # only work on agents 2.3.2+; agents still on 2.3.0 have neither (confirmed: no want-reading, no HTTP
+        # update), and the admin-share push fails on standalone PCs. So count both groups and tell the user the
+        # truth instead of silently doing nothing (Rakesh, 3 Dec: "I clicked fix many times but nothing fixed").
+        try:
+            rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+        except Exception:  # noqa: BLE001
+            rows = []
+        old = [r for r in rows if r.get("agent_old")]
+        modern = [r for r in rows if not r.get("agent_old") and r.get("agent")]
+        msg = ("Fix everything + update agents\n\n"
+               "%d PC(s) on the current agent will run their safe self-fixes within ~2 minutes "
+               "(System Protection on, Windows Update on, agent repaired).\n\n" % len(modern))
+        if old:
+            msg += ("%d PC(s) are still on the OLD agent (2.3.0). Those cannot receive this fix or update "
+                    "themselves - Windows blocks it on standalone PCs. They need the one-time installer run once "
+                    "(UPDATE-Network-Doctor.cmd), after which they self-fix and self-update like the rest.\n\n"
+                    % len(old))
+        msg += "Continue with the PCs that can be fixed now?"
+        if not messagebox.askyesno(APP, msg):
             return
-        # Queue the self-fix for ALL PCs - this reaches every reporting agent over the LAN, even ones the admin
-        # share cannot touch. Agents run it once (fresh token) on their next check.
+        # Queue the self-fix for ALL PCs - reaches every 2.3.2+ agent over the LAN. (2.3.0 agents ignore it.)
         self.queue_agent_want("ALL", "fix-now", True)
-        self._log_event("info", "Queued 'fix everything' for all PCs; pushing latest agent.", "Agent")
-        self.livepcs_count.set("Fix queued for all PCs - they apply it within ~2 min. Now updating agents...")
-        # Then push the latest agent (the heavy part) using the existing flow.
+        self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) need the "
+                                "one-time installer." % (len(modern), len(old)), "Agent")
+        if old:
+            self.livepcs_count.set("Fix sent to %d current PC(s). %d old PC(s) need the one-time installer."
+                                   % (len(modern), len(old)))
+        else:
+            self.livepcs_count.set("Fix queued for all PCs - they apply it within ~2 min.")
+        # Then try the agent push for any PC that CAN take it over the share (skips known-dead shares).
         self._livepcs_update_all(_from_fix_all=True)
 
     def _livepcs_update_all(self, _from_fix_all=False):

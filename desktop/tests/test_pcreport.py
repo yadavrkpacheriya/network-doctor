@@ -449,7 +449,7 @@ class FixEverythingButton(unittest.TestCase):
     def test_fix_everything_queues_all_and_pushes(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         i = src.index("def _livepcs_fix_everything")
-        block = src[i:i + 2000]
+        block = src[i:src.index("def _livepcs_update_all")]
         self.assertIn('queue_agent_want("ALL", "fix-now"', block)
         self.assertIn("_livepcs_update_all(_from_fix_all=True)", block)
 
@@ -557,3 +557,16 @@ class CentralShareResolvesOwnUncToLocal(unittest.TestCase):
                 nd_agent._local_path_for_own_share(junk)
             except Exception as e:  # noqa: BLE001
                 self.fail("raised on %r: %s" % (junk, e))
+
+
+class FixEverythingTellsTheTruthOnOldAgents(unittest.TestCase):
+    """Rakesh, 3 Dec: 'I clicked fix many times but nothing fixed'. On a fleet of 2.3.0 agents the button can't
+    do anything (no want-reading, no HTTP self-update, dead admin share). It must say so, not silently no-op."""
+
+    def test_button_counts_old_vs_current_and_names_the_installer(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _livepcs_fix_everything")
+        block = src[i:i + 2600]
+        self.assertIn("agent_old", block)                     # it distinguishes old agents
+        self.assertIn("UPDATE-Network-Doctor.cmd", block)     # points them to the one-time installer
+        self.assertIn("cannot receive this fix", block)       # honest about what won't happen
