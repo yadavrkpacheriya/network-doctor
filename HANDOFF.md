@@ -1,3 +1,19 @@
+## Root cause: app alerted on its OWN deploy attempts (3 Dec, v7.26)
+
+Rakesh escalated 3 recurring bruteforce alerts. Root causes (2 kinds):
+- SANDEEP 'Administrator' from 192.168.0.70 = the Network Doctor PC ITSELF. These are the app's hourly
+  _auto_deploy_permanent net-use \pc\C$ /user:Administrator attempts, which fail on standalone PCs (C$ dead).
+  The tool was flagging itself as an attacker. FIX: auth_alert_rows(self_ips=) drops Administrator failures
+  from the app's own IPs (nd_poecheck.local_ipv4s, cached as _own_ips_cache). AND _auto_deploy_permanent now
+  records PCs with an unreachable share in settings deploy_dead_share_ips and skips them, so the hourly retries
+  (and the self-inflicted failed logins) stop at the source.
+- ANKIT 'PC' (console/physical) + DESKTOP-M4QT7AO 'lenovo' (network) = GENUINE but benign: a local service/
+  scheduled-task/mapped-drive on those PCs using a stale saved password for a local account, retrying. Real
+  4625s, not an attack; fix is on that PC (update the stored password). App correctly can't auto-fix these.
+Tests +AppDoesNotAlertOnItsOwnDeployAttempts(4). Suite 1579.
+Still open from 2 Dec: 23 PCs on 2.3.0 can't self-update (share dead for SYSTEM - documented in commit f39b99f
+"the Windows share has never worked"); need one-time installer (UPDATE-Network-Doctor.cmd) per PC.
+
 ## ZERO-TOUCH UPDATE SOLVED: the share name was wrong (2 Dec, v7.25)
 
 THE root cause of "can't update 23 PCs without visiting": agents' central.txt = \\RAKESH-IT\LeakLog, but the

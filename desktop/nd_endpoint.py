@@ -681,14 +681,24 @@ def auth_alerts(events, warn=10, crit=30):
             in auth_alert_rows(events, warn=warn, crit=crit)]
 
 
-def auth_alert_rows(events, warn=10, crit=30):
+def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
     """Brute-force alerts from failed-logon rows, grouped by PC + account + source over the window:
     [(sev, title, text, fingerprint, fails)]. A login coming from the internet (a real IP, not a LAN address)
     or RDP is treated as worse. Returns most-tries first. The fingerprint (pc|account|source) is stable across
     scans so the app can remember a cleared alert and only re-raise it when `fails` rises - a NEW attempt - not
-    every time the same ~24h-old CSV row is re-read."""
+    every time the same ~24h-old CSV row is re-read.
+
+    self_ips: IPs of the Network Doctor PC itself. Failed 'Administrator' logins FROM those IPs are the app's
+    OWN agent-deploy attempts over the admin share (net use to the PC's C$ as Administrator), which fail on
+    standalone/workgroup PCs - NOT an attack. We never raise a brute-force alert for the tool attacking itself;
+    those are dropped here (the deploy side also stops retrying dead shares, so they stop happening)."""
+    self_ips = set(self_ips or ())
     groups = {}
     for e in events:
+        src = e.get("source", "")
+        acct = (e.get("account") or "").strip().lower()
+        if src in self_ips and acct in ("administrator", "admin"):
+            continue   # the app's own failed deploy attempt - not a brute-force attack
         g = groups.setdefault((e["pc"], e["account"], e["source"]),
                               {"fails": 0, "logon": e["logon"], "last": "", "procs": set(), "port": ""})
         g["fails"] += e["fails"]

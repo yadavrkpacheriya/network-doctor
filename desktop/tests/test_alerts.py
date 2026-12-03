@@ -332,3 +332,36 @@ class ClearedBruteForceDoesNotReRaise(unittest.TestCase):
             cleared[fp] = f                      # user clears at 7
         self.assertEqual(scan(7), [])           # same count -> suppressed
         self.assertEqual(scan(9), [9])          # new attempt -> fires
+
+
+class AppDoesNotAlertOnItsOwnDeployAttempts(unittest.TestCase):
+    """Rakesh, 3 Dec: a recurring 'bruteforce' alert fired for failed Administrator logins on SANDEEP FROM
+    192.168.0.70 - which is the Network Doctor PC itself. Those are the app's own hourly agent-deploy attempts
+    over the admin share (net use C$ as Administrator), which fail on standalone PCs. The tool was flagging
+    itself as an attacker. auth_alert_rows must drop Administrator failures coming from the app's own IPs."""
+
+    def test_own_admin_deploy_failures_are_suppressed(self):
+        import nd_endpoint as EP
+        auth = [{"pc": "SANDEEP-ACCOUNT", "account": "Administrator", "source": "192.168.0.70",
+                 "logon": "network", "fails": 14, "time": "2026-12-02 17:22:03"}]
+        self.assertEqual(len(EP.auth_alert_rows(auth, self_ips={"192.168.0.70"})), 0)
+        self.assertEqual(len(EP.auth_alert_rows(auth)), 1)   # without self_ips, unchanged
+
+    def test_real_attacker_to_administrator_still_alerts(self):
+        import nd_endpoint as EP
+        auth = [{"pc": "X", "account": "Administrator", "source": "192.168.0.99",
+                 "logon": "network", "fails": 20, "time": "t"}]
+        self.assertEqual(len(EP.auth_alert_rows(auth, self_ips={"192.168.0.70"})), 1)
+
+    def test_non_admin_from_app_ip_still_alerts(self):
+        import nd_endpoint as EP
+        auth = [{"pc": "X", "account": "lenovo", "source": "192.168.0.70",
+                 "logon": "network", "fails": 20, "time": "t"}]
+        self.assertEqual(len(EP.auth_alert_rows(auth, self_ips={"192.168.0.70"})), 1)
+
+    def test_auto_deploy_remembers_dead_shares(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _auto_deploy_permanent")
+        block = src[i:i + 3500]
+        self.assertIn("deploy_dead_share_ips", block)   # dead shares remembered + skipped
+        self.assertIn("not in dead", block)

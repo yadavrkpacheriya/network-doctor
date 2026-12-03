@@ -1,3 +1,13 @@
+## Network Doctor 7.26
+
+### The app no longer flags its own deploy attempts as an attack
+A recurring "someone is guessing a PC's password" alert was firing for failed Administrator logins coming
+FROM the Network Doctor PC itself - those were the app's own hourly agent-install attempts over the Windows
+admin share, which fail on standalone PCs. The app was reporting itself as an attacker. Now: failed
+Administrator logins from the app's own PC are recognised as its own deploy traffic and never alerted, AND
+auto-deploy remembers PCs whose admin share can't be reached and stops retrying them hourly - so the failed
+logins (and the false alarms) stop at the source. Those PCs just need the one-time installer once.
+
 ## Network Doctor 7.25
 
 ### Agent updates now reach every PC by themselves (no visiting, ever)

@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.25"
+VERSION = "7.26"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2771,10 +2771,17 @@ class App(tk.Tk):
             stale = EP.stale_agent_ips(folder, hours=48)
         except Exception:  # noqa: BLE001
             covered, stale = set(), set()
-        # Targets: permanent PCs that are not covered, PLUS any PC still on an old agent that cannot self-update.
-        todo = [t for t in perm if t["ip"] not in covered]
+        # PCs where the admin share is DEAD (standalone/workgroup: "request not supported" / access denied) can
+        # never be pushed to over C$, and retrying them every hour just spams failed-Administrator logins on
+        # those PCs - which the app then flagged as a brute-force attack on itself (Rakesh, 3 Dec). Remember the
+        # dead ones in settings and skip them, so the hourly retries (and the false alerts) stop at the source.
+        dead = set(self._settings().get("deploy_dead_share_ips") or [])
+        # Targets: permanent PCs that are not covered, PLUS any PC still on an old agent that cannot self-update,
+        # minus the ones whose admin share we already know is dead.
+        todo = [t for t in perm if t["ip"] not in covered and t["ip"] not in dead]
         stale_only = [t for t in (DP.windows_targets(devices) or [])
-                      if t["ip"] in stale and t["ip"] not in {x["ip"] for x in todo}]
+                      if t["ip"] in stale and t["ip"] not in dead
+                      and t["ip"] not in {x["ip"] for x in todo}]
         todo += stale_only
         if not todo:
             return
@@ -2787,6 +2794,23 @@ class App(tk.Tk):
                     fh.write(text)
             results = DP.deploy_all(todo, creds, central, src, workers=4)
             ok = sum(1 for r in results if r.get("ok"))
+            # Record PCs whose share is unreachable so we stop retrying (and stop the self-inflicted alerts).
+            newly_dead = []
+            for r in results:
+                if r.get("ok"):
+                    continue
+                detail = (r.get("detail") or "").lower()
+                if any(s in detail for s in ("not supported", "access is denied", "error 1326",
+                                             "logon failure", "no logon servers", "unreachable",
+                                             "network path was not found", "system error 5")):
+                    if r.get("ip") and r["ip"] not in dead:
+                        newly_dead.append(r["ip"])
+            if newly_dead:
+                dead |= set(newly_dead)
+                self._settings()["deploy_dead_share_ips"] = sorted(dead)
+                self.q.put(("call", lambda: self._log_event(
+                    "info", "Stopped auto-deploy retries on %d PC(s) with no reachable admin share "
+                            "(they need the one-time installer instead)." % len(newly_dead), "Agent")))
             if ok:
                 self.q.put(("call", lambda: self._log_event(
                     "info", f"Auto-installed the agent on {ok} permanent PC(s) (guests skipped).", "Agent")))
@@ -4977,8 +5001,17 @@ class App(tk.Tk):
         cleared = getattr(self, "_bruteforce_cleared", None)
         if cleared is None:
             cleared = self._bruteforce_cleared = {}
+        # The app's own IPs: failed Administrator logins coming FROM here are our own agent-deploy attempts over
+        # the admin share, not an attack - auth_alert_rows drops those (cached so we don't probe sockets hourly).
+        own = getattr(self, "_own_ips_cache", None)
+        if own is None:
+            try:
+                import nd_poecheck as _poe
+                own = self._own_ips_cache = set(_poe.local_ipv4s())
+            except Exception:  # noqa: BLE001
+                own = self._own_ips_cache = set()
         try:
-            for sev, title, text, fp, fails in EP.auth_alert_rows(data.get("auth") or []):
+            for sev, title, text, fp, fails in EP.auth_alert_rows(data.get("auth") or [], self_ips=own):
                 if fails <= cleared.get(fp, 0):
                     continue                         # already cleared at this count - no new attempt since
                 key = "bruteforce:" + fp
