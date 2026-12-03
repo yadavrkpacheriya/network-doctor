@@ -1,3 +1,12 @@
+## Network Doctor 7.31
+
+### No more false "password guessing" alerts from your own staff
+A user mistyping their own lock-screen password a couple of times a day was being added up over days and
+flagged as a brute-force attack ("someone is guessing a PC's password... at this PC's keyboard"). Now a
+keyboard (console) login alert only fires on a real burst - many wrong tries in one sitting, which is what an
+actual walk-up guesser does - not a slow trickle of one or two from the genuine user. Remote (Remote Desktop /
+network) brute-force detection is unchanged, and the app already ignores its own deploy attempts.
+
 ## Network Doctor 7.30
 
 ### Disk Rescue is now only on the IT PC

@@ -1,3 +1,13 @@
+## Console "password guessing" was the user mistyping, not the agent (3 Dec, v7.31)
+
+Rakesh suspected the agent generated the bruteforce alerts. CHECKED: agent tasks all /RU SYSTEM (no passwords),
+agent only READS 4625 - it does NOT create console logons. Real cause from auth-ANKIT CSV: console (LogonType 2)
+failures for the PC's OWN account ("PC"/"lenovo"/"Sumit-Design"), 1-5 per window scattered across days = the
+legit user mistyping their lock-screen password. auth_alert_rows summed them over the 24h+ window and crossed
+warn=10. FIX: track per-window "burst" (max fails in one report); console alerts now require burst>=10 (a real
+walk-up guesser does many in one sitting), not a slow sum. Network/RDP detection unchanged; self-deploy
+suppression (v7.26) also stands. Tests +ConsoleMistypesAreNotBruteForce(3). Suite 1586. v7.31.
+
 ## Disk Rescue only on IT PC; central_share dead code (3 Dec, v7.30 / agent 2.3.12)
 
 Rakesh: Disk Rescue shortcut was on EVERY PC - a disk-repair tool in users' hands risks corruption. Remove from

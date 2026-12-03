@@ -700,8 +700,10 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
         if src in self_ips and acct in ("administrator", "admin"):
             continue   # the app's own failed deploy attempt - not a brute-force attack
         g = groups.setdefault((e["pc"], e["account"], e["source"]),
-                              {"fails": 0, "logon": e["logon"], "last": "", "procs": set(), "port": ""})
+                              {"fails": 0, "logon": e["logon"], "last": "", "procs": set(), "port": "",
+                               "burst": 0})
         g["fails"] += e["fails"]
+        g["burst"] = max(g["burst"], int(e.get("fails") or 0))   # most failures in a single report window
         g["last"] = max(g["last"], e["time"])
         if e.get("process"):
             g["procs"].add(e["process"])
@@ -712,8 +714,17 @@ def auth_alert_rows(events, warn=10, crit=30, self_ips=None):
         ext = _is_external(src)
         logon = str(g["logon"] or "").strip()
         rdp = logon == "RDP"
-        console = logon == "console"   # LogonType 2: physically at this PC's keyboard
-        if g["fails"] < warn and not (ext and g["fails"] >= 5):
+        console = logon == "console"   # LogonType 2: at this PC's keyboard
+        # Console (keyboard) failures for a PC's OWN account are almost always the real user mistyping their
+        # lock-screen / login password a couple of times - NOT an attack. A genuine walk-up guesser enters many
+        # wrong passwords in ONE sitting, so for console we require a real BURST (many fails in a single ~hourly
+        # report window), not a slow trickle of 1-2 summed over days. This stops the false "someone is guessing"
+        # alerts Rakesh saw (3 Dec) where no wrong password was actually a problem.
+        if console:
+            CONSOLE_BURST = 10          # >=10 wrong tries in one window = someone actually hammering the keyboard
+            if g.get("burst", 0) < CONSOLE_BURST:
+                continue
+        elif g["fails"] < warn and not (ext and g["fails"] >= 5):
             continue
         sev = "critical" if (g["fails"] >= crit or ext or rdp) else "warning"
         # How they are trying - so Rakesh can tell a remote attack from someone standing at the PC.

@@ -407,3 +407,28 @@ class RouterDnsAutoPointing(unittest.TestCase):
         r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "8.8.8.8"}])
         r.set_dhcp_dns("192.168.0.70")
         self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70,8.8.8.8")
+
+
+class ConsoleMistypesAreNotBruteForce(unittest.TestCase):
+    """Rakesh, 3 Dec: recurring 'someone is guessing' alerts on ANKIT/SUMIT for the PC's OWN account at the
+    keyboard, with no real attacker - it's the legit user mistyping their lock-screen password a couple of
+    times. Console (LogonType 2) failures must need a real BURST in one window, not a slow sum over days."""
+
+    def test_user_mistypes_do_not_alert(self):
+        import nd_endpoint as EP
+        # ANKIT-like: many small console failures (max 5 in any one window) summing high over 2 days
+        ev = [{"pc": "ANKIT", "account": "PC", "source": "ANKIT", "logon": "console",
+               "fails": n, "time": "2026-12-0%d 10:00:00" % (1 + i % 2)}
+              for i, n in enumerate([2, 3, 4, 3, 4, 5, 1, 2, 1, 2, 2, 1, 1, 1, 2])]
+        self.assertEqual(len(EP.auth_alert_rows(ev)), 0)
+
+    def test_real_walkup_burst_still_alerts(self):
+        import nd_endpoint as EP
+        ev = [{"pc": "X", "account": "PC", "source": "X", "logon": "console", "fails": 15, "time": "t"}]
+        self.assertEqual(len(EP.auth_alert_rows(ev)), 1)
+
+    def test_network_bruteforce_unaffected(self):
+        import nd_endpoint as EP
+        ev = [{"pc": "X", "account": "lenovo", "source": "192.168.0.44", "logon": "network",
+               "fails": 29, "time": "t"}]
+        self.assertEqual(len(EP.auth_alert_rows(ev)), 1)
