@@ -1,4 +1,24 @@
-## Network Doctor 7.32
+## Network Doctor 7.33
+
+### No more freezing, and a Quick vs Full scan
+
+The app and the PC agents were slowing down and hanging because the background scans ran too heavily and all at
+once. Fixed: the agent now runs at the lowest CPU **and disk** priority so it never slows your work, the heavy
+scans only run when a PC is idle, and after a fleet update each PC starts a few seconds apart instead of all
+together. The app itself no longer freezes while refreshing the Live PCs list.
+
+New: **Quick scan** (fast - event log, health and usage, a few seconds) and **Full scan** (deep - every file
+and hidden process, a few minutes, at lowest priority). Run either from the PC (Live PCs tab) or the phone
+(Scan this PC). The deep scan now runs **only when you ask for it** - it never runs on its own, which is what
+was slowing the PCs.
+
+### Recurring issues the app can't fix are now honest about it
+
+Loops, broadcast/multicast storms and the router dropping can't be fixed in software on an unmanaged office
+network - they need someone to unplug a cable or call the ISP. The app used to keep promising a "permanent fix"
+for these and re-raising them dozens of times. Now it states each one **once**, clearly, with the single
+physical action to take, and stops pretending it can end them itself. Real, fixable issues (IP clashes, stale
+saved passwords, ARP spoofing) are unchanged and still acted on.
 
 ### Login alerts you can trust - based on evidence, not just counts
 Password-guessing alerts now judge WHY each login failed (from the Windows event detail), so every alert that

@@ -151,7 +151,12 @@ def decide(kb, text, recipe_kind=None, cat="", src="", sev="warning", now=None):
         n = recur_count(kb, f"{kind}|{cat}", now)
         recurring = n >= 3
         if recurring:
-            why.append(f"this keeps coming back ({n}x) - a permanent fix is better than patching again")
+            if is_advisory(kind):
+                # Honest: the app cannot end this in software on an unmanaged LAN, so don't claim a permanent fix.
+                why.append(f"this keeps coming back ({n}x) - but it needs a physical change on the network "
+                           f"(a person), the app cannot fix it in software")
+            else:
+                why.append(f"this keeps coming back ({n}x) - a permanent fix is better than patching again")
 
     rec = RECIPES.get(kind)
     auto_ok = conf >= 0.8 and kind in AUTO_SAFE and src != "external"
@@ -200,7 +205,9 @@ def parse_teach(text):
 
 # the kinds safe to apply automatically at high confidence - never ones that block or expose a device, touch
 # DNS, or face the internet (those always stay a reviewed, one-click action)
-AUTO_SAFE = frozenset({"dhcp_conflict", "multicast", "loop", "ip_conflict", "mtu", "config_changed", "dhcp_full"})
+# Kinds the app may self-heal without asking. loop/multicast were removed (3 Dec): on an unmanaged LAN the app
+# has no port control to apply them, so "auto-fixing" them did nothing but re-log - they are advisory now.
+AUTO_SAFE = frozenset({"dhcp_conflict", "ip_conflict", "mtu", "config_changed", "dhcp_full"})
 
 
 # -- built-in networking curriculum ------------------------------------------------------------------------
@@ -329,18 +336,65 @@ def recipe(kind):
     return dict(r) if r else None
 
 
+# Issue kinds the app CANNOT fix by itself on an unmanaged office LAN (no managed switch, no per-port control,
+# no authority over who plugs what in). On Rakesh's network - ~26 standalone PCs on one flat LAN behind a home
+# router - the only cure for a cable loop, a broadcast/multicast storm, or the router/ISP dropping is a PHYSICAL
+# action a person takes (unplug a cable, find a looped device, call the ISP). Repeatedly escalating these to
+# "a permanent fix is better than patching again" is a promise the app can't keep, and it was the source of the
+# recurring-issue noise Rakesh saw (3 Dec): the same storm raised 37x, each one claiming a fix exists. These
+# are raised as ADVISORY - stated once, clearly, with the one physical thing to do - and never escalated as if
+# the app could end them in software.
+ADVISORY_KINDS = frozenset({"loop", "storm", "multicast", "mcast", "internet_down", "broadcast_storm"})
+
+# The single physical action for each advisory kind - what to actually do, since the app can't.
+ADVISORY_ACTION = {
+    "loop":          "A network loop is almost always a cable plugged into two switch/wall ports at once, or a "
+                     "small switch looped back on itself. Walk the switches and remove the doubled cable. A "
+                     "managed switch with loop-protection (STP) would stop this for good - the app cannot, on "
+                     "an unmanaged switch.",
+    "storm":         "A broadcast storm is caused by a loop or a faulty device flooding the LAN. Unplug suspect "
+                     "devices one at a time (cameras/NVR first) until the rate drops; the busiest-sender MAC in "
+                     "the alert points at the culprit. This needs a managed switch to prevent permanently.",
+    "broadcast_storm": "Same as a storm: find the looped cable or flooding device by the busiest-sender MAC and "
+                     "unplug it. An unmanaged switch cannot be told to rate-limit it.",
+    "multicast":     "High multicast is usually a camera, NVR or TV box streaming to every port. IGMP snooping "
+                     "on a managed switch confines it - an unmanaged switch cannot, so either accept it as "
+                     "normal camera traffic or move the cameras onto their own switch.",
+    "mcast":         "High multicast is usually a camera/NVR streaming to every port; confining it needs IGMP "
+                     "snooping on a managed switch. Treat it as normal unless it coincides with slowness.",
+    "internet_down": "The router/gateway stopped answering. Check the router's power and the ISP line first. If "
+                     "it coincides with a storm/loop above, fix that first - the flood knocks the router out, "
+                     "the internet itself is fine. The app cannot restart your router or your ISP link.",
+}
+
+
+def is_advisory(kind):
+    """True when the app cannot fix this kind in software on an unmanaged LAN - it can only advise a person."""
+    return kind in ADVISORY_KINDS
+
+
 def recurring_report(kb, now=None, window=7 * 86400, min_count=3):
     """Pattern-finder: the problem signatures that keep coming back within the window, worst first, each with
     the master brain's permanent recipe when there is one. This is what escalates a patched-again-and-again
-    issue to a permanent fix. Returns [{signature, kind, count, recipe}]."""
+    issue to a permanent fix. Returns [{signature, kind, count, recipe, advisory, action}].
+
+    advisory=True (loop/storm/multicast/internet_down on this unmanaged LAN) means the app has NO software fix:
+    the item carries a single plain physical action instead of a recipe, and it is NOT presented as 'a permanent
+    fix is better than patching again' - stating that about something the app can't fix is what made the
+    recurring-issue list noise (Rakesh, 3 Dec). Fixable kinds (ip/dhcp/arp/bruteforce handling) are unchanged."""
     now = now or time.time()
     out = []
     for sig, stamps in (kb.get("recur") or {}).items():
         n = sum(1 for t in stamps if now - t < window)
         if n >= min_count:
             kind = sig.split("|", 1)[0]
-            out.append({"signature": sig, "kind": kind, "count": n, "recipe": recipe(kind)})
-    out.sort(key=lambda x: x["count"], reverse=True)
+            adv = is_advisory(kind)
+            out.append({"signature": sig, "kind": kind, "count": n,
+                        "recipe": None if adv else recipe(kind),
+                        "advisory": adv,
+                        "action": ADVISORY_ACTION.get(kind, "") if adv else ""})
+    # Fixable issues first (the app can act on them); advisory ones after (they need a person), each group worst-first.
+    out.sort(key=lambda x: (x["advisory"], -x["count"]))
     return out
 
 
