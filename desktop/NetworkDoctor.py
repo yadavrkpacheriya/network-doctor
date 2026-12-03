@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.28"
+VERSION = "7.29"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2781,6 +2781,42 @@ class App(tk.Tk):
             messagebox.showinfo(APP, "Auto-install is on. Save an admin login above so it can reach the PCs - "
                                      "then it installs the agent on permanent PCs by itself, skipping guests.")
 
+    def _auto_point_dhcp_dns(self):
+        """When the app has the router login AND 'Always learn website names' is on, set the router's DHCP DNS
+        server to this PC automatically, so every PC asks us for DNS and site/usage names come out accurate -
+        instead of guessing from raw IPs. Rakesh gave router access on purpose so this happens by itself, with
+        no hand-editing of DNS (3 Dec). Idempotent (skips networks already pointing here); never raises; logs
+        once when it actually changes something, and remembers it did so it doesn't log every 30 min."""
+        if not self._settings().get("dnsfilter_always_on"):
+            return
+        try:
+            import nd_routeros as RO
+            import nd_poecheck as _poe
+            c = RO.from_settings(self._settings(), self.gw)
+            if not c:
+                return   # no router login saved - nothing to do (the UI still shows the manual instruction)
+            own = sorted(_poe.local_ipv4s())
+            # pick the LAN IP on the router's subnet (the one PCs can reach); fall back to the first.
+            ip = next((a for a in own if a.startswith("192.168.")), own[0] if own else "")
+            if not ip:
+                return
+            with c:
+                res = c.set_dhcp_dns(ip)
+            changed = res.get("changed") or []
+            if changed and not getattr(self, "_dns_pointed", False):
+                self._dns_pointed = True
+                self.q.put(("call", lambda: self._log_event(
+                    "info", "Pointed the router's DHCP DNS at this PC (%s) so website/usage names are accurate "
+                            "network-wide. Changed: %s." % (ip, ", ".join(changed)), "DNS")))
+            elif res.get("error") and not getattr(self, "_dns_point_warned", False):
+                self._dns_point_warned = True
+                err = res["error"]
+                self.q.put(("call", lambda: self._log_event(
+                    "warning", "Could not set the router's DHCP DNS automatically (%s). You can set it by hand: "
+                               "DHCP network DNS server = %s." % (err, ip), "DNS")))
+        except Exception:  # noqa: BLE001 - router access is best-effort; never break the loop
+            return
+
     def _auto_deploy_permanent(self):
         """Automatically install the agent on PERMANENT office PCs/laptops (seen across 5+ days), never on guest
         devices that appear for 1-3 days (Rakesh, 27 Nov: install on all permanent PCs by itself, not manually,
@@ -3282,6 +3318,9 @@ class App(tk.Tk):
                 self._dhcpgrow_t = time.time()                        # it never fills (auto-grow +20 when low)
                 threading.Thread(target=self._dhcp_headroom_check, daemon=True).start()
             self._auto_name_traffic()  # keep DNS naming on (self-throttled to 30 min) so sites stay clear
+            if time.time() - getattr(self, "_dnsapply_t", 0) > 1800:   # every 30 min: if we have router access and
+                self._dnsapply_t = time.time()                        # name-learning is on, point DHCP DNS at us
+                threading.Thread(target=self._auto_point_dhcp_dns, daemon=True).start()
             if time.time() - getattr(self, "_autodeploy_t", 0) > 3600:  # hourly: push agent to PERMANENT PCs
                 self._autodeploy_t = time.time()                        # only (guests seen 1-3 days are skipped)
                 threading.Thread(target=self._auto_deploy_permanent, daemon=True).start()

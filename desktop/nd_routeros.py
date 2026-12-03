@@ -334,7 +334,10 @@ class RouterOS:
         return out
 
     def cmd(self, path, **kw):
-        words = [path] + [f"={k.replace('_', '-')}={v}" for k, v in kw.items() if not k.startswith("q_")]
+        # `_id` maps to the RouterOS ".id" attribute (used by /set, /remove); other keys turn _ into -.
+        def attr_name(k):
+            return ".id" if k == "_id" else k.replace("_", "-")
+        words = [path] + [f"={attr_name(k)}={v}" for k, v in kw.items() if not k.startswith("q_")]
         words += [f"?{k[2:].replace('_', '-')}={v}" for k, v in kw.items() if k.startswith("q_")]
         return [attrs(w) for t, w in self.talk(words) if t == "!re"]
 
@@ -345,6 +348,39 @@ class RouterOS:
 
     def leases(self):
         return self.cmd("/ip/dhcp-server/lease/print")
+
+    def set_dhcp_dns(self, dns_ip):
+        """Point the router's DHCP at `dns_ip` (the Network Doctor PC) so every PC asks it for DNS - this is
+        what makes site/usage names accurate network-wide, instead of guessing from raw IPs. Rakesh gave the
+        app router access on purpose so it does this itself (3 Dec), rather than editing DNS by hand.
+
+        Safe + idempotent: only touches the DHCP 'network' entries' dns-server field, nothing else. Leaves the
+        router's own resolver/gateway untouched. Skips a network that already lists dns_ip. Returns a dict:
+        {"changed": [networks set], "already": n, "error": "..."}. Never raises for a normal RouterOS refusal."""
+        out = {"changed": [], "already": 0}
+        try:
+            nets = self.cmd("/ip/dhcp-server/network/print")
+        except RosError as e:
+            return {"changed": [], "already": 0, "error": str(e)}
+        for n in nets:
+            nid = n.get(".id")
+            cur = (n.get("dns-server") or "").strip()
+            addr = n.get("address", "")
+            if not nid:
+                continue
+            have = [x for x in cur.split(",") if x]
+            if dns_ip in have:
+                out["already"] += 1
+                continue
+            # Put the app first so it's the primary resolver; keep the router/gateway as a fallback if one was
+            # already set, so name resolution never breaks if the app PC is briefly off.
+            new = dns_ip if not have else (dns_ip + "," + ",".join(x for x in have if x != dns_ip))
+            try:
+                self.cmd("/ip/dhcp-server/network/set", _id=nid, dns_server=new)
+                out["changed"].append(addr or nid)
+            except RosError as e:
+                out["error"] = str(e)
+        return out
 
     def wifi_passwords(self):
         """Recover YOUR OWN Wi-Fi password(s) from this router (for when you've forgotten it). Reads the saved

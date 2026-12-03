@@ -365,3 +365,45 @@ class AppDoesNotAlertOnItsOwnDeployAttempts(unittest.TestCase):
         block = src[i:i + 3500]
         self.assertIn("deploy_dead_share_ips", block)   # dead shares remembered + skipped
         self.assertIn("not in dead", block)
+
+
+class RouterDnsAutoPointing(unittest.TestCase):
+    """Rakesh, 3 Dec: gave the app the router login so it sets DHCP DNS itself (for accurate usage names),
+    instead of editing DNS by hand. set_dhcp_dns must point each DHCP network at the app, idempotently."""
+
+    def _router(self, networks):
+        import nd_routeros as RO
+
+        class FakeRouter(RO.RouterOS):
+            def __init__(self, nets):
+                self._nets = nets
+                self.sets = []
+
+            def cmd(self, path, **kw):
+                if path.endswith("/network/print"):
+                    return self._nets
+                if path.endswith("/network/set"):
+                    self.sets.append(kw)
+                    return []
+                return []
+
+        return FakeRouter(networks)
+
+    def test_sets_dns_on_networks_missing_it(self):
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": ""}])
+        out = r.set_dhcp_dns("192.168.0.70")
+        self.assertEqual(out["changed"], ["192.168.0.0/24"])
+        self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70")
+        self.assertEqual(r.sets[0]["_id"], "*1")
+
+    def test_skips_networks_already_pointing_at_app(self):
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "192.168.0.70"}])
+        out = r.set_dhcp_dns("192.168.0.70")
+        self.assertEqual(out["changed"], [])
+        self.assertEqual(out["already"], 1)
+        self.assertEqual(r.sets, [])
+
+    def test_keeps_existing_dns_as_fallback(self):
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "8.8.8.8"}])
+        r.set_dhcp_dns("192.168.0.70")
+        self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70,8.8.8.8")

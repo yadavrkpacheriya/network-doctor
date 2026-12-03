@@ -1,3 +1,12 @@
+## Network Doctor 7.29
+
+### Accurate site/usage names - the app sets the router DNS itself
+If you've given Network Doctor the router login and "Always learn website names" is on, the app now points the
+router's DHCP DNS server at itself automatically - so every PC asks it for DNS and the real site names (not
+guesses from raw IPs) show up for the whole network. No more editing DNS by hand. It's safe and idempotent:
+it only sets the DHCP DNS field, keeps any existing DNS as a fallback, and skips networks already pointing at
+the app. If the router refuses, it logs the one manual step instead.
+
 ## Network Doctor 7.28
 
 ### Live PCs refreshes itself

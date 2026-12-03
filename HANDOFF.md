@@ -1,3 +1,15 @@
+## App sets router DHCP DNS itself for accurate usage (3 Dec, v7.29)
+
+Rakesh gave the app the router login so it fixes usage-name accuracy without hand-editing DNS. Gap: app only
+READ dhcp-server/network and only TOLD the user to set DNS manually; no write. FIX: nd_routeros.set_dhcp_dns(ip)
+sets each DHCP network's dns-server to the app IP (idempotent; keeps existing DNS as fallback; skips ones
+already set). Fixed cmd() to map _id -> ".id" for /set. New _auto_point_dhcp_dns runs every 30 min when
+dnsfilter_always_on AND a router login is saved; logs once on change, once on refusal. This is what makes
+site/usage names accurate network-wide (conn-*.csv only has raw remote_ip; names came from unreliable
+reverse_dns before). Tests +RouterDnsAutoPointing(3). Suite 1583.
+Agent update status: 9+ PCs now 2.3.11 (BRIJESH/RAHUL/SANDEEP/3D/MUKESH/HR/HITESH-PRODUCTI + GOVIND + RAKESH-IT);
+SUMIT still 2.3.0 (reinstall). Live PCs now auto-refreshes (v7.28) so updates show without clicking.
+
 ## 3 issues: Fix button honest; usage=rdns limitation (3 Dec, v7.27)
 
 Rakesh: (1) "Fix everything" does nothing, (2) installed 2.3.7 but PCs still 2.3.0, (3) usage/app-site data wrong
