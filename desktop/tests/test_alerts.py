@@ -390,23 +390,31 @@ class RouterDnsAutoPointing(unittest.TestCase):
         return FakeRouter(networks)
 
     def test_sets_dns_on_networks_missing_it(self):
+        # 9 Dec: DHCP DNS is now set to "app,8.8.8.8" so the office falls straight back to 8.8.8.8 when the app
+        # PC is off (Rakesh: names when my PC is on, 8.8.8.8 when off).
         r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": ""}])
         out = r.set_dhcp_dns("192.168.0.70")
         self.assertEqual(out["changed"], ["192.168.0.0/24"])
-        self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70")
+        self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70,8.8.8.8")
         self.assertEqual(r.sets[0]["_id"], "*1")
 
     def test_skips_networks_already_pointing_at_app(self):
-        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "192.168.0.70"}])
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "192.168.0.70,8.8.8.8"}])
         out = r.set_dhcp_dns("192.168.0.70")
         self.assertEqual(out["changed"], [])
         self.assertEqual(out["already"], 1)
         self.assertEqual(r.sets, [])
 
-    def test_keeps_existing_dns_as_fallback(self):
-        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "8.8.8.8"}])
+    def test_replaces_a_messy_dns_list_with_app_then_public(self):
+        # The exact mess on Rakesh's PC: .20, .70, 8.8.8.8 - stale, dead-first. It must become app,8.8.8.8.
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": "192.168.0.20,192.168.0.70,8.8.8.8"}])
         r.set_dhcp_dns("192.168.0.70")
         self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70,8.8.8.8")
+
+    def test_fallback_can_be_turned_off(self):
+        r = self._router([{".id": "*1", "address": "192.168.0.0/24", "dns-server": ""}])
+        r.set_dhcp_dns("192.168.0.70", fallback="")
+        self.assertEqual(r.sets[0]["dns_server"], "192.168.0.70")
 
 
 class ConsoleMistypesAreNotBruteForce(unittest.TestCase):
@@ -480,3 +488,46 @@ class EvidenceBasedBruteForce(unittest.TestCase):
         evs = [{"pc": "X", "account": "lenovo", "source": "192.168.0.44", "logon": "network",
                 "fails": 29, "time": "t"}]
         self.assertEqual(len(self._rows(evs)), 1)
+
+
+class ReserveIpPinsAPcToAFixedAddress(unittest.TestCase):
+    """9 Dec: Rakesh's PC drifted off .70 (to .118) because nothing on the router reserved it. reserve_ip must
+    add/update a static DHCP lease MAC->IP so the PC always gets the same address."""
+
+    def _router(self, leases):
+        import nd_routeros as RO
+
+        class FakeRouter(RO.RouterOS):
+            def __init__(self, ls):
+                self._ls = ls
+                self.calls = []
+
+            def cmd(self, path, **kw):
+                self.calls.append((path, kw))
+                if path.endswith("/lease/print"):
+                    return self._ls
+                return []
+
+        return FakeRouter(leases)
+
+    def test_adds_a_new_reservation_when_the_mac_is_unknown(self):
+        r = self._router([])
+        out = r.reserve_ip("F8:75:A4:8D:B7:FA", "192.168.0.70", "Rakesh IT PC")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["action"], "added")
+        add = [c for c in r.calls if c[0].endswith("/lease/add")][0][1]
+        self.assertEqual(add["address"], "192.168.0.70")
+        self.assertEqual(add["mac-address"], "F8:75:A4:8D:B7:FA")
+
+    def test_updates_and_makes_static_an_existing_lease(self):
+        r = self._router([{".id": "*7", "mac-address": "F8:75:A4:8D:B7:FA", "address": "192.168.0.118"}])
+        out = r.reserve_ip("f8:75:a4:8d:b7:fa", "192.168.0.70")   # lower-case MAC still matches
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["action"], "updated")
+        paths = [c[0] for c in r.calls]
+        self.assertTrue(any(p.endswith("/lease/set") for p in paths))
+        self.assertTrue(any(p.endswith("/lease/make-static") for p in paths))
+
+    def test_needs_a_mac_and_ip(self):
+        r = self._router([])
+        self.assertFalse(r.reserve_ip("", "192.168.0.70")["ok"])

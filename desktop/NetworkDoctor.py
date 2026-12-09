@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.36"
+VERSION = "7.37"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2399,6 +2399,18 @@ class App(tk.Tk):
                         variable=self.var_autostart, command=self.toggle_autostart).pack(side="left", padx=4)
         ttk.Button(au, text="Health log", command=self.open_health_log).pack(side="right")
         ttk.Button(au, text="Run check now", command=lambda: self.start_quick(manual=True)).pack(side="right", padx=6)
+        # Keep this PC on its fixed IP and keep office DNS clean (Rakesh, 9 Dec: PC drifted to .118, DNS listed
+        # dead .20/.70 before 8.8.8.8). One button pins THIS PC to .70 on the router by its MAC and sets DHCP DNS
+        # to "this PC, 8.8.8.8" so names work when the PC is on and fall straight back to 8.8.8.8 when it's off.
+        myc = nd_tabs.section_card(f, "Keep my PC on .70 and fix office DNS", "#b45309")
+        self.var_mypc_info = tk.StringVar(value="")
+        ttk.Button(myc, text="Pin my PC to .70 + fix DNS", command=self._pin_my_pc).pack(side="left")
+        ttk.Label(myc, textvariable=self.var_mypc_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="This reserves 192.168.0.70 for THIS PC on the router (by its network card), so it "
+                          "always gets .70 instead of a random address, and sets every PC's DNS to this PC first "
+                          "then 8.8.8.8 - so website names stay accurate while this PC is on, and the office "
+                          "keeps working on 8.8.8.8 the moment it is off. Needs the router login saved below.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         ph = nd_tabs.section_card(f, "Phone app link (office LAN only)", "#1d4ed8")
         self.var_share = tk.BooleanVar(value=self._settings().get("share_enabled", False))
         ttk.Checkbutton(ph, text="Allow the Network Doctor phone app to connect", variable=self.var_share,
@@ -4587,6 +4599,52 @@ class App(tk.Tk):
             self._dns_pointed = False
             import threading
             threading.Thread(target=self._restore_dhcp_dns, daemon=True).start()
+
+    def _pin_my_pc(self):
+        """Pin THIS PC to 192.168.0.70 on the router (static DHCP lease by its MAC) and set office DHCP DNS to
+        'this PC, 8.8.8.8'. Fixes the drift Rakesh saw (PC on .118) and the messy DNS list (.20/.70 before
+        8.8.8.8). Runs off the UI thread; needs the router login saved in Setup."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Keep this PC on 192.168.0.70 and fix office DNS?\n\n"
+                "- Reserves .70 for this PC on the router (by its network card), so it always gets .70.\n"
+                "- Sets every PC's DNS to this PC first, then 8.8.8.8 - accurate names while this PC is on, and "
+                "the office keeps working on 8.8.8.8 when it is off.\n\nThis needs the router login saved in Setup."):
+            return
+        self.var_mypc_info.set("working...")
+
+        def work():
+            import nd_routeros as RO
+            msg, ok = "", False
+            try:
+                c = RO.from_settings(self._settings(), self.gw)
+                if not c:
+                    msg = "No router login saved. Add it in Setup (router user + password), then try again."
+                else:
+                    mac = core.local_mac(self.lip) or ""
+                    with c:
+                        r1 = c.reserve_ip(mac, "192.168.0.70", "Rakesh IT PC (reserved)") if mac else {"ok": False, "error": "could not read this PC's MAC"}
+                        r2 = c.set_dhcp_dns("192.168.0.70", fallback="8.8.8.8")
+                    if r1.get("ok"):
+                        ok = True
+                        msg = ("Done. This PC is reserved on .70 (it will get .70 after the next network "
+                               "reconnect or reboot), and office DNS is now this PC then 8.8.8.8.")
+                    else:
+                        msg = "Could not reserve .70: %s" % (r1.get("error") or "unknown")
+                    if r2.get("error"):
+                        msg += " (DNS: %s)" % r2["error"]
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not apply: %s" % e
+
+            def done():
+                self.var_mypc_info.set("done" if ok else "needs attention")
+                messagebox.showinfo(APP, msg)
+                if ok:
+                    self._log_event("info", "Reserved .70 for this PC and set office DNS to .70,8.8.8.8.", "DNS")
+            self.q.put(("call", done))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _restore_dhcp_dns(self):
         """Point the router's DHCP DNS back at the router itself, so the network keeps resolving names after the

@@ -349,14 +349,20 @@ class RouterOS:
     def leases(self):
         return self.cmd("/ip/dhcp-server/lease/print")
 
-    def set_dhcp_dns(self, dns_ip):
+    def set_dhcp_dns(self, dns_ip, fallback="8.8.8.8"):
         """Point the router's DHCP at `dns_ip` (the Network Doctor PC) so every PC asks it for DNS - this is
         what makes site/usage names accurate network-wide, instead of guessing from raw IPs. Rakesh gave the
         app router access on purpose so it does this itself (3 Dec), rather than editing DNS by hand.
 
+        `fallback` is a GUARANTEED second resolver (default 8.8.8.8). The router hands clients 'dns_ip,fallback',
+        so every PC tries Rakesh's PC first (real site names) and INSTANTLY uses 8.8.8.8 if that PC is off - the
+        office never loses DNS when his PC is down (Rakesh, 9 Dec: "names when my PC is on, 8.8.8.8 when off").
+        Pass fallback="" to set dns_ip alone.
+
         Safe + idempotent: only touches the DHCP 'network' entries' dns-server field, nothing else. Leaves the
-        router's own resolver/gateway untouched. Skips a network that already lists dns_ip. Returns a dict:
+        router's own resolver/gateway untouched. Skips a network that already lists exactly this. Returns a dict:
         {"changed": [networks set], "already": n, "error": "..."}. Never raises for a normal RouterOS refusal."""
+        want = dns_ip if not fallback else f"{dns_ip},{fallback}"
         out = {"changed": [], "already": 0}
         try:
             nets = self.cmd("/ip/dhcp-server/network/print")
@@ -368,19 +374,44 @@ class RouterOS:
             addr = n.get("address", "")
             if not nid:
                 continue
-            have = [x for x in cur.split(",") if x]
-            if dns_ip in have:
+            if cur == want:
                 out["already"] += 1
                 continue
-            # Put the app first so it's the primary resolver; keep the router/gateway as a fallback if one was
-            # already set, so name resolution never breaks if the app PC is briefly off.
-            new = dns_ip if not have else (dns_ip + "," + ",".join(x for x in have if x != dns_ip))
             try:
-                self.cmd("/ip/dhcp-server/network/set", _id=nid, dns_server=new)
+                self.cmd("/ip/dhcp-server/network/set", _id=nid, dns_server=want)
                 out["changed"].append(addr or nid)
             except RosError as e:
                 out["error"] = str(e)
         return out
+
+    def reserve_ip(self, mac, ip, comment=""):
+        """Pin a device to a fixed IP by adding/updating a DHCP reservation (static lease) MAC -> ip on the
+        router, so it gets that same IP on every boot (Rakesh, 9 Dec: keep my PC on .70 - it had drifted to .20
+        because nothing on the router reserved it). Idempotent: if a lease for this MAC exists it is set to `ip`
+        and made static; otherwise a new static lease is added. Returns {"ok": bool, "action": "...", "error": ..}."""
+        mac = (mac or "").upper().replace("-", ":").strip()
+        if not mac or not ip:
+            return {"ok": False, "error": "need both a MAC and an IP"}
+        try:
+            leases = self.cmd("/ip/dhcp-server/lease/print")
+        except RosError as e:
+            return {"ok": False, "error": str(e)}
+        mine = [l for l in leases if (l.get("mac-address") or "").upper() == mac]
+        try:
+            if mine:
+                lid = mine[0].get(".id")
+                self.cmd("/ip/dhcp-server/lease/set", _id=lid, address=ip)
+                # make-static turns a dynamic lease into a permanent reservation (no-op if already static)
+                try:
+                    self.cmd("/ip/dhcp-server/lease/make-static", _id=lid)
+                except RosError:
+                    pass
+                return {"ok": True, "action": "updated"}
+            self.cmd("/ip/dhcp-server/lease/add", address=ip, **{"mac-address": mac},
+                     comment=comment or "Network Doctor reservation")
+            return {"ok": True, "action": "added"}
+        except RosError as e:
+            return {"ok": False, "error": str(e)}
 
     def wifi_passwords(self):
         """Recover YOUR OWN Wi-Fi password(s) from this router (for when you've forgotten it). Reads the saved

@@ -1,3 +1,14 @@
+## Network Doctor 7.37
+
+### Keep my PC on .70 and clean up office DNS
+
+New button in Setup: **"Pin my PC to .70 + fix DNS"**. The IT PC had drifted to a random address (.118) because
+nothing on the router reserved it, and its DNS list had become a mess (dead .20 and .70 before 8.8.8.8), which
+is what caused the lookup timeouts. One click now reserves 192.168.0.70 for this PC on the router by its network
+card (so it always gets .70), and sets every PC's DNS to **this PC first, then 8.8.8.8** - so website names stay
+accurate while the PC is on, and the whole office instantly falls back to 8.8.8.8 the moment it is off. No PC
+ever waits on a dead DNS server again.
+
 ## Network Doctor 7.36
 
 ### Fixed: "DNS request timed out" / websites not resolving by name
