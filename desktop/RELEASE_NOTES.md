@@ -1,3 +1,20 @@
+## Network Doctor 7.51
+
+### Smarter security brain: learns what's normal, scans files for viruses, gets better across all PCs (agent 2.6.0)
+
+The agent now has a self-learning security brain so you only deal with real breaches and criticals:
+
+- Learns what is normal on each PC (programs, signers, outside destinations) over a short warm-up, then anything
+  never-seen-before running from an odd place counts as more suspicious.
+- Scans program and script files for virus/breach signs - hidden/obfuscated code, downloading code from the
+  internet, making itself auto-start, ransomware behaviour. Privacy: it inspects only program/script/macro files
+  and reports a verdict + hash, never the contents of anyone's documents, and nothing is sent or stored as text.
+- Gets better across the whole office: every time one PC confirms and auto-cleans a real threat, that signature
+  is shared through the IT PC's central brain, so every other PC recognises it the moment it appears. Threats you
+  mark as false alarms are remembered too, so they are never flagged again.
+- Still safe: auto-removal remains limited to unsigned adware that is NOT calling the internet. Anything with a
+  live outside connection is treated as a possible breach and waits for your decision - never auto-killed.
+
 ## Network Doctor 7.50
 
 ### Nuisance adware is now cleaned automatically, and no more false Windows/Office alerts (agent 2.5.4)

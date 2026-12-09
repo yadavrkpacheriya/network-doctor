@@ -31,6 +31,7 @@ import nd_theme
 import nd_view
 import nd_passkey as PK
 import nd_pchealth as PH
+import nd_threatbrain as TBRAIN
 import nd_monitor as M
 import nd_update as U
 import nd_share as SH
@@ -80,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.50"
+VERSION = "7.51"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2813,6 +2814,20 @@ class App(tk.Tk):
         self._pch_snap = (now, rows)
         return rows
 
+    def _brain_publish(self):
+        """Fold every PC's confirmed-threat log (brainlog-*.csv) into one office-wide brain and publish it to the
+        share, so every PC recognises a threat the moment any single PC has caught it (Rakesh, 9 Dec: the brain
+        gets better with patterns and logs). Pure file work; safe to run on a worker thread. The share is where
+        the agents write - the same endpoint_dir the rest of the app reads."""
+        try:
+            share = self._settings().get("endpoint_dir") or ""
+            if not share:
+                return
+            folder = EP.default_dirs(share)
+            TBRAIN.write_shared_brain(folder, share)
+        except Exception:  # noqa: BLE001 - the brain is best-effort; never let it break the app
+            pass
+
     def _pchealth_check(self):
         """What the agents found on the office PCs (agent 1.8.0+): drivers, disk space and health, a restart
         Windows has been waiting days for, Windows Update switched off. Reading the files is slow, so it runs
@@ -3555,6 +3570,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pch_t", 0) > 1800:       # what the agents found on the office PCs
                 self._pch_t = time.time()
                 threading.Thread(target=self._pchealth_check, daemon=True).start()
+            if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed
+                self._brain_t = time.time()                           # threats into one office-wide brain and
+                threading.Thread(target=self._brain_publish, daemon=True).start()  # publish it for the agents
             if time.time() - getattr(self, "_poe_t", 0) > 300:        # router PoE load (quiet on non-PoE routers)
                 self._poe_t = time.time()
                 threading.Thread(target=self._poe_poll, daemon=True).start()

@@ -1,0 +1,98 @@
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import nd_threatbrain as B
+import nd_agent
+
+
+def _write(folder, name, rows, header="time,pc,key,sha,name,score,action"):
+    with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+        f.write(header + "\n")
+        for r in rows:
+            f.write(",".join(str(x) for x in r) + "\n")
+
+
+class CentralThreatBrain(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.now = time.time()
+        self.t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now))
+
+    def test_confirmed_threats_are_learned_and_published(self):
+        _write(self.d, "brainlog-STORE.csv",
+               [(self.t, "STORE", "find.exe|programdata", "abc123", "find.exe", 7, "auto_removed")])
+        _write(self.d, "brainlog-HR.csv",
+               [(self.t, "HR", "find.exe|programdata", "abc123", "find.exe", 8, "auto_removed")])
+        bad = B.learned_bad([self.d], now=self.now)
+        self.assertEqual(len(bad), 1)                       # same signature across 2 PCs = one learned pattern
+        self.assertEqual(bad[0]["pcs"], {"STORE", "HR"})
+        n = B.write_shared_brain([self.d], self.d, now=self.now)
+        self.assertGreaterEqual(n, 1)
+        published = open(os.path.join(self.d, "brain", "brain-bad.txt")).read().lower()
+        self.assertIn("find.exe|programdata", published)
+        self.assertIn("abc123", published)                  # the hash is published too
+
+    def test_low_score_rows_are_not_learned(self):
+        _write(self.d, "brainlog-A.csv",
+               [(self.t, "A", "thing.exe|temp", "", "thing.exe", 3, "auto_removed")])
+        self.assertEqual(B.learned_bad([self.d], now=self.now), [])
+
+    def test_old_rows_age_out(self):
+        old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now - 200 * 86400))
+        _write(self.d, "brainlog-A.csv",
+               [(old, "A", "x.exe|temp", "", "x.exe", 9, "auto_removed")])
+        self.assertEqual(B.learned_bad([self.d], now=self.now), [])
+
+    def test_mark_safe_removes_from_bad_and_blocks_republish(self):
+        _write(self.d, "brainlog-A.csv",
+               [(self.t, "A", "chrome.exe|program files", "sha1", "chrome.exe", 6, "auto_removed")])
+        B.write_shared_brain([self.d], self.d, now=self.now)
+        self.assertTrue(B.mark_safe(self.d, "chrome.exe|program files"))
+        bad = open(os.path.join(self.d, "brain", "brain-bad.txt")).read().lower()
+        self.assertNotIn("chrome.exe|program files", bad)
+        B.write_shared_brain([self.d], self.d, now=self.now)
+        bad2 = open(os.path.join(self.d, "brain", "brain-bad.txt")).read().lower()
+        self.assertNotIn("chrome.exe|program files", bad2)   # ok-list keeps it from coming back
+
+    def test_junk_rows_never_crash(self):
+        _write(self.d, "brainlog-A.csv", [("", "", "", "", "", "", "")])
+        self.assertEqual(B.learned_bad([self.d], now=self.now), [])
+        self.assertEqual(B.write_shared_brain([self.d], self.d, now=self.now), 0)
+
+    def test_summary_reads_clean(self):
+        self.assertIn("still learning", B.summary([self.d], now=self.now))
+        _write(self.d, "brainlog-A.csv", [(self.t, "A", "k|temp", "", "n", 9, "auto_removed")])
+        self.assertIn("Learned", B.summary([self.d], now=self.now))
+
+
+class AgentThreatBrain(unittest.TestCase):
+    AGENT = nd_agent.FILES["networkdoctor-agent.ps1"]
+
+    def test_agent_has_the_learning_brain(self):
+        for bit in ("function Brain-Load", "function Brain-Save", "function Brain-Pull", "function File-Threat",
+                    "function Clean-Rogues", "Clean-Rogues $found", "baseline-", "brain-bad.txt", "brain-ok.txt",
+                    "it has never run on this PC before",
+                    "the learning brain has seen this exact thing confirmed bad", "Brain-Save $brain"):
+            self.assertIn(bit, self.AGENT, bit)
+
+    def test_content_scan_reads_only_programs_and_never_stores_contents(self):
+        ft = self.AGENT[self.AGENT.index("function File-Threat"):self.AGENT.index("function Scan-Rogue")]
+        self.assertIn("sha =", ft)
+        self.assertIn("bad =", ft)
+        self.assertIn(".ps1", ft)
+        self.assertIn(".exe", ft)
+        self.assertIn("ransom", ft)
+        self.assertNotIn("Append", ft)        # never writes the file's text anywhere
+        self.assertNotIn("Set-Content", ft)
+
+    def test_brain_never_overrides_the_safe_auto_clean_rules(self):
+        clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
+        self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)
+
+
+if __name__ == "__main__":
+    unittest.main()

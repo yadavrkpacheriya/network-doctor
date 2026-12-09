@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.5.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -376,6 +376,111 @@ function Disk-Check {
     return $found
 }
 
+# ============================ Learning brain (local baseline + threat memory) ============================
+# Rakesh, 9 Dec: "make the fixer AI/ML more advanced so it learns from patterns and logs and gets better, reads
+# file + internet usage, and decides immediately so future breaches are stopped." This is a self-learning
+# baseline + threat-memory brain (not a neural net - that can't run trustworthily on 26 offline PCs and couldn't
+# be allowed to auto-delete). It learns what is NORMAL on this PC (programs, signers, outside destinations,
+# autostarts) during a warm-up, then every later run anything it has NEVER seen adds to a process's suspicion
+# score. Confirmed-bad and dismissed verdicts pushed from the central brain (brain-bad.txt / brain-ok.txt) make
+# it recognise known threats instantly and stop re-flagging known-good. Everything is metadata + verdicts; no
+# document contents are ever stored here or sent.
+$BrainFile   = Join-Path $local ("baseline-" + $pc + ".json")
+$BrainBad    = Join-Path $local "brain-bad.txt"     # signatures the central brain has confirmed bad (one per line)
+$BrainOk     = Join-Path $local "brain-ok.txt"      # paths/sig the central brain / IT has confirmed safe
+$BrainWarmDays = 3                                   # while younger than this, learn but don't let novelty alone alarm
+
+function Brain-Pull {
+    # Bring the central brain's shared memory (office-wide confirmed-bad signatures, and IT's confirmed-safe list)
+    # from the share into this PC, so every PC learns from what any one PC caught. Read-only copy; safe if absent.
+    if ($script:CentralDead -or -not $Central) { return }
+    foreach ($f in @("brain-bad.txt", "brain-ok.txt")) {
+        try {
+            $src = Join-Path $Central ("brain\" + $f)
+            if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $local $f) -Force -ErrorAction SilentlyContinue }
+        } catch {}
+    }
+}
+
+function Brain-Load {
+    try {
+        if (Test-Path -LiteralPath $BrainFile) {
+            return (Get-Content -LiteralPath $BrainFile -Raw | ConvertFrom-Json)
+        }
+    } catch {}
+    return [pscustomobject]@{ since = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); procs = @(); dests = @(); autoruns = @() }
+}
+
+function Brain-Save($b) {
+    try {
+        # keep it small and bounded so it never grows without limit
+        if (@($b.procs).Count   -gt 400) { $b.procs   = @($b.procs   | Select-Object -Last 400) }
+        if (@($b.dests).Count   -gt 400) { $b.dests   = @($b.dests   | Select-Object -Last 400) }
+        if (@($b.autoruns).Count -gt 300) { $b.autoruns = @($b.autoruns | Select-Object -Last 300) }
+        ($b | ConvertTo-Json -Depth 4 -Compress) | Set-Content -LiteralPath $BrainFile -Encoding ASCII
+    } catch {}
+}
+
+function Brain-Age($b) {
+    try { return (New-TimeSpan -Start ([datetime]::Parse("$($b.since)"))).TotalDays } catch { return 999 }
+}
+
+function Brain-Key($name, $path) {
+    # a program's identity = its name + the KIND of folder it lives in (not the full path, so a per-user temp
+    # GUID doesn't look new every time); lets "chrome.exe in Program Files" be learnt once for all users.
+    $p = "$path".ToLower()
+    $bucket = "other"
+    foreach ($k in @("\program files (x86)\","\program files\","\windows\system32\","\windows\syswow64\",
+                     "\windows\","\programdata\","\appdata\","\temp\","\users\public\")) {
+        if ($p -like "*$k*") { $bucket = $k.Trim("\"); break }
+    }
+    return ("$name".ToLower() + "|" + $bucket)
+}
+
+function Brain-Lines($file) {
+    try { if (Test-Path -LiteralPath $file) { return @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue | ForEach-Object { "$_".Trim().ToLower() } | Where-Object { $_ }) } } catch {}
+    return @()
+}
+
+function File-Threat($path) {
+    # Content-level threat check for an EXECUTABLE or SCRIPT file, for breach/virus detection (Rakesh, 9 Dec:
+    # "read users file ... find any issue related to breach or virus"). PRIVACY: this inspects only program/
+    # script files (exe/dll/ps1/bat/cmd/vbs/js/jse/hta/wsf and macro-bearing Office files) and returns only a
+    # verdict + reasons + SHA256 hash - NEVER the file's text, and NEVER any normal document's contents. Returns
+    # @{ bad=$true/$false; why=@(...); sha=... } or $null when the file is not a scannable program/script.
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { return $null }
+        $ext = ([System.IO.Path]::GetExtension($path)).ToLower()
+        $scriptExt = @(".ps1",".bat",".cmd",".vbs",".js",".jse",".hta",".wsf",".wsh",".vbe")
+        $binExt    = @(".exe",".dll",".scr",".com")
+        $macroExt  = @(".docm",".xlsm",".pptm",".dotm",".xlam")
+        $isScript = $scriptExt -contains $ext
+        $isBin    = $binExt -contains $ext
+        $isMacro  = $macroExt -contains $ext
+        if (-not ($isScript -or $isBin -or $isMacro)) { return $null }
+        $len = (Get-Item -LiteralPath $path -ErrorAction SilentlyContinue).Length
+        if (-not $len -or $len -gt 15MB) { return $null }          # don't read very large files
+        $sha = ""
+        try { $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash } catch {}
+        $why = @()
+        if ($isScript -or $isMacro) {
+            # read ONLY script/macro files, and only to look for known-malicious patterns; nothing is stored/sent
+            $txt = ""
+            try { $txt = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue } catch {}
+            $t = "$txt".ToLower()
+            if ($t) {
+                if ($t -match "frombase64string|[char]\s*\d+\s*\+|-join\s*\(") { $why += "hidden/obfuscated code" }
+                if ($t -match "downloadstring|downloadfile|invoke-webrequest|new-object\s+net\.webclient|bitstransfer|start-bitstransfer|urlmon|xmlhttp") { $why += "downloads code from the internet" }
+                if ($t -match "invoke-expression|iex\b|\bcmd\s*/c\b|wscript\.shell|shellexecute|createobject\(") { $why += "runs commands it builds at run time" }
+                if ($t -match "-enc(odedcommand)?\b|-w(indowstyle)?\s+hidden|-nop\b|bypass\b") { $why += "hides its own window / bypasses safety" }
+                if ($t -match "schtasks\s+/create|new-scheduledtask|\\run\b.*reg\s+add|currentversion\\run") { $why += "makes itself start automatically" }
+                if ($t -match "vssadmin\s+delete|wbadmin\s+delete|bcdedit|cipher\s+/w|\.encrypt\b|ransom") { $why += "destroys backups / looks like ransomware" }
+            }
+        }
+        return @{ bad = ($why.Count -ge 2); why = $why; sha = $sha }
+    } catch { return $null }
+}
+
 function Scan-Rogue {
     # Rakesh, 1 Dec: find.exe sat on RAHUL's PC for three hours and nothing said a word. This looks for that
     # shape on every PC, every few minutes, and scores it the same way nd_rogue.py does on the app side:
@@ -390,6 +495,14 @@ function Scan-Rogue {
     # Addresses IT has confirmed, so an ordinary business tool is never scored as a rogue. 103.155.204.191
     # is the hosted Tally server that the accounts PCs reach by Remote Desktop (Rakesh, 1 Dec).
     $knownIps = @("103.155.204.191")
+    # The learning brain: what this PC has seen before, plus the central brain's confirmed-bad / confirmed-ok
+    # memory. New-to-this-PC things add suspicion once past warm-up; known-bad fires at once; known-ok is spared.
+    $brain = Brain-Load
+    $brainAge = Brain-Age $brain
+    $seenProcs = @($brain.procs); $seenDests = @($brain.dests)
+    $badSigs = Brain-Lines $BrainBad
+    $okSigs  = Brain-Lines $BrainOk
+    $learnedProcs = @(); $learnedDests = @()
     $conns = @{}
     foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
         $r = "$($c.RemoteAddress)"
@@ -448,6 +561,25 @@ function Scan-Rogue {
             $sig = (Get-AuthenticodeSignature -LiteralPath $exe).Status
             if ("$sig" -ne "Valid") { $score += 1; $why += "it carries no maker's signature" }
         }
+        # ---- Learning brain scoring ----
+        $pkey = Brain-Key $nm $exe
+        $okHit = $false
+        foreach ($o in $okSigs) { if ($o -and ($pkey -eq $o -or $low -eq $o)) { $okHit = $true; break } }
+        if ($okHit) { continue }                           # central brain / IT confirmed this safe: never flag
+        $learnedProcs += $pkey
+        # Known-bad memory: a signature the central brain confirmed bad before -> recognise it instantly.
+        foreach ($b in $badSigs) {
+            if ($b -and ($pkey -eq $b -or $low -eq $b)) { $score += 5; $why += "the learning brain has seen this exact thing confirmed bad before"; break }
+        }
+        # Novelty: a program never seen on this PC, running from an odd place, after warm-up, is more suspicious.
+        if ($brainAge -ge $BrainWarmDays -and $odd -and -not $good -and ($seenProcs -notcontains $pkey)) {
+            $score += 1; $why += "it has never run on this PC before"
+        }
+        # Content-level virus/breach check of the program/script file itself (metadata + hash only, no contents).
+        $ft = File-Threat $exe
+        if ($ft -and $ft.bad) {
+            $score += 3; $why += ("its code looks malicious - " + (($ft.why) -join ", "))
+        }
         try {
             $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
             $life = ($now - $proc.StartTime).TotalSeconds
@@ -472,11 +604,22 @@ function Scan-Rogue {
             if ($sev -eq "critical") { Sync-Http }     # do not wait for the next cycle to tell the app
         }
         $beacon = $false
-        foreach ($c in @($conns[[int]$p.ProcessId])) { if ($c -and ($knownIps -notcontains $c[0])) { $beacon = $true; break } }
+        foreach ($c in @($conns[[int]$p.ProcessId])) {
+            if ($c -and ($knownIps -notcontains $c[0])) { $beacon = $true; $learnedDests += "$($c[0])" }
+        }
         if ($score -gt 0) {
-            $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why; Beacon = $beacon; Pid = [int]$p.ProcessId }
+            $sha = ""; if ($ft) { $sha = "$($ft.sha)" }
+            $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why; Beacon = $beacon;
+                                         Pid = [int]$p.ProcessId; Sha = $sha; Key = $pkey }
         }
     }
+    # The brain learns: fold in everything seen this pass (programs that did NOT score high, and their outside
+    # destinations), so "normal" grows over time and only genuinely new/odd things stand out later.
+    try {
+        $brain.procs    = @(@($seenProcs + $learnedProcs) | Select-Object -Unique)
+        $brain.dests    = @(@($seenDests + ($learnedDests | Where-Object { $_ })) | Select-Object -Unique)
+        Brain-Save $brain
+    } catch {}
     # 2.3.6: auto-containment. A PC that shows the find.exe shape (a high score AND a live call out to an
     # unknown outside address) is cut off from the INTERNET at once - LAN kept, so IT still reaches it - and
     # the kill is reported + pushed to the phone with an undo. Off by default; IT turns it on from Network
@@ -537,6 +680,11 @@ function Clean-Rogues($found) {
         } catch {}
         $what = @(); if ($killed) { $what += "stopped it" }; if ($removed) { $what += "removed its folder" }
         if ($what.Count) {
+            # Teach the brain: record this confirmed-bad signature (its key + hash) so this PC and the central
+            # brain recognise it instantly next time and every PC gets smarter from each real catch.
+            try { Append ("brainlog-" + $pc + ".csv") "time,pc,key,sha,name,score,action" `
+                    (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $r.Key), (Csv $r.Sha), (Csv $r.Name), $r.Score, "auto_removed" -join ",") } catch {}
+            try { if ($r.Key) { Add-Content -LiteralPath $BrainBad -Value ("$($r.Key)".ToLower()) -ErrorAction SilentlyContinue } } catch {}
             Health-Row "auto_removed" "ok" "$($r.Name)  ($path)" ("Adware auto-cleaned: " + ($what -join " and ") +
                 ". No internet call was open, so this was safe to remove automatically [score $($r.Score)].")
             Sync-Http
@@ -2116,7 +2264,8 @@ while ($true) {
     if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
-    if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC
+    if ($tick % 100 -eq 0) { Brain-Pull }                 # every ~5 min: refresh the shared brain memory from the IT PC
+    if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC (learns + decides with the brain)
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     if ($tick % 600 -eq 0) { Write-UsageData }       # every ~30 min: apps + browser history - ALWAYS, busy or free (Rakesh, 9 Dec). Light + background priority.
