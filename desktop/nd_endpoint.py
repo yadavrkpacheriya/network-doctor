@@ -266,7 +266,7 @@ def read_reports(folder):
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 data = _json.load(fh)
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001 - a half-written/corrupt report must not blank the whole Live PCs list
             continue
         if not isinstance(data, dict):
             continue
@@ -301,7 +301,7 @@ def read_usage(folder, days=30):
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 data = _json.load(fh)
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001 - skip a corrupt usage file, never blank the view
             continue
         if not isinstance(data, dict):
             continue
@@ -341,7 +341,7 @@ def read_usage(folder, days=30):
                                      "visits": row.get("visits", ""), "last": row.get("time", ""),
                                      "user": row.get("user", ""), "browser": row.get("browser", ""),
                                      "domain": dom, "bucket": _work_bucket(row.get("url") or "", row.get("title") or "")})
-            except (OSError, ValueError):
+            except Exception:  # noqa: BLE001 - skip a corrupt histlog file
                 continue
         hist.sort(key=lambda h: h.get("last", ""), reverse=True)
         data["history"] = hist
@@ -631,7 +631,7 @@ def read_health(folder, since_days=14, now=None):
                 out.append({"t": secs, "when": t, "pc": r.get("pc", "").strip(),
                             "kind": (r.get("kind") or "").strip(), "severity": (r.get("severity") or "").strip(),
                             "item": (r.get("item") or "").strip(), "detail": (r.get("detail") or "").strip()})
-        except OSError:
+        except Exception:  # noqa: BLE001 - one corrupt/half-written file must never blank the whole health view
             continue
     out.sort(key=lambda x: -x["t"])
     return out

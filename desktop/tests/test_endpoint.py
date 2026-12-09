@@ -246,3 +246,14 @@ def test_read_usage_keeps_history_the_user_cleared(tmp_path):
     rows = EP.read_usage(str(tmp_path), days=30)
     doms = sorted(h["domain"] for h in rows[0]["history"])
     assert doms == ["facebook.com", "github.com", "youtube.com"]   # cleared sites still present from the log
+
+
+def test_read_health_survives_a_corrupt_file(tmp_path):
+    """9 Dec: PC-health table went blank with 'too many values to unpack' because ONE corrupt/half-written
+    agent file raised and killed the whole read. A bad file must be skipped, the good PCs still shown."""
+    import nd_endpoint as EP
+    (tmp_path / "health-BAD-202612.csv").write_bytes(b"\x00\xff not,a,valid\x00\n\xfe")
+    (tmp_path / "health-GOOD-202612.csv").write_text(
+        "time,pc,kind,severity,item,detail\n2026-12-09 14:00:00,GOOD,disk,warning,C:,low\n", "utf-8")
+    rows = EP.read_health(str(tmp_path), since_days=3650)
+    assert any(r["pc"] == "GOOD" for r in rows)   # the good PC's health still comes through

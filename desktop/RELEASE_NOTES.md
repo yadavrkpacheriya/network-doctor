@@ -1,3 +1,12 @@
+## Network Doctor 7.44
+
+### Fixed: PC health table went blank ("could not read the agents' reports")
+
+One corrupt or half-written agent report file could make the whole PC-health view go empty - no RAM/disk/Windows
+details, no fixes, no pending issues - with a "too many values to unpack" error. Now a single bad file is
+skipped and every other PC's health, fixes and pending issues still show. The Live PCs list and usage reader
+are hardened the same way.
+
 ## Network Doctor 7.43
 
 ### Full browser history + app usage per PC (for root-cause and productivity)
