@@ -25,7 +25,9 @@ android {
         }
     }
     namespace = "io.github.yadavrkpacheriya.network_doctor"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications v19+ (and androidx.core 1.19) require compiling against SDK 37; Flutter's
+    // default compileSdkVersion lagged at 36, so pin 37 explicitly (max of the two to be safe).
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
