@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.40"
+VERSION = "7.41"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5694,10 +5694,32 @@ class App(tk.Tk):
         # process on a PC, a wrong-password login on the router, a camera that stopped answering) should buzz
         # the phone too, not only sit in the list (Rakesh, 1 Dec). Debounced by the newest alert id we have
         # already pushed, so a quiet network never re-sends and a busy one sends at most one summary per flush.
+        # Only push the alerts that are worth waking the phone for (Rakesh, 9 Dec: critical + internet/router
+        # down only - warnings stay in the app so a real alert is never lost in notification noise). This is a
+        # setting so it can be widened later without a code change; default is the quiet "critical + down" set.
+        push_level = str(st.get("push_alert_level", "critical_down"))
+        def _worth_pushing(x):
+            sev = str(x.get("sev", "")).lower()
+            if push_level == "all":
+                return sev in ("critical", "warning")
+            if sev == "critical":
+                return True
+            # critical_down (default): also push internet/router-down even when it's only a warning. The kind may
+            # be on the row or derived from the text - check both, and the plain wording as a last resort.
+            kind = str(x.get("kind", "")).lower()
+            if not kind:
+                try:
+                    kind = str(AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net).get("kind", "")).lower()
+                except Exception:  # noqa: BLE001
+                    kind = ""
+            if kind in ("internet_down", "router_down", "wan_down"):
+                return True
+            txt = str(x.get("text", "")).lower()
+            return ("not answering" in txt or "internet" in txt and "down" in txt or "no internet" in txt)
         try:
             serious = [x for x in self.alert_log.recent(60)
                        if x.get("status") == "open" and x.get("approval") != "rejected"
-                       and str(x.get("sev", "")).lower() in ("critical", "warning")]
+                       and _worth_pushing(x)]
         except Exception:  # noqa: BLE001
             serious = []
         if serious:

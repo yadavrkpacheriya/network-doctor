@@ -712,8 +712,9 @@ class _PushSetupCardState extends State<_PushSetupCard> {
           ]),
           const SizedBox(height: 4),
           const Text(
-            'Get a notification on this phone - even when the app is closed - when a fix needs your approval. '
-            'Uses the free ntfy app to deliver in the background.',
+            'Get a notification on this phone - even when the app is closed - for serious alerts (a security '
+            'breach, the internet or router going down) and when a fix needs your approval. Uses the free ntfy '
+            'app to deliver in the background, so it works even when Network Doctor is not open.',
             style: TextStyle(fontSize: 12, color: Colors.grey),
           ),
           const SizedBox(height: 8),

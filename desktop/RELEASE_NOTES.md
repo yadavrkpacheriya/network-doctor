@@ -1,3 +1,14 @@
+## Network Doctor 7.41
+
+### Phone alerts now only buzz you for the serious ones
+
+Background push to the phone (via the free ntfy app) now notifies you only for the alerts that matter - a
+security breach or a critical issue, and the internet or router going down - instead of every warning. This
+keeps real alerts from getting lost in noise. (Warnings still appear in the app's Alerts list.) To receive them,
+set it up once in the phone app: Menu > Background alerts (push) > Turn on > Subscribe in the ntfy app. Without
+that one-time subscribe, the phone can't receive push - which is why notifications looked like they weren't
+working.
+
 ## Network Doctor 7.40
 
 ### Phone VPN - reach the office from anywhere without the PC or Tailscale
