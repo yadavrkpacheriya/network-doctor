@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.44"
+VERSION = "7.45"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6932,6 +6932,12 @@ class App(tk.Tk):
         hist = self.db.get("devices") or {}
         out = {}
         for mac, t in T.watched(self.db).items():
+            # A critical device (router / NVR / DVR / camera) has a FIXED hardware MAC - it is never a randomized
+            # MAC. If a watched entry's MAC is now randomized, a roaming PHONE has taken that device's old name/IP
+            # (Rakesh, 9 Dec: a phone on .13 was alerting as "Office NVR"). Never watch a phone as a critical
+            # device - it produces false "not answering" alerts and can't be the real NVR.
+            if core.is_random_mac(mac):
+                continue
             d = by_mac.get(mac) or {}
             ip = d.get("ip") or (hist.get(mac) or {}).get("ip")
             if ip:
@@ -6942,6 +6948,10 @@ class App(tk.Tk):
         if self._settings().get("watch_cameras", True) and not self._offline_mode():
             for mac, d in by_mac.items():
                 if mac in out or not d.get("online") or not d.get("ip"):
+                    continue
+                # A real camera/NVR/DVR has a fixed MAC - never auto-watch a randomized-MAC device as one (that's
+                # a phone that was mis-categorised), so it can't raise a false "Camera/NVR OFFLINE" alert.
+                if core.is_random_mac(mac):
                     continue
                 if core.CAT_CAM in str(d.get("category", "")):   # covers both cameras and NVR/DVR
                     out[mac] = (d.get("name") or d["ip"], d["ip"], "")

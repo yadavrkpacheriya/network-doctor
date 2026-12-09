@@ -1,3 +1,13 @@
+## Network Doctor 7.45
+
+### Fixed: a phone was raising a false "Office NVR not answering" alert
+
+A roaming phone that grabbed an IP once used by your NVR was being watched as a critical device and raising
+"Critical device not answering" alerts for an NVR that is actually fine. A real router, NVR, DVR or camera has a
+fixed hardware address - it is never a randomized (phone) MAC - so the app no longer watches a randomized-MAC
+device as a critical device, and these false alerts stop. Your real NVRs/DVRs (on their reserved IPs) are still
+watched exactly as before.
+
 ## Network Doctor 7.44
 
 ### Fixed: PC health table went blank ("could not read the agents' reports")
