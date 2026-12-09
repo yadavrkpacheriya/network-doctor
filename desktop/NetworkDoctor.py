@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.37"
+VERSION = "7.38"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4585,6 +4585,7 @@ class App(tk.Tk):
         if self.usage:
             fw.on_answer = self.usage.dns_seen
         self.dnsfilter = fw
+        self._verify_internet_or_revert()   # if this PC can't resolve after starting the filter, self-heal
         return True
 
     def dns_filter_stop(self):
@@ -4599,6 +4600,72 @@ class App(tk.Tk):
             self._dns_pointed = False
             import threading
             threading.Thread(target=self._restore_dhcp_dns, daemon=True).start()
+
+    def _own_adapter_name(self):
+        """The Windows name of the connected network adapter (for netsh). Falls back to 'Ethernet'."""
+        try:
+            out = subprocess.run(["netsh", "interface", "show", "interface"], capture_output=True, text=True,
+                                 stdin=subprocess.DEVNULL, timeout=6,
+                                 creationflags=0x08000000 if core.IS_WIN else 0).stdout or ""
+            for line in out.splitlines():
+                parts = line.split()
+                # columns: Admin State | State | Type | Interface Name...
+                if len(parts) >= 4 and parts[1].lower() == "connected" and parts[2].lower() == "dedicated":
+                    return " ".join(parts[3:])
+        except Exception:  # noqa: BLE001
+            pass
+        return "Ethernet"
+
+    def _set_own_dns_public(self, primary="8.8.8.8", secondary="8.8.4.4"):
+        """Point THIS PC's own adapter straight at the public resolvers, so the host never depends on its own
+        (possibly stopped) name-service and can't be left with 'No internet' (Rakesh, 9 Dec). Best-effort; needs
+        admin. Returns True if the commands ran."""
+        if not core.IS_WIN:
+            return False
+        nic = self._own_adapter_name()
+        kw = dict(capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10, creationflags=0x08000000)
+        try:
+            subprocess.run(["netsh", "interface", "ip", "set", "dns", f"name={nic}", "static", primary], **kw)
+            subprocess.run(["netsh", "interface", "ip", "add", "dns", f"name={nic}", secondary, "index=2"], **kw)
+            subprocess.run(["ipconfig", "/flushdns"], **kw)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _can_resolve(self, name="www.google.com", timeout=3.0):
+        """Quick 'is DNS actually working on this PC' check - one lookup against the system resolver."""
+        import socket as _s
+        try:
+            old = _s.getdefaulttimeout()
+            _s.setdefaulttimeout(timeout)
+            try:
+                _s.gethostbyname(name)
+                return True
+            finally:
+                _s.setdefaulttimeout(old)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _verify_internet_or_revert(self):
+        """Safety net after ANY change that could affect this PC's connectivity: if names no longer resolve,
+        put this PC's DNS straight on the public resolvers so it is never left offline. Runs off the UI thread."""
+        def work():
+            import time as _t
+            _t.sleep(2)                                   # let the change settle
+            if self._can_resolve():
+                return                                    # still online - nothing to do
+            # Lost name resolution: fix THIS PC immediately (other PCs fall back to 8.8.8.8 on their own).
+            self._set_own_dns_public()
+            _t.sleep(2)
+            ok = self._can_resolve()
+            self.q.put(("call", lambda: self._log_event(
+                "warning" if ok else "critical",
+                ("This PC lost DNS after a network change - automatically set its DNS to 8.8.8.8 and it is "
+                 "working again." if ok else
+                 "This PC lost DNS after a network change and the automatic fix did not restore it - set the "
+                 "adapter DNS to 8.8.8.8 by hand, or set IP/DNS back to Automatic (DHCP)."), "DNS")))
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _pin_my_pc(self):
         """Pin THIS PC to 192.168.0.70 on the router (static DHCP lease by its MAC) and set office DHCP DNS to
@@ -4625,10 +4692,16 @@ class App(tk.Tk):
                     with c:
                         r1 = c.reserve_ip(mac, "192.168.0.70", "Rakesh IT PC (reserved)") if mac else {"ok": False, "error": "could not read this PC's MAC"}
                         r2 = c.set_dhcp_dns("192.168.0.70", fallback="8.8.8.8")
+                    # CRITICAL (Rakesh, 9 Dec, "No internet"): the office DNS now points every PC at THIS PC
+                    # first - but THIS PC must NOT ask itself, because its own filter may not be running, which
+                    # left it with no internet while every other PC (falling back to 8.8.8.8) was fine. So set
+                    # this host's OWN adapter straight to the public resolvers. Other PCs still get .70 first.
+                    self._set_own_dns_public()
                     if r1.get("ok"):
                         ok = True
                         msg = ("Done. This PC is reserved on .70 (it will get .70 after the next network "
-                               "reconnect or reboot), and office DNS is now this PC then 8.8.8.8.")
+                               "reconnect or reboot), office DNS is this PC then 8.8.8.8, and THIS PC now uses "
+                               "8.8.8.8 directly so it never loses internet if its own name-service is off.")
                     else:
                         msg = "Could not reserve .70: %s" % (r1.get("error") or "unknown")
                     if r2.get("error"):
@@ -4641,6 +4714,7 @@ class App(tk.Tk):
                 messagebox.showinfo(APP, msg)
                 if ok:
                     self._log_event("info", "Reserved .70 for this PC and set office DNS to .70,8.8.8.8.", "DNS")
+                self._verify_internet_or_revert()   # never leave this PC offline after the change
             self.q.put(("call", done))
 
         import threading

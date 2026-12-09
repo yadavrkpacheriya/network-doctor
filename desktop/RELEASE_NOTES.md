@@ -1,3 +1,14 @@
+## Network Doctor 7.38
+
+### The app can never knock this PC off the internet again
+
+A network change could leave the host PC with "No internet" if its DNS was pointed at itself while its own
+name-service wasn't running. Two safeguards now prevent this: (1) whenever the app points office DNS at this PC,
+it sets THIS PC's own adapter straight to 8.8.8.8 / 8.8.4.4 - the host never depends on its own service, while
+all other PCs still get this PC first. (2) After any DNS/network change, the app checks within a few seconds
+that this PC can still resolve names; if it can't, it automatically switches the adapter to 8.8.8.8 and logs it,
+so the PC is never left offline.
+
 ## Network Doctor 7.37
 
 ### Keep my PC on .70 and clean up office DNS
