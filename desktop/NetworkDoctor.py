@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.34"
+VERSION = "7.35"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2407,6 +2407,20 @@ class App(tk.Tk):
         ttk.Label(ph, textvariable=self.var_share_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
         ttk.Button(ph, text="Remove paired phones", command=self.forget_phones).pack(side="right")
         ttk.Button(ph, text="New pairing code", command=self.new_share_code).pack(side="right", padx=6)
+        # Remote access from outside the office (Rakesh, 9 Dec: "mobile not connecting from outside"). Tailscale
+        # gives this PC a fixed 100.x address that works from anywhere and never changes, so the phone saves it
+        # once. One button installs + signs in; the status shows the address, which the phone adopts by itself.
+        rm = nd_tabs.section_card(f, "Remote access from anywhere (use the app outside the office)", "#0f766e")
+        self.var_remote_info = tk.StringVar(value="checking...")
+        ttk.Button(rm, text="Turn on remote access", command=self._remote_access_setup).pack(side="left")
+        ttk.Label(rm, textvariable=self.var_remote_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Button(rm, text="How it works", command=self._remote_access_help).pack(side="right")
+        ttk.Label(f, text="This keeps the PC reachable from your phone anywhere - over an encrypted private "
+                          "link, not open to the internet. The phone picks up the address automatically the next "
+                          "time it connects on the office Wi-Fi; after that it works from outside too. The PC "
+                          "must stay on for remote access to work.", foreground="#667085", wraplength=1100,
+                  justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        self.after(800, self._remote_access_refresh)
         # Owner Pro activation: set your email + a secret once, then sign in on the phone to turn on Pro
         # (which enables remote access from anywhere). This is the owner-only unlock for your own build.
         ow = nd_tabs.section_card(f, "Pro / owner sign-in (unlocks remote access from your phone)", "#047857")
@@ -7882,6 +7896,85 @@ class App(tk.Tk):
             return {"ok": True, "message": "Pro activated. Remote access is on - you can now use the app from "
                                            "anywhere.", "email": (res or {}).get("email", "")}
         return {"ok": False, "message": f"unknown action '{name}'"}
+
+    def _remote_access_refresh(self):
+        """Show whether remote access is live (Tailscale running + a 100.x address) and what the address is."""
+        try:
+            hint = self._remote_hint()
+            if hint:
+                self.var_remote_info.set("ON - reachable at %s" % hint)
+            else:
+                self.var_remote_info.set("off - press the button to turn it on")
+        except Exception:  # noqa: BLE001
+            self.var_remote_info.set("off")
+
+    def _remote_access_help(self):
+        from tkinter import messagebox
+        messagebox.showinfo(APP,
+            "Remote access lets you use the phone app from anywhere, not just the office Wi-Fi.\n\n"
+            "It uses Tailscale - a free, encrypted private network. Your PC gets a fixed address (100.x.x.x) "
+            "that never changes and is NOT open to the public internet; only your own signed-in devices can "
+            "reach it.\n\n"
+            "1. Press 'Turn on remote access'. Network Doctor installs Tailscale and opens the sign-in page.\n"
+            "2. Sign in with Google/Microsoft (your choice) - you do this yourself; Network Doctor never sees "
+            "your password.\n"
+            "3. Install the Tailscale app on your phone and sign in with the SAME account.\n\n"
+            "That's it. The phone picks up the PC's address automatically next time it connects on the office "
+            "Wi-Fi, then works from outside too. Keep this PC switched on.")
+
+    def _remote_access_setup(self):
+        """One click to turn on remote access. Installs Tailscale (winget) if missing and opens its sign-in. The
+        user signs in themselves in the Tailscale window - Network Doctor never handles the account or password.
+        After sign-in the 100.x address appears and auto-advertises to the phone. Runs off the UI thread."""
+        from tkinter import messagebox
+        if not core.IS_WIN:
+            messagebox.showinfo(APP, "Remote access setup runs on the Windows PC that hosts Network Doctor.")
+            return
+        if self._remote_hint():
+            messagebox.showinfo(APP, "Remote access is already on. The phone will use it automatically from "
+                                "outside the office.")
+            return
+        if not messagebox.askyesno(APP,
+                "Turn on remote access?\n\nNetwork Doctor will install Tailscale (a free, encrypted private "
+                "network) and open its sign-in page. You sign in yourself - Network Doctor never sees your "
+                "password. Then install Tailscale on your phone with the same account.\n\nContinue?"):
+            return
+        self.var_remote_info.set("installing Tailscale...")
+
+        def work():
+            import subprocess as _sp
+            kw = dict(capture_output=True, text=True, stdin=_sp.DEVNULL, errors="replace", timeout=300)
+            kw["creationflags"] = 0x08000000
+            ok = False
+            ts = r"C:\Program Files\Tailscale\tailscale.exe"
+            try:
+                if not os.path.exists(ts):
+                    # winget is on Windows 10/11 by default; a silent machine-wide install, no credentials needed.
+                    _sp.run(["winget", "install", "--id", "tailscale.tailscale", "-e", "--silent",
+                             "--accept-source-agreements", "--accept-package-agreements"], **kw)
+                if os.path.exists(ts):
+                    # 'tailscale up' opens the sign-in URL in the user's browser - THEY sign in, we never touch it.
+                    _sp.Popen([ts, "up"], creationflags=0x08000000)
+                    ok = True
+            except Exception:  # noqa: BLE001
+                ok = False
+
+            def done():
+                if ok:
+                    self.var_remote_info.set("sign-in opened - finish it in the Tailscale window, then it turns on")
+                    messagebox.showinfo(APP, "Tailscale is installed and its sign-in has opened.\n\nSign in there "
+                                        "(Google/Microsoft - your choice), then install Tailscale on your phone "
+                                        "with the SAME account. The phone will find this PC automatically.")
+                else:
+                    self.var_remote_info.set("could not install automatically")
+                    messagebox.showwarning(APP, "Could not install Tailscale automatically. Install it once from "
+                                           "https://tailscale.com/download, sign in, and remote access turns on "
+                                           "by itself - no other setup needed.")
+                self.after(4000, self._remote_access_refresh)
+            self.q.put(("call", done))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _remote_hint(self):
         """A STABLE address the phone can use from outside the office: the PC's Tailscale IP plus the phone-link

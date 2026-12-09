@@ -384,6 +384,19 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
     }
   }
 
+  /// How long ago an ISO timestamp was, in plain words, for the "last-known data from ..." banner.
+  String _ago(String iso) {
+    try {
+      final d = DateTime.now().difference(DateTime.parse(iso));
+      if (d.inMinutes < 1) return 'just now';
+      if (d.inMinutes < 60) return '${d.inMinutes} min ago';
+      if (d.inHours < 24) return '${d.inHours} h ago';
+      return '${d.inDays} d ago';
+    } catch (_) {
+      return 'earlier';
+    }
+  }
+
   /// Appends a plain-language note when the phone's own Wi-Fi address looks like a mobile/4G hotspot
   /// (CGNAT range) rather than a normal router - a topology where the phone and PC genuinely cannot see
   /// each other on the LAN, no matter what either app does, so the generic "did not answer" message would
@@ -680,6 +693,17 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
                     content: Text(_err),
                     leading: const Icon(Icons.wifi_off),
                     actions: [TextButton(onPressed: _load, child: const Text('Retry'))],
+                  ),
+                // Showing the last data this phone saw because nothing is reachable right now (PC off, no
+                // internet, or remote access not set up). Make it obvious so no one acts on stale numbers.
+                if (s != null && s['_cached'] == true)
+                  MaterialBanner(
+                    backgroundColor: Colors.amber.shade100,
+                    leading: const Icon(Icons.history, color: Colors.brown),
+                    content: Text('Last-known data' +
+                        (((s['_cached_at'] ?? '') as String).isNotEmpty ? ' from ${_ago(s['_cached_at'] as String)}' : '') +
+                        ' - the office PC is not reachable now. Turn on remote access on the PC, or reconnect.'),
+                    actions: [TextButton(onPressed: _load, child: const Text('Try now'))],
                   ),
                 if (s != null && s['scanning'] == true) LinearProgressIndicator(color: col),
                 Expanded(

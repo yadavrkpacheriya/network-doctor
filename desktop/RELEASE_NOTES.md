@@ -1,3 +1,21 @@
+## Network Doctor 7.35
+
+### Use the phone app from anywhere - not just the office Wi-Fi
+
+New in Setup: **"Turn on remote access"**. One click installs Tailscale (a free, encrypted private network) and
+opens its sign-in - you sign in yourself, Network Doctor never sees your password. Install Tailscale on your
+phone with the same account and the phone finds the office PC automatically, from anywhere. The PC gets a fixed
+address that never changes, so you set it up once. Keep the office PC switched on.
+
+Once connected remotely, everything works the same as on the office Wi-Fi - see network health, fix network
+issues through the router, and fix individual PCs - because it all flows through your always-on PC.
+
+### Last-known data when nothing is reachable
+
+If the office PC is off or you have no connection, the phone now shows the **last data it saw** (clearly marked
+"last-known data from X ago") instead of a blank error, so you can still read the office network state. A banner
+tells you it is cached, with a "Try now" button to reconnect.
+
 ## Network Doctor 7.34
 
 ### One-tap fixes for any PC (from the app or your phone)

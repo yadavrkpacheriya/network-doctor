@@ -221,9 +221,54 @@ class PcLink {
     if (pc.host == 'demo') {
       return Map<String, dynamic>.from(jsonDecode(await rootBundle.loadString('assets/demo_state.json')) as Map);
     }
-    final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data');
-    if (r.statusCode != 200) _raiseHttp(r, pc.name);
-    return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+    try {
+      final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data');
+      if (r.statusCode != 200) _raiseHttp(r, pc.name);
+      final data = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      await _cacheState(pc, data);          // keep the last good view so we can show it when nothing answers
+      return data;
+    } on PcError {
+      // Nothing reachable (PC off, no internet, remote not set up). Rather than a blank error screen, hand back
+      // the last data this phone saw, tagged stale, so Rakesh can still read the office state from outside
+      // (9 Dec: "if I can't connect I still want to check my office network"). Re-throws if we have no cache.
+      final cached = await _cachedState(pc);
+      if (cached != null) {
+        cached['_cached'] = true;
+        cached['_cached_at'] = (await _cachedAt(pc)) ?? '';
+        return cached;
+      }
+      rethrow;
+    }
+  }
+
+  static String _cacheKey(PairedPc pc) => 'state_cache_${pc.token}';
+
+  static Future<void> _cacheState(PairedPc pc, Map<String, dynamic> data) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_cacheKey(pc), jsonEncode(data));
+      await p.setString('${_cacheKey(pc)}_at', DateTime.now().toIso8601String());
+    } catch (_) {}
+  }
+
+  static Future<Map<String, dynamic>?> _cachedState(PairedPc pc) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(_cacheKey(pc));
+      if (raw == null) return null;
+      return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> _cachedAt(PairedPc pc) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      return p.getString('${_cacheKey(pc)}_at');
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Downloads the 1-file agent setup (Setup-NetworkDoctor.cmd) from the PC and saves it on the phone.
