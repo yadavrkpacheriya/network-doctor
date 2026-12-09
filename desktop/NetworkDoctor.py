@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.35"
+VERSION = "7.36"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4579,6 +4579,32 @@ class App(tk.Tk):
         if self.dnsfilter:
             self.dnsfilter.stop()
             self.dnsfilter = None
+        # Safety net (Rakesh, 9 Dec): if we had pointed the router's DHCP DNS at THIS PC, we must point it back at
+        # the router now - otherwise every PC (and this one) keeps asking a resolver that is no longer running and
+        # loses all name resolution ("DNS request timed out, Server 192.168.0.20"). Restoring DHCP DNS to the
+        # router is the correct, working default. Runs off the UI thread; best-effort.
+        if getattr(self, "_dns_pointed", False):
+            self._dns_pointed = False
+            import threading
+            threading.Thread(target=self._restore_dhcp_dns, daemon=True).start()
+
+    def _restore_dhcp_dns(self):
+        """Point the router's DHCP DNS back at the router itself, so the network keeps resolving names after the
+        app's DNS filter stops. Best-effort; never raises."""
+        try:
+            import nd_routeros as RO
+            c = RO.from_settings(self._settings(), self.gw)
+            if not c:
+                return
+            gw = self.gw or "192.168.0.1"
+            with c:
+                res = c.set_dhcp_dns(gw)
+            if res.get("changed"):
+                self.q.put(("call", lambda: self._log_event(
+                    "info", "DNS filter stopped - pointed the router's DHCP DNS back at the router (%s) so the "
+                            "network keeps resolving names." % gw, "DNS")))
+        except Exception:  # noqa: BLE001
+            return
 
     def dns_filter_toggle(self, on, announce=True):
         """Setup checkbox: 'on' persists across restarts via settings; starting can fail (port 53 busy / no admin

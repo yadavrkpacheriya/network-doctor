@@ -196,9 +196,29 @@ def _skip(msg, off):
 
 class DnsFilter:
     def __init__(self, upstream=None, blocked=(), allowed=(), safe_search=False, host="0.0.0.0", port=53):
-        # "ip" or (ip, port); never this PC itself, or every question would loop back here
-        self.upstream = [u for u in (upstream or []) if u] or (
-            [d for d in NT.system_dns_servers() if d != host] + ["1.1.1.1", "8.8.8.8"])
+        # Build the set of addresses that ARE this PC, so we never forward a query to ourselves. This is the bug
+        # behind "DNS request timed out, Server 192.168.0.20" (Rakesh, 9 Dec): once the router's DHCP DNS points
+        # clients (and this PC) at the app's own IP, system_dns_servers() reports that same IP as an "upstream".
+        # The old check only excluded the literal host string "0.0.0.0", not the PC's real LAN IP, so the filter
+        # forwarded every lookup back to itself -> loop -> timeout, and nothing could resolve names. Excluding
+        # every local IPv4 + loopback fixes it for good, whatever DHCP sets this PC's DNS to.
+        explicit = [u for u in (upstream or []) if u]
+        if explicit:
+            # The caller named the upstream on purpose (incl. the tests' local mock) - trust it as given.
+            self.upstream = explicit
+        else:
+            # Auto-discovered upstream: here is where the loop bug lives (Rakesh, 9 Dec, "DNS request timed out,
+            # Server 192.168.0.20"). Once the router's DHCP DNS points this PC at the app's OWN IP,
+            # system_dns_servers() reports that same IP, and forwarding to it loops back here forever. Exclude
+            # every address that is this PC - the bind host AND all local LAN IPs - then always append the public
+            # resolvers so names still resolve even if every discovered server was 'self'.
+            self_ips = {host, "0.0.0.0", "127.0.0.1", "::1", "localhost"}
+            try:
+                import nd_poecheck as _PC
+                self_ips.update(_PC.local_ipv4s() or [])
+            except Exception:  # noqa: BLE001
+                pass
+            self.upstream = [d for d in NT.system_dns_servers() if str(d) not in self_ips] + ["1.1.1.1", "8.8.8.8"]
         self.blocked, self.allowed = set(blocked), set(allowed)
         self.safe_search = safe_search
         self.addr = (host, port)

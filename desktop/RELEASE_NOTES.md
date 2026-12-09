@@ -1,3 +1,13 @@
+## Network Doctor 7.36
+
+### Fixed: "DNS request timed out" / websites not resolving by name
+
+When the app learned website names, it pointed every PC's DNS at this PC - but in one case it then forwarded
+each lookup back to itself in a loop, so names stopped resolving (ping and tracert by IP still worked, but
+nslookup and websites by name timed out with "Server 192.168.0.20"). Two fixes: the app now never uses its own
+address as an upstream DNS (so no loop), and when the website filter is turned off it points the router's DNS
+back at the router, so the whole network keeps resolving names instead of pointing at a stopped service.
+
 ## Network Doctor 7.35
 
 ### Use the phone app from anywhere - not just the office Wi-Fi

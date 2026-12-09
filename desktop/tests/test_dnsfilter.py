@@ -121,3 +121,33 @@ class Server(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoUpstreamNeverLoopsBackToThisPc(unittest.TestCase):
+    """9 Dec regression: once the router's DHCP DNS points this PC at the app's own IP, system_dns_servers()
+    reports that IP; the auto-upstream must drop it (and every local IP) or every lookup loops back here and
+    times out ('DNS request timed out, Server 192.168.0.20'). An EXPLICIT upstream is still trusted as given."""
+
+    def test_self_ip_is_dropped_from_auto_upstream(self):
+        import nd_dnsfilter as F
+        import nd_poecheck as PC
+        orig_dns, orig_ips = F.NT.system_dns_servers, PC.local_ipv4s
+        try:
+            # Simulate the real office PC: its own LAN IP is 192.168.0.20, and DHCP has pointed its DNS at itself.
+            PC.local_ipv4s = lambda: ["192.168.0.20"]
+            F.NT.system_dns_servers = lambda: ["192.168.0.20", "9.9.9.9"]
+            f = F.DnsFilter(host="0.0.0.0", port=0)
+            self.assertNotIn("192.168.0.20", [str(u) for u in f.upstream])  # never forward to ourselves -> no loop
+            self.assertIn("9.9.9.9", f.upstream)                            # a real discovered server is kept
+            self.assertIn("1.1.1.1", f.upstream)                            # public resolver always present
+        finally:
+            F.NT.system_dns_servers, PC.local_ipv4s = orig_dns, orig_ips
+
+    def test_explicit_upstream_is_trusted_even_if_loopback(self):
+        import nd_dnsfilter as F
+        f = F.DnsFilter(["127.0.0.1"], host="127.0.0.1", port=0)   # a deliberate local resolver (and the tests' mock)
+        self.assertEqual(f.upstream, ["127.0.0.1"])
+
+
+if __name__ == "__main__":
+    unittest.main()
