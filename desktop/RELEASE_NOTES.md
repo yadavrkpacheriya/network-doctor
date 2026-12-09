@@ -1,3 +1,18 @@
+## Network Doctor 7.50 (agent 2.5.3)
+
+### No more false "rogue program" alerts for Windows and Office
+
+The agent was flagging genuine Microsoft components as CRITICAL rogues on many PCs: DismHost.exe (Windows Update's
+own helper, which runs from Windows\TEMP and deletes its folder while running - the exact shape malware has) and
+OfficeClickToRun.exe (Office's updater reaching Microsoft servers). These flooded the PC health list and hid the
+one real threat. Now any file validly signed by Microsoft is trusted wherever it runs, and the DismHost case is
+skipped by name+location, so those false alerts stop. Unsigned adware (like the BoltDownloader find.exe on
+RAHUL-ACCOUNTS) is still detected exactly as before.
+
+Why the agent doesn't auto-kill these: by design, auto-protect is OFF unless you ARM a PC. The agent reports a
+breach and waits for you to decide (quarantine / limited / arm), so a false positive can never take a PC or the
+office offline on its own. Removing the false positives above makes the real detections easy to see and act on.
+
 ## Network Doctor 7.49
 
 ### PC health tab never goes blank, and matches Live PCs

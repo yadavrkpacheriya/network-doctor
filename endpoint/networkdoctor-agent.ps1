@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.5.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.5.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -406,6 +406,25 @@ function Scan-Rogue {
         if ($low -like "*\windows\*" -and $low -notlike "*\windows\temp\*") {
             if ($low -like "*\system32\*" -or $low -like "*\syswow64\*") { continue }
         }
+        # A file VALIDLY SIGNED BY MICROSOFT is never a rogue, wherever it runs - this is how Windows itself and
+        # Office behave normally: DismHost.exe runs from Windows\TEMP and deletes its own folder while running
+        # (looks exactly like malware's "deleted while running"), and OfficeClickToRun.exe reaches Microsoft
+        # update servers. Both were flagged CRITICAL on many PCs (Rakesh, 9 Dec). A signature can't be faked, so
+        # trusting the Microsoft signer - not the file name - is safe and still catches unsigned adware like the
+        # BoltDownloader find.exe. We check only files still on disk; a deleted-while-running file can't be read,
+        # and that genuinely IS the rogue shape, so it must still score.
+        if (Test-Path -LiteralPath $exe) {
+            try {
+                $s = Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction SilentlyContinue
+                if ("$($s.Status)" -eq "Valid" -and "$($s.SignerCertificate.Subject)" -like "*O=Microsoft Corporation*") { continue }
+            } catch {}
+        }
+        # DismHost.exe is Windows' own servicing helper (DISM / Windows Update): it is copied into a GUID folder
+        # under Windows\TEMP, run, and its folder deleted while it is still running - the exact "deleted while
+        # running from TEMP" shape that otherwise scores critical. This is normal Windows behaviour on every PC,
+        # so skip this one known case by name+location (it may already be deleted, so Test-Path can't vouch for it).
+        $nmlow = "$($p.Name)".ToLower()
+        if ($nmlow -eq "dismhost.exe" -and $low -like "*\windows\temp\*") { continue }
         $score = 0; $why = @()
         if (-not (Test-Path -LiteralPath $exe)) {
             $score += 4; $why += "its file has been deleted from disk while it is still running"
