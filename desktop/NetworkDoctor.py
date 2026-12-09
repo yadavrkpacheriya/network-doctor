@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.33"
+VERSION = "7.34"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1185,6 +1185,17 @@ class App(tk.Tk):
                    command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
         ttk.Button(self.livepcs_actions, text="Full scan this PC",
                    command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
+        # A second row: the fix buttons Rakesh asked for (2.4.0) - single fixes plus "Fix everything on this PC".
+        fixrow = ttk.Frame(self.livepcs_actions.master)
+        fixrow.pack(fill="x", pady=(4, 0))
+        ttk.Label(fixrow, text="Fix this PC:", foreground="#334155").pack(side="left", padx=(0, 6))
+        for label, job in (("Free CPU/RAM", "fix-cpuram"), ("Free & check disk", "fix-disk"),
+                           ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
+                           ("Blue-screen repair", "fix-crash")):
+            ttk.Button(fixrow, text=label,
+                       command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
+        ttk.Button(fixrow, text="Fix everything on this PC",
+                   command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 0))
         if r.get("contained"):
             ttk.Button(self.livepcs_actions, text="Undo - full internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
@@ -1216,6 +1227,30 @@ class App(tk.Tk):
             messagebox.showerror(APP, "Could not queue the scan: %s" % e)
             return
         messagebox.showinfo(APP, "%s queued for %s. It runs within ~5 minutes; results appear here." % (label, pc))
+
+    # The fix buttons (2.4.0). Each queues a safe repair job the agent runs as SYSTEM, per PC or for ALL.
+    _FIX_WARN = {
+        "fix-crash": "Blue-screen repair runs Windows' own file repair (SFC + DISM) and can take several "
+                     "minutes. It only restores Windows files - nothing of the user's is touched. The PC may "
+                     "ask to restart afterwards.",
+        "fix-all":   "Fix everything runs every safe fix in order (free CPU/RAM, clean & check disk, fix "
+                     "slow/hang, security hardening, blue-screen repair). It can take a few minutes and may ask "
+                     "to restart afterwards.",
+    }
+
+    def _livepcs_fix_one(self, pc, job, label):
+        from tkinter import messagebox
+        warn = self._FIX_WARN.get(job)
+        if warn and not messagebox.askyesno(APP, "%s on %s?\n\n%s\n\nContinue?" % (label, pc, warn)):
+            return
+        try:
+            self.queue_agent_want(pc, job, True)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not queue the fix: %s" % e)
+            return
+        self.livepcs_count.set("%s queued for %s - the agent applies it within ~2 min." % (label, pc))
+        messagebox.showinfo(APP, "%s queued for %s. The agent applies it within ~2 minutes and the result "
+                            "appears in this PC's findings." % (label, pc))
 
     def _livepcs_scan_all(self, what):
         """Queue a Quick or Full scan for every reporting PC (Rakesh, 3 Dec). Quick = light event-viewer /
@@ -1262,8 +1297,9 @@ class App(tk.Tk):
         old = [r for r in rows if r.get("agent_old")]
         modern = [r for r in rows if not r.get("agent_old") and r.get("agent")]
         msg = ("Fix everything + update agents\n\n"
-               "%d PC(s) on the current agent will run their safe self-fixes within ~2 minutes "
-               "(System Protection on, Windows Update on, agent repaired).\n\n" % len(modern))
+               "%d PC(s) on the current agent will run EVERY safe fix within ~2 minutes "
+               "(free CPU/RAM, clean & check disk, fix slow/hang, security hardening, blue-screen repair, "
+               "System Protection on, Windows Update on, agent repaired).\n\n" % len(modern))
         if old:
             msg += ("%d PC(s) are still on the OLD agent (2.3.0). Those cannot receive this fix or update "
                     "themselves - Windows blocks it on standalone PCs. They need the one-time installer run once "
@@ -1272,8 +1308,11 @@ class App(tk.Tk):
         msg += "Continue with the PCs that can be fixed now?"
         if not messagebox.askyesno(APP, msg):
             return
-        # Queue the self-fix for ALL PCs - reaches every 2.3.2+ agent over the LAN. (2.3.0 agents ignore it.)
-        self.queue_agent_want("ALL", "fix-now", True)
+        # Queue the full fix for ALL PCs - reaches every 2.3.2+ agent over the LAN. (2.3.0 agents ignore it.)
+        # 2.4.0: this is now the comprehensive fix-all (CPU/RAM, disk, slow, security, blue-screen), not just the
+        # old fix-now self-heal. Agents older than 2.4.0 that don't know fix-all simply ignore it; the follow-up
+        # update push below brings them current so the next click reaches them.
+        self.queue_agent_want("ALL", "fix-all", True)
         self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) need the "
                                 "one-time installer." % (len(modern), len(old)), "Agent")
         if old:
@@ -7360,6 +7399,25 @@ class App(tk.Tk):
                         (label, ("%d PCs" % done) if done else "all PCs")}
             self.queue_agent_want(pc, name, True)
             return {"ok": True, "message": "%s queued for %s (runs within ~5 minutes)." % (label, pc)}
+        if name in ("fix-cpuram", "fix-disk", "fix-slow", "fix-security", "fix-crash", "fix-all"):
+            # Phone or PC triggers a safe repair the agent runs as SYSTEM (2.4.0), per PC or for ALL.
+            pc = str(a.get("pc") or "").strip() or "ALL"
+            label = {"fix-cpuram": "Free CPU/RAM", "fix-disk": "Free & check disk", "fix-slow": "Fix slow/hang",
+                     "fix-security": "Security hardening", "fix-crash": "Blue-screen repair",
+                     "fix-all": "Fix everything"}.get(name, name)
+            if pc.upper() == "ALL":
+                done = 0
+                try:
+                    for p in list(getattr(self, "_livepcs_rows", {}) or {}):
+                        self.queue_agent_want(p, name, True); done += 1
+                except Exception:  # noqa: BLE001
+                    done = 0
+                if not done:
+                    self.queue_agent_want("ALL", name, True)
+                return {"ok": True, "message": "%s queued for %s. Each applies it within ~2 minutes." %
+                        (label, ("%d PCs" % done) if done else "all PCs")}
+            self.queue_agent_want(pc, name, True)
+            return {"ok": True, "message": "%s queued for %s (applies within ~2 minutes)." % (label, pc)}
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
             # Act on the auto-containment notification. `pc` = the PC name the contained alert carries.
             pc = str(a.get("pc") or "").strip()

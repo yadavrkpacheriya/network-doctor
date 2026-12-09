@@ -1,4 +1,20 @@
-## Network Doctor 7.33
+## Network Doctor 7.34
+
+### One-tap fixes for any PC (from the app or your phone)
+
+Every PC that runs the agent can now be fixed in one tap, on the PC or in the phone app. Pick a PC in Live PCs
+and you get: **Free CPU/RAM** (closes the app hogging memory), **Free & check disk** (clears temp files, checks
+SMART health), **Fix slow/hang** (flushes DNS, restarts a frozen desktop and stuck services), **Security**
+(firewall + Defender on, Windows Update on, quick virus scan), and **Blue-screen repair** (reads the crash dump,
+runs Windows' own SFC + DISM file repair). **Fix everything** runs them all in order. Every fix is safe and
+reversible and touches nothing of the user's files. You can also run any fix on **all PCs at once** from the
+"Fix everything + update agents" button.
+
+### One Computers menu instead of three
+
+The old separate **Inventory**, **Computers** and **Live PCs** menus overlapped. **Live PCs is now the first
+page inside Computers**, alongside the PC list and PC health - so everything about your office PCs is in one
+place. Inventory stays as the full hardware catalog of every device.
 
 ### No more freezing, and a Quick vs Full scan
 

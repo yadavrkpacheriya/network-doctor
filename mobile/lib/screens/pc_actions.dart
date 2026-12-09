@@ -810,6 +810,45 @@ class _PcToolsTabState extends State<PcToolsTab> {
               }),
         ]),
       ]),
+      section('fix', 'Fix this PC', Icons.healing, [
+        const Text('One-tap safe repairs the agent runs on this PC. Each is reversible and touches nothing of '
+            'the user’s files. Use "Fix everything" to run them all in order.'),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.memory), label: const Text('Free CPU/RAM'),
+              onPressed: () => runOnPc(context, 'fix-cpuram', const {}, title: 'Free CPU/RAM')),
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.storage), label: const Text('Free & check disk'),
+              onPressed: () => runOnPc(context, 'fix-disk', const {}, title: 'Free & check disk')),
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.speed), label: const Text('Fix slow/hang'),
+              onPressed: () => runOnPc(context, 'fix-slow', const {}, title: 'Fix slow/hang')),
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.shield), label: const Text('Security'),
+              onPressed: () => runOnPc(context, 'fix-security', const {}, title: 'Security hardening')),
+          FilledButton.tonalIcon(
+              icon: const Icon(Icons.healing), label: const Text('Blue-screen repair'),
+              onPressed: () async {
+                final go = await _confirm(context, 'Blue-screen repair',
+                    'Run Windows’ own file repair (SFC + DISM)? It can take several minutes and only '
+                    'restores Windows files - nothing of the user’s is touched. The PC may ask to restart.');
+                if (go && context.mounted) {
+                  await runOnPc(context, 'fix-crash', const {}, title: 'Blue-screen repair');
+                }
+              }),
+          FilledButton.icon(
+              icon: const Icon(Icons.auto_fix_high), label: const Text('Fix everything'),
+              onPressed: () async {
+                final go = await _confirm(context, 'Fix everything',
+                    'Run every safe fix in order (CPU/RAM, disk, slow/hang, security, blue-screen)? It can '
+                    'take a few minutes and may ask to restart afterwards.');
+                if (go && context.mounted) {
+                  await runOnPc(context, 'fix-all', const {}, title: 'Fix everything');
+                }
+              }),
+        ]),
+      ]),
       section('slow', 'Slow website? Find the cause', Icons.speed, [
         devPicker,
         const SizedBox(height: 8),

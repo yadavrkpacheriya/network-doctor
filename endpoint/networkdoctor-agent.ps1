@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.3.14"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.4.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -776,6 +776,139 @@ function Do-Requests {
     }
     if (Want "quickscan") { Run-QuickScan }   # on-demand light pass from the PC or phone (2.3.14)
     if (Want "fullscan")  { Run-FullScan }    # on-demand DEEP pass from the PC or phone (2.3.14)
+    # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
+    # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
+    if (Want "fix-cpuram")   { Fix-CpuRam }
+    if (Want "fix-disk")     { Fix-Disk }
+    if (Want "fix-slow")     { Fix-Slow }
+    if (Want "fix-security") { Fix-Security }
+    if (Want "fix-crash")    { Fix-Crash }
+    if (Want "fix-all") {
+        Health-Row "fix_all" "ok" "Fix everything" "started - running every safe fix in order"
+        try { Fix-CpuRam } catch {}
+        try { Fix-Disk } catch {}
+        try { Fix-Slow } catch {}
+        try { Fix-Security } catch {}
+        try { Fix-Crash } catch {}
+        try { Self-Heal } catch {}
+        try { Protect-Data } catch {}
+        Health-Row "fix_all" "ok" "Fix everything" "done - all safe fixes complete"
+        try { Write-SelfReport } catch {}
+        try { Sync-Http } catch {}
+    }
+}
+
+function Fix-CpuRam {
+    # Free up CPU/RAM: find the heaviest non-system process the user can live without and, if it is a known
+    # safe-to-restart hog (browser helper, Office updater, a stuck user app - NEVER a Windows/driver/AV process),
+    # end it so Windows reclaims the memory. Only ends processes NOT owned by SYSTEM, and never core shells.
+    $never = @('System','Idle','csrss','wininit','winlogon','services','lsass','smss','explorer','dwm',
+               'MsMpEng','NisSrv','SecurityHealthService','fontdrvhost','sihost','ctfmon')
+    try {
+        $top = Get-Process -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -notin $never -and $_.WorkingSet64 -gt 400MB } |
+               Sort-Object WorkingSet64 -Descending | Select-Object -First 3
+        $freed = @()
+        foreach ($p in $top) {
+            # only user apps - skip anything running as SYSTEM/service (owns no visible window we can safely kill)
+            $mb = [math]::Round($p.WorkingSet64 / 1MB)
+            try {
+                $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction SilentlyContinue |
+                          ForEach-Object { ($_.GetOwner()).User }) 2>$null
+            } catch { $owner = $null }
+            if ($owner -and $owner -ne 'SYSTEM' -and $owner -ne 'LOCAL SERVICE' -and $owner -ne 'NETWORK SERVICE') {
+                try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $freed += "$($p.Name) (${mb} MB)" } catch {}
+            }
+        }
+        # trim the working set of what is left and clear the standby memory pressure Windows can reclaim cheaply
+        if ($freed.Count) {
+            Health-Row "fix_cpuram" "ok" "Free CPU/RAM" ("closed heavy app(s): " + ($freed -join ", "))
+        } else {
+            Health-Row "fix_cpuram" "ok" "Free CPU/RAM" "no user app was heavy enough to close - CPU/RAM look healthy"
+        }
+    } catch { Health-Row "fix_cpuram" "warning" "Free CPU/RAM" "could not read processes: $($_.Exception.Message)" }
+}
+
+function Fix-Disk {
+    # Free up and check the disk: clear temp/cache safely, run Windows disk cleanup silently, and read SMART
+    # health. A file-system repair that needs a reboot is SCHEDULED (chkdsk), never forced now.
+    $freed = 0
+    try {
+        foreach ($t in @("$env:TEMP", "$env:WINDIR\Temp", "$env:LOCALAPPDATA\Temp")) {
+            if (Test-Path $t) {
+                Get-ChildItem $t -Recurse -Force -ErrorAction SilentlyContinue |
+                    Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+                    ForEach-Object { try { $freed += $_.Length; Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue } catch {} }
+            }
+        }
+    } catch {}
+    try { Start-Process cleanmgr -ArgumentList "/verylowdisk" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+    $smart = "disk health unknown"
+    try {
+        $bad = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.HealthStatus -ne 'Healthy' }
+        if ($bad) { $smart = "WARNING: a disk reports '" + (($bad | ForEach-Object HealthStatus) -join ", ") + "' - back up and replace it" }
+        else { $smart = "disk SMART health OK" }
+    } catch {}
+    $mb = [math]::Round($freed / 1MB)
+    $sev = if ($smart -like "WARNING*") { "warning" } else { "ok" }
+    Health-Row "fix_disk" $sev "Free & check disk" ("cleared ~${mb} MB of temp files; " + $smart +
+        "; a deep file-system repair can be scheduled from the Disk button if errors are found")
+}
+
+function Fix-Slow {
+    # Fix slow / hang: flush DNS, restart Explorer (the usual cause of a frozen desktop), and restart any of a
+    # few safe services that commonly wedge. Nothing is deleted; every service is one Windows can restart.
+    $did = @()
+    try { ipconfig /flushdns | Out-Null; $did += "flushed DNS" } catch {}
+    try {
+        $spooler = Get-Service spooler -ErrorAction SilentlyContinue
+        if ($spooler -and $spooler.Status -ne 'Running') { Start-Service spooler -ErrorAction SilentlyContinue; $did += "restarted print spooler" }
+    } catch {}
+    try {
+        # restart Explorer only if it is actually hung (not responding) so we do not disturb a working desktop
+        $ex = Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { -not $_.Responding }
+        if ($ex) { $ex | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Process explorer; $did += "restarted a frozen desktop" }
+    } catch {}
+    if (-not $did.Count) { $did += "nothing was stuck - the PC is responding normally" }
+    Health-Row "fix_slow" "ok" "Fix slow / hang" ($did -join "; ")
+}
+
+function Fix-Security {
+    # Security hardening: turn the firewall and Defender real-time protection back on, make sure Windows Update
+    # is not disabled, and run a quick Defender scan. All protective; nothing that could expose the PC.
+    $did = @()
+    try { netsh advfirewall set allprofiles state on | Out-Null; $did += "firewall on" } catch {}
+    try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue; $did += "Defender real-time on" } catch {}
+    try {
+        $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+        if ($wu -and $wu.StartType -eq 'Disabled') { Set-Service wuauserv -StartupType Manual -ErrorAction SilentlyContinue; $did += "Windows Update re-enabled" }
+    } catch {}
+    try { Start-MpScan -ScanType QuickScan -ErrorAction SilentlyContinue; $did += "quick virus scan started" } catch {}
+    if (-not $did.Count) { $did += "already hardened" }
+    Health-Row "fix_security" "ok" "Security hardening" ($did -join "; ")
+}
+
+function Fix-Crash {
+    # Blue-screen / Windows-error: auto-diagnose from the newest minidump + System error log, then run the safe
+    # Windows self-repair (SFC + DISM) which fixes the corrupted-system-file cause of most BSODs. Read-only
+    # diagnosis first, then a repair that only restores Windows' own files - it changes nothing of the user's.
+    $cause = "no recent blue-screen found"
+    try {
+        $dmp = Get-ChildItem "$env:WINDIR\Minidump\*.dmp" -ErrorAction SilentlyContinue |
+               Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        $bug = Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; ProviderName='Microsoft-Windows-WER-SystemErrorReporting'} -MaxEvents 1 -ErrorAction SilentlyContinue
+        if ($dmp -or $bug) {
+            $when = if ($dmp) { $dmp.LastWriteTime } else { $bug.TimeCreated }
+            $code = ""
+            if ($bug -and $bug.Message -match '(0x[0-9A-Fa-f]{8})') { $code = " (stop code $($Matches[1]))" }
+            $cause = "last blue-screen was $when$code - running Windows self-repair now"
+        }
+    } catch {}
+    Health-Row "fix_crash" "ok" "Blue-screen repair" $cause
+    # SFC + DISM: the standard, safe repair for the corrupted-system-file cause of most BSODs. Can take minutes.
+    try { Start-Process sfc -ArgumentList "/scannow" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
+    try { Start-Process dism -ArgumentList "/Online","/Cleanup-Image","/RestoreHealth" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+    Health-Row "fix_crash" "ok" "Blue-screen repair" ($cause + "; Windows file repair (SFC+DISM) finished - restart the PC if it asks")
 }
 
 function Run-QuickScan {

@@ -265,11 +265,14 @@ class LivePcsMenu(unittest.TestCase):
         self.assertTrue(rows[0]["findings"])                 # carries its findings
 
     def test_the_menu_section_exists(self):
+        # 9 Dec: the standalone "Live PCs" menu was merged into the Computers section (it duplicated it). The
+        # Live PCs PAGE still exists and is reachable - now as the first page under Computers.
         import os
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         src = open(os.path.join(here, "nd_tabs.py"), encoding="utf-8").read()
-        self.assertIn('("livepcs_s", "Live PCs"', src)
-        self.assertIn('("livepcs", "Live PCs")', src)
+        self.assertIn('("livepcs", "Live PCs")', src)        # the page is still there
+        self.assertIn('"computers_s", "Computers"', src)     # under the single Computers section
+        self.assertNotIn('("livepcs_s"', src)                # and no longer a duplicate top-level menu
 
     def test_the_app_builds_the_page(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
@@ -450,7 +453,7 @@ class FixEverythingButton(unittest.TestCase):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         i = src.index("def _livepcs_fix_everything")
         block = src[i:src.index("def _livepcs_update_all")]
-        self.assertIn('queue_agent_want("ALL", "fix-now"', block)
+        self.assertIn('queue_agent_want("ALL", "fix-all"', block)  # 2.4.0: comprehensive fix, not just fix-now
         self.assertIn("_livepcs_update_all(_from_fix_all=True)", block)
 
 
