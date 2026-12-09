@@ -1,3 +1,14 @@
+## Network Doctor 7.52
+
+### Everything the PC app shows is now on the phone (phone app 1.58)
+
+The phone app now mirrors the full PC view. Live PCs on the phone shows each PC's complete specs and usage - total
+RAM with how much is used, total disk with used/free, CPU model, Windows version, model and serial - not just the
+free percentages, exactly like the PC app's detail pane. The security brain's status (how many threat patterns it
+has learned across the office) appears on the Overview, and the PC-health list on the phone uses the same
+crash-proof reader as the PC app so it never goes blank. All the existing phone tabs (Alerts, Auto-fixes,
+Problems & root cause, PC health, Live PCs, Usage, Pro security, router tools) continue to work the same.
+
 ## Network Doctor 7.51
 
 ### Smarter security brain: learns what's normal, scans files for viruses, gets better across all PCs (agent 2.6.0)

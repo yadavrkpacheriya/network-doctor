@@ -1392,6 +1392,48 @@ class ProSecurityTab extends StatelessWidget {
 /// report is, whether the agent is too old to self-update, and an "Update all agents" button that pushes the
 /// newest agent to every PC at once (Rakesh, 2 Dec: "update the phone app also for the same"). Mirrors the
 /// desktop Live PCs menu.
+// Build the full specs/usage lines for a PC (total+used RAM, total+free disk, Windows, model/serial, CPU), the
+// same information the PC app shows in its Live PCs detail pane. Only lines with real data are returned.
+List<String> _sysInfoLines(Map<String, dynamic> r) {
+  double? asNum(Object? v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse('${v ?? ''}');
+  }
+
+  final lines = <String>[];
+  final model = '${r['model'] ?? ''}'.trim();
+  final cpuName = '${r['cpu_name'] ?? ''}'.trim();
+  if (model.isNotEmpty || cpuName.isNotEmpty) {
+    lines.add([model, cpuName].where((x) => x.isNotEmpty).join('   '));
+  }
+  final ramGb = asNum(r['ram_gb']);
+  final memUsed = asNum(r['mem_used_pct']);
+  if (ramGb != null && ramGb > 0) {
+    var s = 'RAM: ${ramGb.toStringAsFixed(1)} GB total';
+    if (memUsed != null) {
+      s += ' — ${memUsed.toStringAsFixed(0)}% used (${(ramGb * memUsed / 100).toStringAsFixed(1)} of ${ramGb.toStringAsFixed(1)} GB)';
+    }
+    lines.add(s);
+  }
+  final diskGb = asNum(r['disk_gb']);
+  final diskFree = asNum(r['disk_free_gb']);
+  if (diskGb != null && diskGb > 0) {
+    var s = 'Disk C: ${diskGb.toStringAsFixed(0)} GB total';
+    if (diskFree != null) {
+      final used = diskGb - diskFree;
+      s += ' — ${used.toStringAsFixed(0)} GB used, ${diskFree.toStringAsFixed(0)} GB free';
+    }
+    lines.add(s);
+  }
+  final os = '${r['os_version'] ?? ''}'.trim().isNotEmpty ? '${r['os_version']}' : '${r['os'] ?? ''}';
+  if (os.trim().isNotEmpty) lines.add('Windows: ${os.trim()}');
+  final serial = '${r['serial'] ?? ''}'.trim();
+  if (serial.isNotEmpty) lines.add('Serial: $serial');
+  final uptime = '${r['uptime'] ?? ''}'.trim();
+  if (uptime.isNotEmpty) lines.add('Up: $uptime');
+  return lines;
+}
+
 class LivePcsTab extends StatelessWidget {
   const LivePcsTab({super.key, required this.s, required this.onRefresh});
   final Map<String, dynamic> s;
@@ -1500,6 +1542,10 @@ class LivePcsTab extends StatelessWidget {
                 ]),
                 const SizedBox(height: 4),
                 Text('CPU ${pct(r['cpu'])}   ·   RAM free ${pct(r['ram'])}   ·   Disk free ${pct(r['disk'])}'),
+                // Full specs + usage, same as the PC app's detail pane (Rakesh, 9 Dec: all functions on mobile).
+                for (final line in _sysInfoLines(r))
+                  Padding(padding: const EdgeInsets.only(top: 2),
+                      child: Text(line, style: t.bodySmall?.copyWith(color: Colors.grey.shade700))),
                 const SizedBox(height: 2),
                 Row(children: [
                   Text('agent ${r['agent'] ?? '?'}', style: t.bodySmall),

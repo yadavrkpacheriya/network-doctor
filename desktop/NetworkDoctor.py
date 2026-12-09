@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.51"
+VERSION = "7.52"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2806,9 +2806,11 @@ class App(tk.Tk):
         rows = []
         try:
             folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
-            for g in PH.rows_to_issues(EP.read_health(folder, since_days=30))[:60]:
+            # rows_to_issues_safe so one odd agent record never blanks the phone's PC-health list either (v7.49).
+            for g in PH.rows_to_issues_safe(EP.read_health(folder, since_days=30))[:80]:
                 rows.append({"sev": g["sev"], "pc": g["pc"], "title": g["title"], "what": g["what"],
-                             "last": g["last"], "count": g["count"], "current": bool(g["current"])})
+                             "last": g["last"], "count": g["count"], "current": bool(g["current"]),
+                             "kind": g.get("kind", "")})
         except Exception:  # noqa: BLE001
             rows = (got or (0, []))[1] if got else []
         self._pch_snap = (now, rows)
@@ -8568,12 +8570,25 @@ class App(tk.Tk):
                                 "last": r.get("last", ""), "fresh": r.get("fresh", ""),
                                 "stale": bool(r.get("stale")), "worst": r.get("worst", "ok"),
                                 "contained": r.get("contained", ""),
-                                "findings": r.get("findings", [])})
+                                "findings": r.get("findings", []),
+                                # Full system info so the phone shows the same specs/usage as the PC app detail
+                                # pane (Rakesh, 9 Dec: "I need all functions on mobile also").
+                                "os": r.get("os", ""), "os_version": r.get("os_version", ""),
+                                "cpu_name": r.get("cpu_name", ""), "model": r.get("model", ""),
+                                "serial": r.get("serial", ""), "uptime": r.get("uptime", ""),
+                                "ram_gb": r.get("ram_gb"), "mem_used_pct": r.get("mem_used_pct", ""),
+                                "disk_gb": r.get("disk_gb"), "disk_free_gb": r.get("disk_free_gb")})
             snap["livepcs_old"] = old_n          # how many agents the "Update all agents" button would fix
             snap["can_update_agents"] = bool(DP.admin_creds(self._settings().get("admin_logins") or []))
         except Exception:  # noqa: BLE001
             pass
         snap["livepcs"] = livepcs
+        # Security brain: how much the office-wide threat memory has learned, for the phone (Rakesh, 9 Dec).
+        try:
+            snap["brain"] = {"summary": TBRAIN.summary(EP.default_dirs(self._settings().get("endpoint_dir") or ""), now=now),
+                             "learned": len(TBRAIN.learned_bad(EP.default_dirs(self._settings().get("endpoint_dir") or ""), now=now))}
+        except Exception:  # noqa: BLE001
+            snap["brain"] = {"summary": "", "learned": 0}
         # Background phone push: the topic used to be created ONLY when the phone sent a push_setup action,
         # which never fired for Rakesh - so push_topic stayed empty and every push silently no-opped (Rakesh,
         # 1 Dec: "phone does not notify, it just shows when I open the app"). Create it here on first snapshot

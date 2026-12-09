@@ -85,6 +85,16 @@ class SummaryTab extends StatelessWidget {
       onRefresh: onRefresh,
       child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
         Text('PC ${s['pc']} (${s['pc_ip']}) · version ${s['version']}', style: t.bodySmall),
+        if (((s['brain'] as Map?)?['summary'] ?? '').toString().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(children: [
+              Icon(Icons.shield_outlined, size: 16, color: Colors.teal.shade700),
+              const SizedBox(width: 4),
+              Expanded(child: Text('${(s['brain'] as Map)['summary']}',
+                  style: t.bodySmall?.copyWith(color: Colors.teal.shade800))),
+            ]),
+          ),
         const SizedBox(height: 6),
         Row(children: [
           card('Devices online', '$online', catLine, null, 2),

@@ -1859,3 +1859,13 @@ unchanged. Tests updated to new labels + 2 new. 1500 pass, selftest 0.
 NOTE: Live PCs menu + inventory export still read raw category in places - fine (they are PC-only / full
 category), but if he wants the export grouped the same way, switch its sort key to display_group too.
 
+
+## 2026-12-09 — v7.49–7.52 / agent 2.5.3–2.6.0 / phone 1.58
+Goal: PC health reliability, auto-clean nuisance adware, self-learning security brain, full mobile parity.
+Done:
+- v7.49: PC health tab never blanks — rows_to_issues_safe() falls back to raw problems; matches Live PCs.
+- v7.50 / agent 2.5.3: stop false rogue alerts (Microsoft-signed trusted; DismHost/Office skipped). agent 2.5.4: auto-clean adware (Clean-Rogues) — unsigned + random GUID folder + NO beacon only; beaconing = possible breach, stays manual.
+- v7.51 / agent 2.6.0: learning brain. Local baseline-<pc>.json (normal programs/signers/dests, 3-day warm-up). File-Threat content scan (exe/script/macro only; verdict+SHA only, never contents). brainlog-<pc>.csv on each confirmed clean. nd_threatbrain.py = central office-wide brain -> <share>/brain/brain-bad.txt (agents Brain-Pull every 5 min); mark_safe()->brain-ok.txt. IMPORTANT: existing nd_brain.py is the fix-NAMING model (Naive-Bayes) — do NOT confuse; threat memory is nd_threatbrain.py.
+- v7.52 / phone 1.58: snapshot livepcs now carries full system info (ram_gb/mem_used_pct/disk_gb/disk_free_gb/os_version/model/serial/cpu_name/uptime); _pchealth_snapshot uses rows_to_issues_safe; snap['brain'] summary added. Phone: _sysInfoLines() in pc_actions.dart LivePcsTab; brain card in pc_more.dart SummaryTab.
+Tests: 1582 pass; 2 known env-only fails (tkinter missing, IST/UTC passkey test). nd_threatbrain.py in SOURCE_FILES.
+Next (offered, not built): work-vs-idle timeline (4th usage panel); browser-history viewer IN phone; one-click pin router+NVR.
