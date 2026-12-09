@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-NAME = re.compile(r"^(pc|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
+NAME = re.compile(r"^(pc|usage|histlog|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
 MAX_PIECE = 512 * 1024              # one request
 MAX_JSON = 256 * 1024
 MAX_CSV = 64 * 1024 * 1024          # one month of one PC is a few MB; 64 MB is a runaway sender
@@ -34,7 +34,8 @@ def valid_name(name):
     m = NAME.match(str(name or ""))
     if not m or ".." in name:
         return False
-    return (m.group(1) == "pc") == (m.group(2) == "json")       # pc-*.json, everything else .csv
+    # The .json names are pc-*.json and usage-*.json (full replace); everything else is a .csv (append-only).
+    return (m.group(1) in ("pc", "usage")) == (m.group(2) == "json")
 
 
 def accept(folder, name, offset, replace, body):

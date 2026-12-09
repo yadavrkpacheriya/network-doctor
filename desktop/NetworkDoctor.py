@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.42"
+VERSION = "7.43"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1196,6 +1196,10 @@ class App(tk.Tk):
                        command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
         ttk.Button(fixrow, text="Fix everything on this PC",
                    command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 0))
+        # Browser history + app usage for this PC (2.5.0): what ran (CPU/RAM/time) and what was visited, with a
+        # work vs non-work split - to find hang/CPU/RAM causes and gauge productivity (Rakesh, 9 Dec).
+        ttk.Button(fixrow, text="History & usage",
+                   command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(8, 0))
         if r.get("contained"):
             ttk.Button(self.livepcs_actions, text="Undo - full internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
@@ -1237,6 +1241,74 @@ class App(tk.Tk):
                      "slow/hang, security hardening, blue-screen repair). It can take a few minutes and may ask "
                      "to restart afterwards.",
     }
+
+    def _livepcs_usage(self, pc):
+        """Show this PC's app usage (CPU/RAM/time) + browser history (full URLs) with a work/non-work split, read
+        from the usage-<PC>.json the agent writes (2.5.0). Read off the UI thread; rendered in a window."""
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+
+        def work():
+            try:
+                rows = EP.read_usage(EP.reports_dir(self._settings().get("endpoint_dir") or ""), days=30)
+            except Exception:  # noqa: BLE001
+                rows = []
+            me = next((r for r in rows if (r.get("pc") or "").lower() == pc.lower()), None)
+            self.q.put(("call", lambda: render(me)))
+
+        def render(me):
+            if not me:
+                messagebox.showinfo(APP, "No usage data for %s yet.\n\nThe agent collects apps + browser history "
+                                    "every ~30 minutes when the PC is not busy (needs agent 2.5.0+). Try again "
+                                    "shortly, or run a Quick scan on this PC." % pc)
+                return
+            w = tk.Toplevel(self)
+            w.title("History & usage - %s" % pc)
+            w.geometry("900x600")
+            nb = ttk.Notebook(w)
+            nb.pack(fill="both", expand=True, padx=8, pady=8)
+            # --- Apps (CPU/RAM/time) ---
+            fa = ttk.Frame(nb); nb.add(fa, text="Apps (CPU / RAM / time)")
+            ta = ttk.Treeview(fa, columns=("app", "ram", "cpu", "cpu_pct", "mins"), show="headings")
+            for c, t, wi in (("app", "App", 220), ("ram", "RAM (MB)", 90), ("cpu", "CPU (s)", 90),
+                             ("cpu_pct", "CPU %", 80), ("mins", "Running (min)", 110)):
+                ta.heading(c, text=t); ta.column(c, width=wi, anchor="w")
+            for a in sorted(me.get("apps") or [], key=lambda x: x.get("ram_mb", 0), reverse=True):
+                ta.insert("", "end", values=(a.get("app", ""), a.get("ram_mb", ""), a.get("cpu_s", ""),
+                                             a.get("cpu_pct", ""), a.get("mins", "")))
+            ta.pack(fill="both", expand=True)
+            # --- Sites by time/visits + work split ---
+            fs = ttk.Frame(nb); nb.add(fs, text="Websites (history)")
+            hist = me.get("history") or []
+            # top domains by visits
+            from collections import Counter
+            dom = Counter()
+            for h in hist:
+                dom[(h.get("domain") or "?", h.get("bucket") or "other")] += int(h.get("visits") or 1)
+            work = sum(v for (d, b), v in dom.items() if b == "work")
+            non = sum(v for (d, b), v in dom.items() if b == "non-work")
+            oth = sum(v for (d, b), v in dom.items() if b == "other")
+            ttk.Label(fs, text="Productivity split (by visits):  work %d   |   non-work %d   |   other %d"
+                      % (work, non, oth), font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+            ts = ttk.Treeview(fs, columns=("site", "bucket", "visits"), show="headings")
+            for c, t, wi in (("site", "Website", 360), ("bucket", "Type", 100), ("visits", "Visits", 80)):
+                ts.heading(c, text=t); ts.column(c, width=wi, anchor="w")
+            for (d, b), v in dom.most_common(200):
+                ts.insert("", "end", values=(d, b, v))
+            ts.pack(fill="both", expand=True)
+            # --- Full history timeline (URLs + times) ---
+            ft = ttk.Frame(nb); nb.add(ft, text="Full history (URLs + time)")
+            tt = ttk.Treeview(ft, columns=("when", "user", "title", "url"), show="headings")
+            for c, t, wi in (("when", "When", 140), ("user", "User", 80), ("title", "Title", 220), ("url", "URL", 440)):
+                tt.heading(c, text=t); tt.column(c, width=wi, anchor="w")
+            for h in sorted(hist, key=lambda x: x.get("last", ""), reverse=True)[:500]:
+                tt.insert("", "end", values=(h.get("last", ""), h.get("user", ""), h.get("title", ""), h.get("url", "")))
+            tt.pack(fill="both", expand=True)
+            ttk.Label(w, text="Collected by the agent on %s. History kept 30 days. Employees have been informed "
+                      "of monitoring." % me.get("at", ""), foreground="#667085").pack(anchor="w", padx=8, pady=(0, 6))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _livepcs_fix_one(self, pc, job, label):
         from tkinter import messagebox

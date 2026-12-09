@@ -195,3 +195,54 @@ def test_small_and_header_only_logs_still_read(tmp_path):
     (tmp_path / "conn-A-202611.csv").write_text("time,pc,user,process,local_ip,remote_ip,remote_port\n", "utf-8")
     (tmp_path / "conn-B-202611.csv").write_text("", "utf-8")
     assert EP.read_conns(str(tmp_path), since_days=1) == []
+
+
+
+def test_read_usage_prunes_old_history_and_tags_buckets(tmp_path):
+    import nd_endpoint as EP, json, datetime
+    now = datetime.datetime.now()
+    recent = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    old = (now - datetime.timedelta(days=40)).strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "usage-HR.json").write_text(json.dumps({
+        "pc": "HR", "user": "hr", "at": recent,
+        "apps": [{"app": "chrome", "ram_mb": 800, "cpu_s": 120, "mins": 90}],
+        "history": [
+            {"url": "https://youtube.com/watch?v=x", "title": "v", "visits": 40, "last": recent},
+            {"url": "https://mail.google.com/mail", "title": "Gmail", "visits": 9, "last": recent},
+            {"url": "https://old.com/", "title": "o", "visits": 1, "last": old},
+        ]}), "utf-8")
+    rows = EP.read_usage(str(tmp_path), days=30)
+    assert len(rows) == 1
+    hist = rows[0]["history"]
+    assert len(hist) == 2            # 40-day-old entry pruned
+    buckets = {h["domain"]: h["bucket"] for h in hist}
+    assert buckets["youtube.com"] == "non-work"
+    assert buckets["google.com"] == "work"
+    assert rows[0]["apps"][0]["app"] == "chrome"
+
+
+def test_read_usage_one_row_per_pc(tmp_path):
+    import nd_endpoint as EP, json
+    (tmp_path / "usage-A.json").write_text(json.dumps({"pc": "A", "apps": [], "history": []}), "utf-8")
+    rows = EP.read_usage(str(tmp_path), days=30)
+    assert [r["pc"] for r in rows] == ["A"]
+
+
+def test_read_usage_keeps_history_the_user_cleared(tmp_path):
+    """9 Dec (Rakesh: 'how will it store history if the user cleared browser history'): the append-only
+    histlog CSV on the IT PC is merged in, so sites the user cleared from their browser are still retained."""
+    import nd_endpoint as EP, json, datetime
+    now = datetime.datetime.now()
+    recent = (now - datetime.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    y = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "usage-HR.json").write_text(json.dumps({
+        "pc": "HR", "user": "hr", "at": recent, "apps": [],
+        "history": [{"url": "https://github.com/x", "title": "GH", "visits": 2, "last": recent}]}), "utf-8")
+    ym = now.strftime("%Y%m")
+    (tmp_path / ("histlog-HR-%s.csv" % ym)).write_text(
+        "time,pc,user,browser,domain,url,title,visits\n"
+        "%s,HR,hr,Chrome,youtube.com,https://youtube.com/w,v,30\n"
+        "%s,HR,hr,Chrome,facebook.com,https://facebook.com/f,FB,15\n" % (y, y), "utf-8")
+    rows = EP.read_usage(str(tmp_path), days=30)
+    doms = sorted(h["domain"] for h in rows[0]["history"])
+    assert doms == ["facebook.com", "github.com", "youtube.com"]   # cleared sites still present from the log

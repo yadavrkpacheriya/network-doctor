@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.4.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.5.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -557,6 +557,155 @@ function Lift-Containment {
             }
             Sync-Http
             return
+        }
+    } catch {}
+}
+
+function Read-ChromeHistory {
+    # Read a COPY of a Chrome/Edge/Brave History file (SQLite) using winsqlite3.dll - the SQLite that ships with
+    # Windows 10 1709+ (no module to install). Returns [{url,title,visits,last}] newer than $CutoffUs, newest
+    # first. Proven P/Invoke pattern (tested 9 Dec). Never throws - a locked/odd DB just yields nothing.
+    param([string]$Db, [int64]$CutoffUs, [int]$Max = 400)
+    $out = New-Object System.Collections.ArrayList
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'ND.Sq').Type) {
+            Add-Type -Namespace ND -Name Sq -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
+public static extern int sqlite3_open(string filename, out System.IntPtr db);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
+public static extern int sqlite3_prepare_v2(System.IntPtr db, string sql, int n, out System.IntPtr stmt, System.IntPtr tail);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_step(System.IntPtr stmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern System.IntPtr sqlite3_column_text(System.IntPtr stmt, int col);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern long sqlite3_column_int64(System.IntPtr stmt, int col);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_finalize(System.IntPtr stmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_close(System.IntPtr db);
+"@ -ErrorAction Stop
+        }
+    } catch { return @() }
+    $db = [System.IntPtr]::Zero
+    if ([ND.Sq]::sqlite3_open($Db, [ref]$db) -ne 0) { return @() }
+    try {
+        $sql = "SELECT url,title,visit_count,last_visit_time FROM urls WHERE last_visit_time>=$CutoffUs ORDER BY last_visit_time DESC LIMIT $Max"
+        $stmt = [System.IntPtr]::Zero
+        if ([ND.Sq]::sqlite3_prepare_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -ne 0) { return @() }
+        try {
+            $epoch = [datetime]"1601-01-01"
+            while ([ND.Sq]::sqlite3_step($stmt) -eq 100) {   # SQLITE_ROW
+                $url   = [System.Runtime.InteropServices.Marshal]::PtrToStringUTF8([ND.Sq]::sqlite3_column_text($stmt,0))
+                $title = [System.Runtime.InteropServices.Marshal]::PtrToStringUTF8([ND.Sq]::sqlite3_column_text($stmt,1))
+                $visits= [ND.Sq]::sqlite3_column_int64($stmt,2)
+                $lvt   = [ND.Sq]::sqlite3_column_int64($stmt,3)
+                $when  = $epoch.AddMilliseconds($lvt/1000).ToString("yyyy-MM-dd HH:mm:ss")
+                [void]$out.Add([pscustomobject]@{ url=$url; title=$title; visits=$visits; last=$when })
+            }
+        } finally { [void][ND.Sq]::sqlite3_finalize($stmt) }
+    } finally { [void][ND.Sq]::sqlite3_close($db) }
+    @($out)
+}
+
+function Get-BrowserHistory {
+    # Every user's Chrome/Edge/Brave history (Rakesh, 9 Dec: full URLs + times, for root-cause + productivity).
+    # The live History file is locked, so we COPY it first and read the copy. Light: last $Days days, capped.
+    param([int]$Days = 7, [int]$Max = 500)
+    $out = New-Object System.Collections.ArrayList
+    $epoch = [datetime]"1601-01-01"
+    $cutoffUs = [int64](((Get-Date).AddDays(-$Days) - $epoch).TotalMilliseconds * 1000)
+    $browsers = @(
+        @{n="Chrome"; p="\Google\Chrome\User Data"},
+        @{n="Edge";   p="\Microsoft\Edge\User Data"},
+        @{n="Brave";  p="\BraveSoftware\Brave-Browser\User Data"}
+    )
+    foreach ($udir in @(Get-ChildItem "C:\Users" -Directory -ErrorAction SilentlyContinue)) {
+        $uname = $udir.Name
+        if ($uname -in @("Public","Default","Default User","All Users")) { continue }
+        foreach ($b in $browsers) {
+            $base = Join-Path $udir.FullName ("AppData\Local" + $b.p)
+            if (-not (Test-Path $base)) { continue }
+            foreach ($prof in @(Get-ChildItem $base -Directory -ErrorAction SilentlyContinue |
+                                 Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" })) {
+                $hist = Join-Path $prof.FullName "History"
+                if (-not (Test-Path $hist)) { continue }
+                $tmp = Join-Path $env:TEMP ("ndh_" + [guid]::NewGuid().ToString("N") + ".db")
+                try {
+                    Copy-Item $hist $tmp -Force -ErrorAction Stop
+                    foreach ($r in (Read-ChromeHistory $tmp $cutoffUs ([int]($Max/2)))) {
+                        [void]$out.Add([pscustomobject]@{ user=$uname; browser=$b.n; url=$r.url; title=$r.title; visits=$r.visits; last=$r.last })
+                    }
+                } catch {} finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+    @($out | Sort-Object { $_.last } -Descending | Select-Object -First $Max)
+}
+
+function Get-AppUsage {
+    # Per-app usage right now: CPU seconds, RAM (MB), window title, how long running. Pairs with the browser
+    # history so the app and the phone can show "what ran + what was visited" to find hang/CPU/RAM causes and
+    # gauge productivity. Light: the top apps by RAM, user apps first. (The minute-by-minute network+CPU figures
+    # are already sent by Send-Connections; this is the point-in-time app table for the usage report.)
+    param([int]$Max = 40)
+    $out = New-Object System.Collections.ArrayList
+    $now = Get-Date
+    try {
+        foreach ($p in (Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First $Max)) {
+            $life = 0; try { $life = ($now - $p.StartTime).TotalSeconds } catch {}
+            [void]$out.Add([pscustomobject]@{
+                app     = $p.ProcessName
+                title   = ($p.MainWindowTitle)
+                ram_mb  = [math]::Round($p.WorkingSet64 / 1MB)
+                cpu_s   = [math]::Round($p.CPU, 1)
+                cpu_pct = if ($life -gt 0) { [math]::Round(($p.CPU / $life) * 100, 1) } else { 0 }
+                mins    = if ($life -gt 0) { [math]::Round($life / 60) } else { 0 }
+            })
+        }
+    } catch {}
+    @($out)
+}
+
+function Write-UsageData {
+    # Write the usage+history JSON the app/phone pulls (usage-<PC>.json), next to the other reports so it reaches
+    # the IT PC over the share AND the app's LAN port. The IT PC keeps 30 days (Rakesh, 9 Dec) and prunes older.
+    try {
+        $hist = @(Get-BrowserHistory 7 800)
+        # (1) The point-in-time JSON the app/phone show now (apps + recent history).
+        $data = [pscustomobject]@{
+            pc       = $pc
+            user     = $user
+            at       = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+            version  = $AgentVersion
+            apps     = @(Get-AppUsage 40)
+            history  = @($hist | Select-Object -First 500)
+        }
+        $json = $data | ConvertTo-Json -Depth 5 -Compress
+        $name = "usage-" + $pc + ".json"
+        foreach ($d in (Dirs)) { [void](Write-Report $d $name $json $false $null) }
+
+        # (2) APPEND-ONLY history log on the IT PC - this is what survives the user CLEARING their browser history
+        # (Rakesh, 9 Dec). Each cycle appends only visits NEWER than the last one we logged (a watermark on this
+        # PC), so clearing the browser only ever loses what was visited between two reads (~30 min). Monthly file,
+        # append-only, deduped by the watermark - the user cannot erase what already reached the IT PC.
+        $wmFile = Join-Path $local ("histwm-" + $pc + ".txt")
+        $wm = ""
+        try { if (Test-Path $wmFile) { $wm = (Get-Content -LiteralPath $wmFile -TotalCount 1 -ErrorAction SilentlyContinue).Trim() } } catch {}
+        $fresh = @($hist | Where-Object { $_.last -gt $wm } | Sort-Object { $_.last })
+        if ($fresh.Count) {
+            $logName = "histlog-" + $pc + "-" + (Get-Date -Format "yyyyMM") + ".csv"
+            $header = "time,pc,user,browser,domain,url,title,visits"
+            foreach ($h in $fresh) {
+                # keep each field CSV-safe (strip commas/newlines/quotes from title and url text)
+                $dom = ($h.url -replace '^https?://(www\.)?','' -replace '/.*$','')
+                $u = ($h.url -replace '[",\r\n]',' ')
+                $t = ($h.title -replace '[",\r\n]',' ')
+                $line = @($h.last, $pc, $h.user, $h.browser, $dom, $u, $t, $h.visits) -join ","
+                Append $logName $header $line
+            }
+            # advance the watermark to the newest visit we just logged
+            try { [System.IO.File]::WriteAllText($wmFile, ($fresh[-1].last), [System.Text.Encoding]::UTF8) } catch {}
         }
     } catch {}
 }
@@ -1890,6 +2039,7 @@ while ($true) {
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
+    if ($tick % 600 -eq 0 -and -not (Pc-Is-Busy)) { Write-UsageData } # ~30 min, if PC not busy: apps + browser history for the usage/productivity report
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

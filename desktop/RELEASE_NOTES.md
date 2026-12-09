@@ -1,3 +1,16 @@
+## Network Doctor 7.43
+
+### Full browser history + app usage per PC (for root-cause and productivity)
+
+Each PC's agent (2.5.1) now reports what ran - top apps with CPU, RAM and how long they were running - and the
+full browser history (every URL + time) from Chrome, Edge and Brave. Open a PC in Live PCs and press "History &
+usage" to see three views: Apps (to find what's causing a hang or high CPU/RAM), Websites (top sites with a
+work vs non-work split for productivity), and the full URL timeline. History is kept 30 days on the IT PC.
+
+**It survives the user clearing their browser history.** The agent keeps an append-only record on the IT PC, so
+anything already collected stays even if the user wipes their browser - clearing only loses the few minutes
+since the last collection. (Employees have been informed of monitoring, as required.)
+
 ## Network Doctor 7.42
 
 ### No more pile-up of "Unknown" phone ghosts

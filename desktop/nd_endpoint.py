@@ -288,6 +288,97 @@ def read_reports(folder):
     return uniq
 
 
+def read_usage(folder, days=30):
+    """The usage-<PC>.json files the agent writes (2.5.0): per-PC app table (CPU/RAM/time) + browser history
+    (full URLs + times). Rakesh, 9 Dec: full history for root-cause (hang/CPU/RAM) and productivity. Keeps only
+    the last `days` of history (default 30) and tags each site with its real domain + a work/non-work guess for
+    the productivity view. Returns [{pc, user, at, apps:[...], history:[{url,title,visits,last,domain,bucket}]}].
+    Newest file per PC."""
+    import datetime as _dt
+    cutoff = (_dt.datetime.now() - _dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    out, seen = [], set()
+    for path in sorted(_files(folder, "usage-*.json"), key=lambda p: os.path.getmtime(p), reverse=True):
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                data = _json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        pc = (data.get("pc") or "").lower()
+        if pc and pc in seen:
+            continue
+        seen.add(pc)
+        hist = []
+        for h in (data.get("history") or []):
+            if not isinstance(h, dict):
+                continue
+            if str(h.get("last") or "") < cutoff:        # prune anything older than the retention window
+                continue
+            h["domain"] = _domain_of(h.get("url") or "")
+            # Bucket on the FULL url/host, not the reduced domain, so mail.google.com (work) and
+            # google.com search (other) aren't lumped together.
+            h["bucket"] = _work_bucket(h.get("url") or "", h.get("title") or "")
+            hist.append(h)
+        # Merge the APPEND-ONLY history log (histlog-<PC>-<yyyymm>.csv) - the clear-proof record the agent keeps on
+        # the IT PC. This is what survives a user clearing their browser (Rakesh, 9 Dec): the JSON above is only
+        # the browser's current history, the CSV is everything that ever reached us. Dedup by url+time.
+        pcname = data.get("pc") or ""
+        seen_h = {(h.get("url"), h.get("last")) for h in hist}
+        for lp in _files(folder, "histlog-%s-*.csv" % pcname) if pcname else []:
+            try:
+                with open(lp, encoding="utf-8-sig", errors="replace") as fh:
+                    rdr = csv.DictReader(fh)
+                    for row in rdr:
+                        if str(row.get("time") or "") < cutoff:
+                            continue
+                        key = (row.get("url"), row.get("time"))
+                        if key in seen_h:
+                            continue
+                        seen_h.add(key)
+                        dom = row.get("domain") or _domain_of(row.get("url") or "")
+                        hist.append({"url": row.get("url", ""), "title": row.get("title", ""),
+                                     "visits": row.get("visits", ""), "last": row.get("time", ""),
+                                     "user": row.get("user", ""), "browser": row.get("browser", ""),
+                                     "domain": dom, "bucket": _work_bucket(row.get("url") or "", row.get("title") or "")})
+            except (OSError, ValueError):
+                continue
+        hist.sort(key=lambda h: h.get("last", ""), reverse=True)
+        data["history"] = hist
+        out.append(data)
+    return out
+
+
+_NONWORK = ("youtube.", "facebook.", "instagram.", "tiktok.", "netflix.", "primevideo.", "hotstar.",
+            "x.com", "twitter.", "reddit.", "whatsapp.", "snapchat.", "pinterest.", "twitch.",
+            "9gag.", "dailymotion.", "spotify.", "gaana.", "jiosaavn.")
+_WORK = ("mail.google.", "outlook.", "office.", "sharepoint.", "docs.google.", "sheets.google.",
+         "drive.google.", "github.", "stackoverflow.", "atlassian.", "jira.", "slack.", "zoom.",
+         "teams.microsoft.", "tally", "sap.", "erp", "fanair.")
+
+
+def _domain_of(url):
+    """The registrable-ish domain from a URL, for grouping ('https://m.youtube.com/watch' -> 'youtube.com')."""
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+        host = host[4:] if host.startswith("www.") else host
+        parts = host.split(".")
+        return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _work_bucket(url, title):
+    """'work', 'non-work' or 'other' - a simple productivity guess from the full URL (editable later)."""
+    u = (url or "").lower()
+    if any(w in u for w in _NONWORK):
+        return "non-work"
+    if any(w in u for w in _WORK):
+        return "work"
+    return "other"
+
+
 def _first(*vals):
     """First value that is not None/empty-string."""
     for v in vals:
