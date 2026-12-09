@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../net/model.dart';
+import 'device_screen.dart';
+
 /// Ask for the permission Android needs before an app may read Wi-Fi info (gateway, IP, SSID). Without it,
 /// NetworkInfo returns null and the scan, router and tools screens all come back empty (Rakesh, 9 Dec). On
 /// Android 13+ NEARBY_WIFI_DEVICES is enough; below that it's fine location. Best-effort - never throws, so a
@@ -21,9 +24,6 @@ Future<bool> ensureWifiPermission() async {
     return false;
   }
 }
-
-import '../net/model.dart';
-import 'device_screen.dart';
 
 IconData catIcon(String c) {
   switch (c) {
