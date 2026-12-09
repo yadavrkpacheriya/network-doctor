@@ -93,6 +93,11 @@ def _advice(kind, item, detail):
                 "from the pen drive: it reports, shows what it would remove, and acts only when you type "
                 "YES. Change every password typed on that PC afterwards.")
 
+    if kind == "auto_removed":
+        return (f"Adware cleaned automatically - {item}", "Already handled - no action needed. "
+                "The agent stopped this adware and removed it because it was not calling the internet, "
+                "so it was safe to clean on its own.")
+
     if kind == "auto_care":
         return (f"Weekly tidy-up ran - {d}", "Nothing to do.")
     return (f"{item}: {d}" if item else d or kind, "Look at this PC.")

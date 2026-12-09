@@ -138,6 +138,19 @@ class AgentScript(unittest.TestCase):
                     "(conn|leak|auth|key|health)"):
             self.assertIn(bit, self.AGENT, bit)
 
+    def test_auto_clean_rogues_is_narrow_and_safe(self):
+        a = self.AGENT
+        self.assertIn("function Clean-Rogues", a)
+        self.assertIn("Clean-Rogues $found", a)                       # wired into the detection pass
+        clean = a[a.index("function Clean-Rogues"):a.index("function NetShield-Wanted")]
+        self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)   # only critical AND no live call
+        self.assertIn('"$($s.Status)" -eq "Valid"', clean)           # signed files are never auto-removed
+        self.assertIn("auto_removed", clean)                         # reports what it cleaned
+        # a beaconing process (possible breach) must NOT be auto-removed here - it belongs to the breach flow
+        self.assertNotIn("Remove-Item", clean[:clean.index("Stop-Process")])
+        for guard in ("notlike \"*\\windows\\*\"", "notlike \"*\\program files"):  # never touch Windows/Program Files
+            self.assertIn(guard, clean)
+
     def test_the_automatic_part_can_never_lose_the_users_work(self):
         care = self.AGENT[self.AGENT.index("function Invoke-AutoCare"):self.AGENT.index("# ---------- PC details")]
         for forbidden in ("Clear-RecycleBin", "Stop-Process", "Restart-Computer", "shutdown", "explorer"):

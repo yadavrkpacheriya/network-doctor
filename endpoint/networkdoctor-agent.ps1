@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.5.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.5.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -483,7 +483,68 @@ function Scan-Rogue {
     # Doctor (want\netshield). One signal never triggers it; it needs score >= 6 together with a beacon, the
     # exact shape find.exe had (score 13 + 46.8.127.244). Nothing is deleted.
     Contain-IfBreached $found
+    Clean-Rogues $found
     return $found
+}
+
+function Clean-Rogues($found) {
+    # AUTO-CLEAN the nuisance adware/PUP so IT only has to look at real breaches (Rakesh, 9 Dec: "fixer should fix
+    # all these automatically so I can focus on critical and breach issues"). This is deliberately NARROW and safe:
+    # it removes ONLY a program that is clearly adware AND is NOT talking to the outside world right now:
+    #   - score >= 5 (the critical rogue shape), and
+    #   - its folder has a random GUID-style name under ProgramData/AppData/Temp (no real product installs there), and
+    #   - it is NOT signed, and
+    #   - it has NO live outside connection (no beacon).
+    # A program WITH a live outside call is a possible breach, not routine adware: that path stays with
+    # Contain-IfBreached / the breach alert so a person decides (arm / quarantine). Nothing signed, nothing in
+    # Program Files, and nothing beaconing is ever auto-removed here - so this can't take the PC or office offline.
+    if (-not $asSystem) { return }                 # needs SYSTEM rights; the background agent has them
+    foreach ($r in @($found)) {
+        if ($null -eq $r) { continue }
+        if ($r.Score -lt 5 -or $r.Beacon) { continue }
+        $path = "$($r.Path)"; $plow = $path.ToLower()
+        $odd = ($plow -like "*\programdata\*" -or $plow -like "*\appdata\*" -or $plow -like "*\temp\*" -or
+                $plow -like "*\users\public\*" -or $plow -like "*\perflogs\*")
+        $randfolder = ($path -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-')
+        if (-not ($odd -and $randfolder)) { continue }
+        if (Test-Path -LiteralPath $path) {
+            try {
+                $s = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
+                if ("$($s.Status)" -eq "Valid") { continue }    # signed: never auto-removed
+            } catch {}
+        }
+        # Stop it, then remove the whole random-named adware folder it ran from (that folder is the PUP, not a
+        # shared system location). Guard-rail: never delete anything directly under a drive root, Windows, or
+        # Program Files - only a nested random folder under the data areas above.
+        $dir = Split-Path -Parent $path
+        $dlow = "$dir".ToLower()
+        $safeToRemoveDir = ($dir -and ($dlow -like "*\programdata\*" -or $dlow -like "*\appdata\*" -or
+                            $dlow -like "*\temp\*" -or $dlow -like "*\users\public\*") -and
+                            ($dlow -notlike "*\windows\*") -and ($dlow -notlike "*\program files*") -and
+                            ($dir -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-'))
+        $killed = $false
+        try { Stop-Process -Id $r.Pid -Force -ErrorAction SilentlyContinue; $killed = $true } catch {}
+        Start-Sleep -Milliseconds 300
+        $removed = $false
+        try {
+            if ($safeToRemoveDir -and (Test-Path -LiteralPath $dir)) {
+                Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+                $removed = -not (Test-Path -LiteralPath $dir)
+            } elseif (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                $removed = -not (Test-Path -LiteralPath $path)
+            }
+        } catch {}
+        $what = @(); if ($killed) { $what += "stopped it" }; if ($removed) { $what += "removed its folder" }
+        if ($what.Count) {
+            Health-Row "auto_removed" "ok" "$($r.Name)  ($path)" ("Adware auto-cleaned: " + ($what -join " and ") +
+                ". No internet call was open, so this was safe to remove automatically [score $($r.Score)].")
+            Sync-Http
+        } else {
+            # couldn't remove it (in use, locked): leave the rogue alert as-is so IT still sees it
+            Health-Row "rogue_program" "warning" "$($r.Name)  ($path)" ("Tried to auto-clean this adware but could not remove it (file in use or locked); please remove it by hand [score $($r.Score)].")
+        }
+    }
 }
 
 function NetShield-Wanted {

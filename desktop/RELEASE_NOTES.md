@@ -1,4 +1,14 @@
-## Network Doctor 7.50 (agent 2.5.3)
+## Network Doctor 7.50
+
+### Nuisance adware is now cleaned automatically, and no more false Windows/Office alerts (agent 2.5.4)
+
+The Fixer now auto-removes clear adware by itself so you only have to look at real breaches and critical security
+events. When the agent finds an unsigned "rogue" program running from a random-named folder under
+ProgramData/AppData/Temp (the classic adware shape, like the BoltDownloader find.exe) AND it is NOT calling out to
+the internet, the agent stops it and deletes its folder on its own, then logs "Adware cleaned automatically". It
+never auto-removes anything signed, anything in Windows or Program Files, or anything with a live outside
+connection - a program that IS calling out is treated as a possible breach and still waits for your decision
+(quarantine / arm), exactly as before. So routine adware clears itself; only breaches and criticals need you.
 
 ### No more false "rogue program" alerts for Windows and Office
 
