@@ -1,3 +1,13 @@
+## Network Doctor 7.42
+
+### No more pile-up of "Unknown" phone ghosts
+
+Roaming phones kept filling the device list with dead "Unknown" rows. Modern phones make a NEW random MAC every
+time they join Wi-Fi, so the same phone looked like a new unknown device on each reconnect. Now: a phone that
+has been offline more than 4 hours drops off the list automatically (a labelled phone you named is kept), and an
+offline device with an obvious phone name (POCO, vivo, realme, Redmi, Nothing Phone...) is grouped under Phones,
+not Unknown. The list stays to the devices that are actually around.
+
 ## Network Doctor 7.41
 
 ### Phone alerts now only buzz you for the serious ones

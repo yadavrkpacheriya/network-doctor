@@ -1820,6 +1820,22 @@ def build_devices(raw, oui, db):
             continue
         name = db["labels"].get(mac) or (h.get("names") or [""])[-1]
         prev_cat = h.get("category", "")
+        # A randomized-MAC PHONE never comes back with the same MAC (Android/iOS make a new one each time it
+        # joins Wi-Fi), so an offline randomized-MAC phone is a ghost - keeping it for weeks just piles up dozens
+        # of dead "Unknown" rows for what are really a few phones (Rakesh, 9 Dec: "why unknown devices till now").
+        # Drop it after ~2 days offline UNLESS the user labelled it (a label means they care). Scoped to phones /
+        # unknown-with-phone-name only, so a camera or PC that happens to have a locally-administered MAC and is
+        # offline (which must still be flagged as a dead device) is never dropped.
+        _pc = h.get("category", "")
+        _nm = (db["labels"].get(mac) or (h.get("names") or [""])[-1] or "").lower()
+        _looks_phone = _pc == CAT_PHONE or (_pc in ("", CAT_UNK, CAT_OFF)
+                                            and (re.search(PHONE_NAMES, _nm) or (is_random_mac(mac) and _nm))) \
+            or (is_random_mac(mac) and _pc in ("", CAT_UNK))
+        # A phone that isn't here right now is just noise on the list (Rakesh, 9 Dec: a phone offline >4h should
+        # not be shown). Drop an unlabelled phone once it's been gone more than 4 hours - it's roamed off. A
+        # labelled phone (the user named it) is kept so they can still see "my phone, last seen ...".
+        if _looks_phone and gone_h >= 4 and not db["labels"].get(mac):
+            continue
         notes = [f"was: {prev_cat}"]
         # a camera / PC / recorder / printer / network box gone for 2+ days is a real problem (dead, unplugged
         # or removed), not just asleep - flag it so it can be surfaced at the top of the lists and in alerts.
@@ -1839,10 +1855,19 @@ def build_devices(raw, oui, db):
         stale = gone_h >= grace_h and prev_cat in FIXED_MAC_CATS + (CAT_PC,)
         if stale:
             notes.insert(0, "OFFLINE 2+ days")
+        # Group an offline device under what it actually IS, not "Unknown". Prefer its remembered category; if
+        # that was Unknown/blank, recover it from the name (POCO/vivo/realme... are obviously phones) so a known
+        # phone never sits in the Unknown pile just because it's asleep right now (Rakesh, 9 Dec).
+        off_cat = prev_cat if prev_cat and prev_cat not in (CAT_UNK, CAT_OFF) else ""
+        if not off_cat:
+            nml = (name or "").lower()
+            if re.search(PHONE_NAMES, nml) or (is_random_mac(mac) and nml):
+                off_cat = CAT_PHONE
+        off_cat = off_cat or CAT_OFF
         out.append({"mac": mac, "ips": {h.get("ip", "")}, "ip": h.get("ip", ""), "names": {"label": name},
                     "name": name, "ports": [], "http": {}, "upnp": {}, "ttl": None, "random": is_random_mac(mac),
                     "vendor": vendor_of(mac, oui), "notes": notes, "online": False,
-                    "status": f"Last seen {h['last_seen']}", "category": CAT_OFF, "prev_cat": prev_cat,
+                    "status": f"Last seen {h['last_seen']}", "category": off_cat, "prev_cat": prev_cat,
                     "gone_hours": round(gone_h, 1), "stale_gone": stale,
                     "reason": "not answering now (off, asleep or left)", "first_seen": h.get("first_seen", "")})
     out.sort(key=lambda d: (CAT_ORDER.index(d["category"]), ip_key(d["ip"])))

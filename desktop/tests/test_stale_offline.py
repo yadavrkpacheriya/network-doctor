@@ -49,3 +49,32 @@ class StaleOffline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RandomMacPhoneGhostsAreCleanedUp(unittest.TestCase):
+    """9 Dec (Rakesh): a phone that's been offline >4h should not be on the list - roaming phones (esp.
+    randomized-MAC ones) otherwise pile up as dead rows. A labelled phone is kept."""
+
+    def _db(self, mac, hours_ago, name, category="", label=None):
+        db = fresh_db()
+        db["scans"] = 5
+        seen = (dt.datetime.now() - dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%d %H:%M")
+        db["devices"] = {mac: {"first_seen": "2026-10-01 09:00", "last_seen": seen,
+                               "category": category, "names": [name], "ip": "192.168.0.90"}}
+        if label:
+            db["labels"][mac] = label
+        db["last_online_macs"] = []
+        return db
+
+    def test_phone_offline_more_than_4h_is_dropped(self):
+        devs = core.build_devices(raw_with({}), [], self._db("A2:BB:CC:00:00:01", 5, "POCO-M7-5G", core.CAT_PHONE))
+        self.assertEqual([d for d in devs if d["mac"] == "A2:BB:CC:00:00:01"], [])
+
+    def test_phone_offline_under_4h_is_kept(self):
+        devs = core.build_devices(raw_with({}), [], self._db("A2:BB:CC:00:00:03", 2, "POCO", core.CAT_PHONE))
+        self.assertTrue([d for d in devs if d["mac"] == "A2:BB:CC:00:00:03"])
+
+    def test_a_labelled_phone_is_kept_even_when_long_offline(self):
+        devs = core.build_devices(raw_with({}), [], self._db("A2:BB:CC:00:00:02", 72, "POCO",
+                                                              core.CAT_PHONE, label="Rakesh phone"))
+        self.assertTrue([d for d in devs if d["mac"] == "A2:BB:CC:00:00:02"])
