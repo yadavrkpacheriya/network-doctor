@@ -181,3 +181,36 @@ class RunBackup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RebaselineStopsSelfInflictedAlerts(unittest.TestCase):
+    """9 Dec: the 6-hourly backup kept raising 'Router configuration changed' on the edits the APP itself made
+    (.70 reservation, DNS). rebaseline() records the current config as the new normal, so the NEXT backup sees
+    no change - only OUTSIDE (WinBox/hacker) changes should alert."""
+
+    def _router(self, nat_rows):
+        return FakeRouter({NAT: nat_rows,
+                           "/ppp/secret/print": [], "/ip/dhcp-server/lease/print": []})
+
+    def test_after_an_app_change_rebaseline_means_the_next_backup_is_not_a_change(self):
+        import tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "cfg.json")
+        base = [{".id": "*1", "chain": "srcnat", "action": "masquerade"}]
+        # 1) first backup = baseline
+        CB.run_backup(self._router(base), path)
+        # 2) the APP makes a change (adds a lease-like row), then rebaselines right after
+        changed = base + [{".id": "*2", "chain": "dstnat", "action": "dst-nat", "comment": "app did this"}]
+        self.assertTrue(CB.rebaseline(self._router(changed), path))
+        # 3) the next scheduled backup sees the SAME (already-rebaselined) config -> no change, no alert
+        res = CB.run_backup(self._router(changed), path)
+        self.assertFalse(res["changed"])
+
+    def test_an_outside_change_after_rebaseline_still_alerts(self):
+        import tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "cfg.json")
+        base = [{".id": "*1", "chain": "srcnat", "action": "masquerade"}]
+        CB.run_backup(self._router(base), path)
+        CB.rebaseline(self._router(base), path)
+        outside = base + [{".id": "*9", "chain": "dstnat", "action": "dst-nat", "comment": "hacker port-forward"}]
+        res = CB.run_backup(self._router(outside), path)
+        self.assertTrue(res["changed"])   # a real outside change is still caught

@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.38"
+VERSION = "7.39"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2936,6 +2936,8 @@ class App(tk.Tk):
             with c:
                 res = c.set_dhcp_dns(ip)
             changed = res.get("changed") or []
+            if changed:
+                self._rebaseline_config_async("auto DNS point")   # the app's own edit must not alert as a change
             if changed and not getattr(self, "_dns_pointed", False):
                 self._dns_pointed = True
                 self.q.put(("call", lambda: self._log_event(
@@ -3557,6 +3559,30 @@ class App(tk.Tk):
                 pass
             finally:
                 self._configbak_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _rebaseline_config_async(self, reason=""):
+        """After the app makes its OWN router change, re-record the config as the new baseline so the 6-hourly
+        backup checker does not flag the app's own edit as a mystery 'config changed' (Rakesh, 9 Dec: the alert
+        kept firing on the .70/DNS changes the app itself made). Only OUTSIDE changes (WinBox by hand, a hacker)
+        should alert. Runs off the UI thread; best-effort."""
+        import nd_routeros as RO
+        import nd_configbak as CB
+        c = RO.from_settings(self._settings(), self.gw)
+        if not c:
+            return
+        path = self.config_backup_path()
+
+        def work():
+            try:
+                with c:
+                    if CB.rebaseline(c, path):
+                        self.q.put(("call", lambda: self._log_event(
+                            "info", "Re-baselined the router config backup after an app change%s - only changes "
+                                    "made outside the app will be flagged from now." %
+                                    ((" (" + reason + ")") if reason else ""), "Config backup")))
+            except Exception:  # noqa: BLE001
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def _note_feeds(self, mon):
@@ -4714,6 +4740,7 @@ class App(tk.Tk):
                 messagebox.showinfo(APP, msg)
                 if ok:
                     self._log_event("info", "Reserved .70 for this PC and set office DNS to .70,8.8.8.8.", "DNS")
+                    self._rebaseline_config_async("pinned .70 + DNS")   # don't let this edit alert as 'config changed'
                 self._verify_internet_or_revert()   # never leave this PC offline after the change
             self.q.put(("call", done))
 
@@ -4732,6 +4759,7 @@ class App(tk.Tk):
             with c:
                 res = c.set_dhcp_dns(gw)
             if res.get("changed"):
+                self._rebaseline_config_async("DNS restored to router")   # own edit, don't alert on it
                 self.q.put(("call", lambda: self._log_event(
                     "info", "DNS filter stopped - pointed the router's DHCP DNS back at the router (%s) so the "
                             "network keeps resolving names." % gw, "DNS")))
@@ -5973,6 +6001,7 @@ class App(tk.Tk):
             if not err:
                 e.pop("auto_note", None)
                 self.alert_log.set_status({e["id"]}, "fixed", f"auto-fixed after {e['count']} repeats: {label}")
+                self._rebaseline_config_async("auto-fix: " + label)   # app's own router change - don't re-alert it
                 self.after(AF.REGRESSION_WINDOW * 1000 + 2000, lambda: self._check_fix_regression(fix_entry["id"]))
             self.alert_log.save()
             self._save_settings()

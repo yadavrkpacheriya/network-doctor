@@ -1,3 +1,13 @@
+## Network Doctor 7.39
+
+### No more false "Router configuration changed" alerts for the app's own changes
+
+The config-change watcher was flagging the router edits the app ITSELF made (the .70 reservation, DNS changes,
+auto-fixes) as mystery changes, so the same "Router configuration changed" alert kept coming back. Now, right
+after the app makes any router change of its own, it re-records the config as the new normal - so only changes
+made OUTSIDE the app (by hand in WinBox, or by an intruder) raise the alert, which is the whole point of the
+feature. Real outside changes are still caught.
+
 ## Network Doctor 7.38
 
 ### The app can never knock this PC off the internet again

@@ -192,3 +192,19 @@ def run_backup(c, path, now=None):
     return {"ok": True, "changed": bool(prev and diff), "first": prev is None, "count": count,
             "summary": summarize_diff(diff) if prev else "First backup saved - later ones are compared with it.",
             "diff": diff}
+
+
+def rebaseline(c, path, now=None):
+    """Record the router's CURRENT config as the new baseline WITHOUT raising a 'changed' alert. The app calls
+    this right after IT makes a router change of its own (a DHCP reservation, a DNS setting...), so the backup
+    checker treats the app's own edit as the new normal and only flags changes made OUTSIDE the app, e.g. by
+    hand in WinBox (Rakesh, 9 Dec: 'config changed' kept firing on the app's own edits). Best-effort; the diff
+    checker owns FORMAT so this snapshot compares cleanly with the next one. Returns True if a snapshot was saved."""
+    try:
+        text = snapshot_via_api(c)
+        if not text.strip():
+            return False
+        record(path, text, now)   # record() stores it as the latest; the next backup compares against THIS
+        return True
+    except Exception:  # noqa: BLE001
+        return False
