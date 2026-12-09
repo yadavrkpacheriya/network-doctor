@@ -257,3 +257,20 @@ def test_read_health_survives_a_corrupt_file(tmp_path):
         "time,pc,kind,severity,item,detail\n2026-12-09 14:00:00,GOOD,disk,warning,C:,low\n", "utf-8")
     rows = EP.read_health(str(tmp_path), since_days=3650)
     assert any(r["pc"] == "GOOD" for r in rows)   # the good PC's health still comes through
+
+
+def test_live_pcs_state_matches_pc_health(tmp_path):
+    """9 Dec (Rakesh: 'if PC health has no issues why does Live PCs show Critical?'): Live PCs 'worst' must use
+    the same current-problem logic as the PC-health tab, so the two never disagree."""
+    import nd_endpoint as EP, nd_pchealth as PH, json, time
+    now = time.time()
+    recent = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 3600))
+    (tmp_path / "pc-HR.json").write_text(json.dumps({"hostname": "HR", "ip": "192.168.0.29", "agent": "2.5.2"}), "utf-8")
+    (tmp_path / "health-HR-202612.csv").write_text(
+        "time,pc,kind,severity,item,detail\n" + recent + ",HR,disk_space,critical,C:,only 3% free\n", "utf-8")
+    (tmp_path / "pc-OK.json").write_text(json.dumps({"hostname": "OK", "ip": "192.168.0.30", "agent": "2.5.2"}), "utf-8")
+    rows = {r["pc"]: r for r in EP.live_pcs(str(tmp_path))}
+    assert rows["HR"]["worst"] == "critical"     # has a current problem -> Critical in both
+    assert rows["OK"]["worst"] == "ok"           # no problem -> not flagged (PC health is empty for it too)
+    issues = {i["pc"] for i in PH.rows_to_issues(EP.read_health(str(tmp_path), since_days=30))}
+    assert "HR" in issues and "OK" not in issues  # exactly matches Live PCs

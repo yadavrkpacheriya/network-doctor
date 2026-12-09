@@ -1,3 +1,12 @@
+## Network Doctor 7.48
+
+### Live PCs state now matches the PC health tab
+
+If the "PC health" tab shows no problem for a PC, Live PCs no longer shows that PC as Critical or Low. Both views
+now read the same health data the same way (newest problem per type, ignoring stale ones older than 3 days), so a
+PC that is healthy in one view is healthy in the other. Real breaches and containment still always surface in
+Live PCs with their reason, as before.
+
 ## Network Doctor 7.47
 
 ### Full system info per PC (total RAM/disk + usage, not just free %) and always-on collection

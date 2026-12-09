@@ -478,19 +478,47 @@ def live_pcs(folder, now=None):
     # these as 'warning'; capping them here fixes the display without waiting for the agent to update.
     HOUSEKEEPING = {"reboot", "windows_update", "no_restore_points", "no_shadow_copies",
                     "crashes", "disk_errors"}
-    for h in read_health(folder, since_days=2, now=now):
-        pc = (h.get("pc") or "").upper()
+    # Use the SAME "current problem" logic as the PC-health tab, so the two views never disagree (Rakesh, 9 Dec:
+    # "if PC health has no issues, why does Live PCs show Critical?"). rows_to_issues collapses each problem to
+    # its NEWEST row and marks whether it's still current - so a problem that was fixed, or an old one-off, no
+    # longer keeps a PC red here either. The State column now reflects exactly what PC health lists.
+    try:
+        import nd_pchealth as _PH
+        issues = _PH.rows_to_issues(read_health(folder, since_days=30, now=now), now=now)
+    except Exception:  # noqa: BLE001
+        issues = []
+    for g in issues:
+        pc = (g.get("pc") or "").upper()
         if pc not in rows:
             continue
-        sev = (h.get("severity") or "").lower()
-        kind = (h.get("kind") or "").lower()
+        if not g.get("current"):          # an old/resolved problem must not keep the PC flagged
+            continue
+        sev = (g.get("sev") or "").lower()
+        kind = (g.get("kind") or "").lower()
         if kind in HOUSEKEEPING and order.get(sev, 0) > order["note"]:
             sev = "note"
         if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
             rows[pc]["worst"] = sev
         if sev in ("warning", "critical") and len(rows[pc]["findings"]) < 6:
-            rows[pc]["findings"].append({"when": h.get("when"), "sev": sev,
-                                         "item": h.get("item", ""), "detail": h.get("detail", "")})
+            rows[pc]["findings"].append({"when": g.get("when", ""), "sev": sev,
+                                         "item": g.get("item", ""), "detail": g.get("detail", "")})
+    # Breach/containment rows are the most important findings and must ALWAYS show in Live PCs, even though
+    # rows_to_issues (the health-problem list) doesn't treat them as ordinary health items. Add them directly so
+    # a contained/breached PC still shows Critical with its reason (and matches why it's flagged).
+    BREACH_KINDS = {"contained", "rogue_program", "breach", "rogue", "malware"}
+    for h in read_health(folder, since_days=3, now=now):
+        pc = (h.get("pc") or "").upper()
+        if pc not in rows:
+            continue
+        kind = (h.get("kind") or "").lower()
+        sev = (h.get("severity") or "").lower()
+        if kind in BREACH_KINDS and sev in ("warning", "critical"):
+            if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
+                rows[pc]["worst"] = sev
+            if len(rows[pc]["findings"]) < 6 and not any(
+                    f.get("item") == h.get("item", "") for f in rows[pc]["findings"]):
+                rows[pc]["findings"].append({"when": h.get("when", ""), "sev": sev,
+                                             "item": h.get("item", ""), "detail": h.get("detail", "")})
     for c in contained_pcs(folder, now=now):
         pc = (c.get("pc") or "").upper()
         if pc in rows:
