@@ -23,7 +23,8 @@ dependencies:
   # >=19 so its Linux transitive dep uses the newer dbus (^0.8), avoiding a conflict with network_info_plus
   # (which needs dbus ^0.8.0 via nm). CI runs Flutter stable, so the resolver pulls a current compatible build.
   flutter_local_notifications: ">=19.0.0 <24.0.0"
-  workmanager: ^0.5.2
+  # 0.10+ supports the current Flutter Android embedding (0.5.x used the removed v1 plugin API and won't compile).
+  workmanager: ">=0.10.0 <0.11.0"
 
 dev_dependencies:
   flutter_lints: ^6.0.0

@@ -104,7 +104,7 @@ class NotifyService {
       await Workmanager().registerPeriodicTask(_bgTask, _bgTask,
           frequency: const Duration(minutes: 15),
           constraints: Constraints(networkType: NetworkType.connected),
-          existingWorkPolicy: ExistingWorkPolicy.keep);
+          existingWorkPolicy: ExistingPeriodicWorkPolicy.keep);
     } catch (_) {}
   }
 
