@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.45"
+VERSION = "7.46"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7269,6 +7269,26 @@ class App(tk.Tk):
         self._save_settings()
         self._ensure_share()
 
+    def _ensure_phone_firewall(self):
+        """Make sure Windows Firewall allows the phone app to reach this PC (TCP 8787 + UDP discovery, from the
+        local subnet only). Idempotent and self-healing: run on every share start, so the phone keeps working
+        even after the firewall is turned back on or the rule is removed. Needs admin; silent best-effort."""
+        if not core.IS_WIN or not core.is_admin():
+            return
+        name = "Network Doctor phone link"
+        try:
+            have = name in core.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"], 10)
+            if not have:
+                core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
+                          "action=allow", "protocol=TCP", f"localport={SH.HTTP_PORT}", "remoteip=localsubnet"], 10)
+                core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name} discovery", "dir=in",
+                          "action=allow", "protocol=UDP", f"localport={SH.DISCOVERY_PORT}", "remoteip=localsubnet"], 10)
+                self.q.put(("call", lambda: self._log_event(
+                    "info", "Opened Windows Firewall for the phone app (TCP %s) so it can connect on the office "
+                            "network." % SH.HTTP_PORT, "Phone link")))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _telemetry_toggle(self):
         if self.telemetry.locked:
             self.var_telemetry.set(True)  # locked: the checkbox cannot turn this off, only "Unlock" can
@@ -7389,13 +7409,13 @@ class App(tk.Tk):
                     self.var_share.set(False)
                 messagebox.showerror(APP, "Phone link / PC reports could not start: " + (self.share.error or "?"))
                 self.share = None
-            elif core.IS_WIN and core.is_admin():
-                name = "Network Doctor phone link"
-                if name not in core.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"], 10):
-                    core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
-                              "action=allow", "protocol=TCP", f"localport={SH.HTTP_PORT}", "remoteip=localsubnet"], 10)
-                    core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name} discovery", "dir=in",
-                              "action=allow", "protocol=UDP", f"localport={SH.DISCOVERY_PORT}", "remoteip=localsubnet"], 10)
+            else:
+                # Make sure Windows Firewall lets the phone reach us. This runs EVERY time the share is (re)started,
+                # not just once - because the firewall can be turned back on later (our own Fix-Security does that)
+                # or the rule removed, which left the phone unable to connect even on the office Wi-Fi (Rakesh,
+                # 9 Dec). Off the UI thread so a slow netsh never freezes the app.
+                import threading
+                threading.Thread(target=self._ensure_phone_firewall, daemon=True).start()
         elif not need and self.share:
             self.share.stop()
             self.share = None

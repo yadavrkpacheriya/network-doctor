@@ -1,3 +1,12 @@
+## Network Doctor 7.46
+
+### Fixed: phone couldn't connect to the PC on the office Wi-Fi
+
+The phone was falling back to "last-known data" even on the office network because Windows Firewall was blocking
+the phone-link port (which could happen after the firewall was turned back on, e.g. by the security fix). The PC
+app now re-opens the firewall for the phone (TCP 8787, local subnet only) every time the phone link starts, and
+heals it if the rule was removed - so the phone connects live again.
+
 ## Network Doctor 7.45
 
 ### Fixed: a phone was raising a false "Office NVR not answering" alert
