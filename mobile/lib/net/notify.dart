@@ -33,7 +33,7 @@ Future<void> _ensureInited() async {
   if (_inited) return;
   const android = AndroidInitializationSettings('@mipmap/ic_launcher');
   const ios = DarwinInitializationSettings();
-  await _plugin.initialize(settings: const InitializationSettings(android: android, iOS: ios));
+  await _plugin.initialize(const InitializationSettings(android: android, iOS: ios));
   _inited = true;
 }
 
@@ -46,10 +46,7 @@ Future<void> _show(String title, String body) async {
     iOS: DarwinNotificationDetails(),
   );
   await _plugin.show(
-      id: DateTime.now().millisecondsSinceEpoch ~/ 1000 & 0x7fffffff,
-      title: title,
-      body: body,
-      notificationDetails: details);
+      DateTime.now().millisecondsSinceEpoch ~/ 1000 & 0x7fffffff, title, body, details);
 }
 
 /// Pull any alerts newer than [since] from the ntfy topic (poll mode). Returns the newest timestamp seen.
