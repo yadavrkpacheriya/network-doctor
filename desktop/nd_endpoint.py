@@ -450,6 +450,14 @@ def live_pcs(folder, now=None):
                     "os": str(d.get("os") or d.get("windows") or hw.get("os_name") or "")[:40],
                     "cpu": _blank(cpu), "ram": _blank(ram), "disk": _blank(disk),
                     "uptime": _blank(uptime),
+                    # Full specs + usage (Rakesh, 9 Dec: show TOTAL and USED, not just free %). The agent already
+                    # reports these in hw.*; surface them so the detail pane can show "12.4 of 16 GB used" etc.
+                    "cpu_name": str(hw.get("cpu") or "")[:60],
+                    "ram_gb": hw.get("ram_gb"), "mem_used_pct": _blank(mem_used),
+                    "disk_gb": hw.get("disk_gb"), "disk_free_gb": hw.get("disk_free_gb"),
+                    "os_version": str(hw.get("os_version") or ""),
+                    "model": (str(hw.get("maker") or "") + " " + str(hw.get("model") or "")).strip(),
+                    "serial": str(hw.get("serial") or ""),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
     # freshness from the pc-*.json file mtime
     for path in _files(folder, "pc-*.json"):

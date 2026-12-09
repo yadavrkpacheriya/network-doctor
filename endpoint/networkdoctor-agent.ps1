@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.5.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.5.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1984,7 +1984,7 @@ Send-Passkey 720    # who asked this PC for a website passkey while the agent wa
 # Startup is a QUICK pass only (2.3.14): the light health read, never the deep scans. The heavy work
 # (full file scan, DISM, deep rogue hunt) only runs when the user asks for a Full scan from the PC or phone,
 # or on the weekly idle tidy-up - never automatically at every logon/update, which is what froze the PCs.
-if (-not (Pc-Is-Busy)) { [void](Get-PcHealth) }   # light: drivers, disk %, pending reboot
+[void](Get-PcHealth)   # at startup: drivers, disk %, pending reboot - always, so the health tab fills right away
 Write-SelfReport    # and leave a full report the app and the phone can fetch (2.3.0)
 Write-FullReport -Force   # 2.3.2: append this run to the one cumulative NetworkDoctor-<PC>.txt
 Sync-Http           # hand everything written so far to the Network Doctor app (second way home, see above)
@@ -2033,13 +2033,13 @@ while ($true) {
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
-    if ($tick % 7200 -eq 0 -and -not (Pc-Is-Busy)) { [void](Get-PcHealth) }  # every ~6 h, if PC not busy: drivers, disk, memory, backups
+    if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
-    if ($tick % 600 -eq 0 -and -not (Pc-Is-Busy)) { Write-UsageData } # ~30 min, if PC not busy: apps + browser history for the usage/productivity report
+    if ($tick % 600 -eq 0) { Write-UsageData }       # every ~30 min: apps + browser history - ALWAYS, busy or free (Rakesh, 9 Dec). Light + background priority.
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

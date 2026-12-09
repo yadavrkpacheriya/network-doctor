@@ -1,3 +1,16 @@
+## Network Doctor 7.47
+
+### Full system info per PC (total RAM/disk + usage, not just free %) and always-on collection
+
+Click a PC in Live PCs and you now see its full specs and usage: total RAM with how much is used (e.g. "62% used,
+9.9 of 16 GB"), total disk with used/free GB, CPU model and load, Windows version, model and serial - not just
+the free percentages. The agent now collects health and the apps/browser-history report on a regular schedule
+regardless of whether the PC is busy or free (every ~30 min for usage, hourly for health), so the data keeps
+coming in during work hours instead of only when a PC is idle.
+
+Note: the "PC health" tab lists only PROBLEMS (low disk, bad driver, pending restart) - a healthy PC shows
+nothing there, which is correct. The full specs are in Live PCs, per PC.
+
 ## Network Doctor 7.46
 
 ### Fixed: phone couldn't connect to the PC on the office Wi-Fi

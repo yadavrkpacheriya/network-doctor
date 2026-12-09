@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.46"
+VERSION = "7.47"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1168,6 +1168,34 @@ class App(tk.Tk):
             return
         lines = ["%s  (%s)   agent %s   %s" % (r["pc"], r.get("ip", "?"), r.get("agent", "?"), r.get("os", "")),
                  "Last report: %s    Uptime: %s" % (r.get("last", "-") or "-", r.get("uptime", "-") or "-"), ""]
+        # System info with TOTALS and USAGE, not just free % (Rakesh, 9 Dec).
+        def _gb(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+        sys_lines = []
+        if r.get("model") or r.get("cpu_name"):
+            sys_lines.append("System: %s   %s" % (r.get("model", ""), r.get("cpu_name", "")))
+        rg, mu = _gb(r.get("ram_gb")), r.get("mem_used_pct")
+        if rg:
+            used = (" - %d%% used (%.1f of %.1f GB)" % (int(float(mu)), rg * float(mu) / 100, rg)) if str(mu).replace(".", "").isdigit() else ""
+            sys_lines.append("RAM: %.1f GB total%s" % (rg, used))
+        dg, df = _gb(r.get("disk_gb")), _gb(r.get("disk_free_gb"))
+        if dg:
+            if df is not None:
+                sys_lines.append("Disk C:  %.0f GB total - %.0f GB used, %.0f GB free (%d%% free)"
+                                 % (dg, dg - df, df, round(100 * df / dg) if dg else 0))
+            else:
+                sys_lines.append("Disk C:  %.0f GB total" % dg)
+        if str(r.get("cpu", "")).replace(".", "").isdigit():
+            sys_lines.append("CPU load now: %s%%" % r.get("cpu"))
+        if r.get("os_version"):
+            sys_lines.append("Windows: %s (%s)" % (r.get("os", ""), r.get("os_version", "")))
+        if r.get("serial"):
+            sys_lines.append("Serial: %s" % r.get("serial"))
+        if sys_lines:
+            lines += sys_lines + [""]
         if r.get("contained"):
             lines.append("** This PC is auto-contained (%s). Use the buttons below. **"
                          % ("internet blocked" if r["contained"] == "full" else "only the bad address blocked"))

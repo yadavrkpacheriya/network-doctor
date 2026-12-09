@@ -105,7 +105,7 @@ class AgentScript(unittest.TestCase):
                     "if ($tick % 600 -eq 0) { Invoke-AutoCare }",
                     # 2.3.14: the 6-hourly health pass only runs when the PC is NOT busy - the unconditional
                     # version was part of what made every PC slow and hang (Rakesh, 3 Dec).
-                    "if ($tick % 7200 -eq 0 -and -not (Pc-Is-Busy)) { [void](Get-PcHealth) }",
+                    "if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }",   # 9 Dec: hourly, always (busy or free)
                     "(conn|leak|auth|key|health)"):
             self.assertIn(bit, self.AGENT, bit)
 
