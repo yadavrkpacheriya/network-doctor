@@ -20,11 +20,13 @@ dependencies:
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
   permission_handler: ^11.3.1
-  # >=19 so its Linux transitive dep uses the newer dbus (^0.8), avoiding a conflict with network_info_plus
-  # (which needs dbus ^0.8.0 via nm). CI runs Flutter stable, so the resolver pulls a current compatible build.
-  flutter_local_notifications: ">=19.0.0 <24.0.0"
+  # PINNED (not an open range): v19 fixes the dbus conflict with network_info_plus (which needs dbus ^0.8 via
+  # nm), and 19.4.2's requirements are known and ALL satisfied here - compileSdk >=35 (we pin 37), AGP >=8.6
+  # (we have 9.1.1), core library desugaring (enabled), Flutter >=3.22. An open ">=19" range pulled the very
+  # latest (v22+), which demanded compileSdk 37 + a newer toolchain and kept breaking the build.
+  flutter_local_notifications: 19.4.2
   # 0.10+ supports the current Flutter Android embedding (0.5.x used the removed v1 plugin API and won't compile).
-  workmanager: ">=0.10.0 <0.11.0"
+  workmanager: 0.10.10
 
 dev_dependencies:
   flutter_lints: ^6.0.0

@@ -49,6 +49,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // flutter_local_notifications 19.x with desugaring can exceed the 64k method limit on older devices.
+        multiDexEnabled = true
     }
 
     buildTypes {
