@@ -28,6 +28,13 @@ dependencies:
   # 0.10+ supports the current Flutter Android embedding (0.5.x used the removed v1 plugin API and won't compile).
   workmanager: 0.10.10
 
+# flutter_local_notifications (via flutter_local_notifications_linux) wants dbus ^0.7, but network_info_plus
+# (via nm) wants dbus ^0.8 - an unresolvable clash. Force one dbus for the whole tree. This only affects the
+# Linux desktop code path, which never runs on Android/iOS (it's tree-shaken out of the phone build), so
+# pinning its dbus is harmless here and lets both packages coexist.
+dependency_overrides:
+  dbus: ^0.8.0
+
 dev_dependencies:
   flutter_lints: ^6.0.0
   flutter_test:
