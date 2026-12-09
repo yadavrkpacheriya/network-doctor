@@ -1,3 +1,14 @@
+## Network Doctor 7.40
+
+### Phone VPN - reach the office from anywhere without the PC or Tailscale
+
+New in Setup: **"Set up phone VPN"**. It configures a secure L2TP/IPsec VPN on the router so your phone connects
+straight to the office over your fixed public internet IP - no Tailscale and no PC needed. It's done the
+hacker-safe way: only the encrypted VPN is reachable from the internet (never the router's admin page or the raw
+API), and connecting needs both a secret key and a VPN password. The app generates strong credentials and shows
+you the connection details once to enter on your phone. After connecting, the phone can scan, fix and quarantine
+over the router exactly as on office Wi-Fi - even with your PC switched off. "Turn off VPN" removes it cleanly.
+
 ## Network Doctor 7.39
 
 ### No more false "Router configuration changed" alerts for the app's own changes

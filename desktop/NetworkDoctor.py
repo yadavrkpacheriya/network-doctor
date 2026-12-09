@@ -80,7 +80,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.39"
+VERSION = "7.40"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2433,6 +2433,18 @@ class App(tk.Tk):
                           "must stay on for remote access to work.", foreground="#667085", wraplength=1100,
                   justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         self.after(800, self._remote_access_refresh)
+        # Direct VPN to the office over the fixed public IP - no Tailscale, no PC (Rakesh, 9 Dec). Sets up an
+        # L2TP/IPsec VPN on the router the hacker-safe way and shows the phone connection details once.
+        vp = nd_tabs.section_card(f, "Phone VPN - connect from anywhere without the PC (fixed public IP)", "#7c3aed")
+        ttk.Button(vp, text="Set up phone VPN", command=self._vpn_setup).pack(side="left")
+        ttk.Button(vp, text="Turn off VPN", command=self._vpn_undo).pack(side="left", padx=6)
+        ttk.Button(vp, text="How it works", command=self._vpn_help).pack(side="right")
+        ttk.Label(f, text="Sets up a secure L2TP/IPsec VPN on the router so your phone connects straight to the "
+                          "office over your fixed public internet IP - no Tailscale and no PC needed. Only the "
+                          "encrypted VPN is exposed (never the router's admin or the raw API), and the tunnel "
+                          "needs both a secret key and a VPN password. After connecting, the phone can scan, fix "
+                          "and quarantine over the router exactly as on office Wi-Fi.", foreground="#667085",
+                  wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # Owner Pro activation: set your email + a secret once, then sign in on the phone to turn on Pro
         # (which enables remote access from anywhere). This is the owner-only unlock for your own build.
         ow = nd_tabs.section_card(f, "Pro / owner sign-in (unlocks remote access from your phone)", "#047857")
@@ -8094,6 +8106,110 @@ class App(tk.Tk):
                 self.var_remote_info.set("off - press the button to turn it on")
         except Exception:  # noqa: BLE001
             self.var_remote_info.set("off")
+
+    def _vpn_help(self):
+        from tkinter import messagebox
+        messagebox.showinfo(APP,
+            "Phone VPN lets your phone connect straight to the office from anywhere over your fixed public "
+            "internet IP - no Tailscale and no PC needed.\n\n"
+            "It sets up an L2TP/IPsec VPN on the router the safe way: only the encrypted VPN is reachable from "
+            "the internet (never the router's admin page or the raw API), and connecting needs BOTH a secret key "
+            "and a VPN password.\n\n"
+            "1. Press 'Set up phone VPN'. The app configures the router and shows you the connection details "
+            "ONCE (public IP, secret key, user, password) - write them down.\n"
+            "2. On the phone: Settings > VPN > Add > type L2TP/IPsec PSK, put in those details.\n"
+            "3. Turn the VPN on when you're outside; the Network Doctor app then works as if on office Wi-Fi.\n\n"
+            "Keep the details safe - anyone with them could reach your office network.")
+
+    def _vpn_setup(self):
+        """Set up the L2TP/IPsec VPN on the router and show the phone connection details once. The app GENERATES
+        strong random credentials (not real user passwords) and the user types them into the phone's VPN settings
+        themselves. Needs the router login saved. Runs off the UI thread."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Set up a phone VPN on the router?\n\nThis lets your phone reach the office from anywhere over "
+                "your fixed public IP, with no PC needed. Only the encrypted VPN is exposed - the router admin "
+                "and API stay closed. You'll get the connection details to enter on your phone once.\n\n"
+                "This needs the router login saved in Setup. Continue?"):
+            return
+        import secrets
+        user = "ndphone"
+        pw = secrets.token_urlsafe(14)
+        psk = secrets.token_urlsafe(20)
+        self.var_remote_info.set("")
+
+        def work():
+            import nd_routeros as RO
+            msg, ok, pub = "", False, ""
+            try:
+                c = RO.from_settings(self._settings(), self.gw)
+                if not c:
+                    msg = "No router login saved. Add it in Setup (router user + password), then try again."
+                else:
+                    with c:
+                        err = c.setup_l2tp_vpn(user, pw, psk)
+                        # the router's public (WAN/PPPoE) address, for the phone's VPN "server" field
+                        try:
+                            pub = c.public_ip() if hasattr(c, "public_ip") else ""
+                        except Exception:  # noqa: BLE001
+                            pub = ""
+                    if err:
+                        msg = "The router refused the VPN setup: %s\n\n(The router login may need write+policy " \
+                              "rights.)" % err
+                    else:
+                        ok = True
+                        self._rebaseline_config_async("phone VPN setup")
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not set up the VPN: %s" % e
+
+            def done():
+                if ok:
+                    server = pub or "your office public IP (ask your ISP, or see the router's WAN address)"
+                    messagebox.showinfo(APP,
+                        "Phone VPN is ON. Enter these on your phone once (Settings > VPN > Add, type "
+                        "'L2TP/IPsec PSK'):\n\n"
+                        "  Server address:  %s\n"
+                        "  Type:            L2TP/IPsec PSK\n"
+                        "  IPsec pre-shared key:  %s\n"
+                        "  Username:        %s\n"
+                        "  Password:        %s\n\n"
+                        "Write these down now - they are shown once. Keep them safe; anyone with them can reach "
+                        "your office network. Turn the VPN on when you're outside, then open Network Doctor." %
+                        (server, psk, user, pw))
+                    self._log_event("info", "Set up the phone L2TP/IPsec VPN on the router (user %s)." % user, "VPN")
+                else:
+                    messagebox.showwarning(APP, msg)
+            self.q.put(("call", done))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _vpn_undo(self):
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Turn off the phone VPN?\n\nThis removes the VPN from the router. Your "
+                                   "phone will no longer be able to connect from outside over the public IP "
+                                   "(Tailscale remote access, if set up, still works)."):
+            return
+
+        def work():
+            import nd_routeros as RO
+            msg = "Could not turn off the VPN."
+            try:
+                c = RO.from_settings(self._settings(), self.gw)
+                if not c:
+                    msg = "No router login saved."
+                else:
+                    with c:
+                        err = c.undo_l2tp_vpn()
+                    msg = "The router refused: %s" % err if err else "Phone VPN turned off."
+                    if not err:
+                        self._rebaseline_config_async("phone VPN removed")
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not turn off the VPN: %s" % e
+            self.q.put(("call", lambda: messagebox.showinfo(APP, msg)))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _remote_access_help(self):
         from tkinter import messagebox

@@ -531,3 +531,52 @@ class ReserveIpPinsAPcToAFixedAddress(unittest.TestCase):
     def test_needs_a_mac_and_ip(self):
         r = self._router([])
         self.assertFalse(r.reserve_ip("", "192.168.0.70")["ok"])
+
+
+class L2tpVpnSetupIsSafeAndReversible(unittest.TestCase):
+    """9 Dec: phone connects to the office over the fixed public IP via L2TP/IPsec VPN - no Tailscale, no PC.
+    The setup must be hacker-safe (encrypted VPN only, needs PSK+password) and fully reversible by comment."""
+
+    def _router(self):
+        import nd_routeros as RO
+
+        class FakeRouter(RO.RouterOS):
+            def __init__(self):
+                self.scripts = []
+                self._addrs = [{"interface": "pppoe-out1", "address": "103.42.10.5/32"},
+                               {"interface": "bridge", "address": "192.168.0.1/24"}]
+
+            def run_script(self, source, name="netdoctor-run"):
+                self.scripts.append(source)
+                return ""   # success
+
+            def cmd(self, path, **kw):
+                if path.endswith("/address/print"):
+                    return self._addrs
+                return []
+
+        return FakeRouter()
+
+    def test_setup_builds_a_safe_l2tp_ipsec_script(self):
+        r = self._router()
+        err = r.setup_l2tp_vpn("ndphone", "pw-secret", "psk-secret")
+        self.assertEqual(err, "")
+        s = r.scripts[0]
+        self.assertIn("l2tp-server server set enabled=yes", s)
+        self.assertIn("use-ipsec=required", s)          # encryption required - not plain L2TP
+        self.assertIn("ipsec-secret=", s)               # needs the pre-shared key
+        self.assertIn("ND VPN", s)                      # tagged -> reversible + excluded from config-change watch
+        self.assertIn("dst-port=500,4500,1701", s)      # only the VPN ports opened on input
+        self.assertNotIn("api", s.lower())              # never opens the raw API/admin
+
+    def test_undo_removes_everything_by_comment(self):
+        r = self._router()
+        r.undo_l2tp_vpn()
+        s = r.scripts[0]
+        self.assertIn("l2tp-server server set enabled=no", s)
+        self.assertIn('find comment=$cmt', s)           # removes exactly the app's own VPN objects
+        self.assertIn("ND VPN", s)
+
+    def test_public_ip_prefers_the_pppoe_wan_address(self):
+        r = self._router()
+        self.assertEqual(r.public_ip(), "103.42.10.5")   # the public PPPoE address, not the LAN 192.168.0.1

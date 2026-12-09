@@ -463,6 +463,77 @@ class RouterOS:
                 self.talk(["/system/script/remove", "=.id=" + x[".id"]], check=False)
         return err
 
+    def setup_l2tp_vpn(self, user, password, psk, pool="192.168.89.2-192.168.89.20"):
+        """Set up an L2TP/IPsec VPN on the router (RouterOS 6.49, space-path syntax) so the phone can reach the
+        office DIRECTLY over the fixed public IP - no Tailscale, no PC (Rakesh, 9 Dec). Done the hacker-safe way:
+        the raw API/WinBox ports are NOT exposed; only the encrypted L2TP/IPsec ports are, and the tunnel needs
+        BOTH the pre-shared key AND the VPN user+password. Every object carries an "ND VPN" comment so it is
+        reversible (undo_l2tp_vpn) and excluded from the config-change watch. Idempotent-ish: re-running updates
+        the secret/user rather than duplicating. Returns the router's error text, or '' on success.
+
+        Caller generates `psk`/`password` as strong random strings and shows them to the user ONCE for the phone;
+        the app never stores the plain PSK on the router beyond what RouterOS needs."""
+        # RouterOS 6: /ip pool, /ppp profile, /ppp secret, /interface l2tp-server server, /ip ipsec peer + policy,
+        # and a firewall rule to accept the VPN ports on the WAN. make-before-break: add pool/profile first.
+        src = (
+            ':local cmt "ND VPN";'
+            # address pool the VPN clients get
+            ':if ([:len [/ip pool find name="nd-vpn-pool"]]=0) do={/ip pool add name="nd-vpn-pool" ranges=' + pool + '};'
+            # a PPP profile that routes the client onto the LAN, local address = the router
+            ':if ([:len [/ppp profile find name="nd-vpn"]]=0) do={/ppp profile add name="nd-vpn" '
+            'local-address=' + (getattr(self, "gw", None) or "192.168.0.1") + ' remote-address=nd-vpn-pool change-tcp-mss=yes '
+            'comment=$cmt};'
+            # the VPN user (update if it exists)
+            ':if ([:len [/ppp secret find name=' + ros_quote(user) + ']]>0) do={'
+            '/ppp secret set [find name=' + ros_quote(user) + '] password=' + ros_quote(password) + ' profile=nd-vpn service=l2tp} '
+            'else={/ppp secret add name=' + ros_quote(user) + ' password=' + ros_quote(password) + ' profile=nd-vpn '
+            'service=l2tp comment=$cmt};'
+            # turn on the L2TP server, require IPsec with our PSK
+            '/interface l2tp-server server set enabled=yes use-ipsec=required ipsec-secret=' + ros_quote(psk) + ' '
+            'default-profile=nd-vpn;'
+            # IPsec: allow the standard L2TP/IPsec policy template
+            ':if ([:len [/ip ipsec peer find comment=$cmt]]=0) do={/ip ipsec peer add comment=$cmt passive=yes '
+            'exchange-mode=main-l2tp send-initial-contact=yes} ;'
+            # firewall: accept the VPN ports on the WAN input chain (place BEFORE any drop). UDP 500/4500/1701 + ESP.
+            ':if ([:len [/ip firewall filter find comment=$cmt]]=0) do={'
+            '/ip firewall filter add chain=input protocol=udp dst-port=500,4500,1701 action=accept comment=$cmt '
+            'place-before=0; '
+            '/ip firewall filter add chain=input protocol=ipsec-esp action=accept comment=$cmt place-before=0};'
+        )
+        return self.run_script(src)
+
+    def public_ip(self):
+        """The router's public WAN address, for the phone's VPN 'server' field. Reads the PPPoE interface's
+        address first (Rakesh's WAN is PPPoE), then any non-private /ip address. '' if none found."""
+        try:
+            # PPPoE client gets its public IP as a /32 'local-address' on the pppoe-out interface
+            for a in self.cmd("/ip/address/print"):
+                ifc = (a.get("interface") or "").lower()
+                addr = (a.get("address") or "").split("/")[0]
+                if "pppoe" in ifc and addr and not addr.startswith(("10.", "192.168.", "172.")):
+                    return addr
+            for a in self.cmd("/ip/address/print"):
+                addr = (a.get("address") or "").split("/")[0]
+                if addr and not addr.startswith(("10.", "192.168.", "172.", "127.", "169.254.")):
+                    return addr
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    def undo_l2tp_vpn(self):
+        """Remove everything setup_l2tp_vpn added (by the "ND VPN" comment) and disable the L2TP server. Reversible
+        and safe: touches only the app's own VPN objects, nothing of the ISP/default config."""
+        src = (
+            ':local cmt "ND VPN";'
+            '/interface l2tp-server server set enabled=no use-ipsec=no;'
+            ':foreach i in=[/ip firewall filter find comment=$cmt] do={/ip firewall filter remove $i};'
+            ':foreach i in=[/ip ipsec peer find comment=$cmt] do={/ip ipsec peer remove $i};'
+            ':foreach i in=[/ppp secret find comment=$cmt] do={/ppp secret remove $i};'
+            ':foreach i in=[/ppp profile find name="nd-vpn"] do={/ppp profile remove $i};'
+            ':foreach i in=[/ip pool find name="nd-vpn-pool"] do={/ip pool remove $i};'
+        )
+        return self.run_script(src)
+
     def run_cli(self, command):
         """Runs one terminal command and returns its text output (RouterOS 7: as-string; 6: through a file)."""
         command = bounded(command)
