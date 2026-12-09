@@ -6,6 +6,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../net/pc_link.dart';
+import '../net/notify.dart';
 import 'common.dart';
 import 'pc_actions.dart' show runOnPc;
 
@@ -690,12 +691,18 @@ class _PushSetupCardState extends State<_PushSetupCard> {
 
   Future<void> _subscribe() async {
     if (_topic.isEmpty) return;
-    // Deep-link into the ntfy Android app's subscribe screen; if not installed, send to its Play Store page.
-    final ntfyApp = Uri.parse('ntfy://ntfy.sh/$_topic');
-    final store = Uri.parse('https://play.google.com/store/apps/details?id=io.heckel.ntfy');
-    if (!await launchUrl(ntfyApp, mode: LaunchMode.externalApplication)) {
-      await launchUrl(store, mode: LaunchMode.externalApplication);
+    // No second app needed any more (Rakesh, 9 Dec: ntfy app wouldn't install): Network Doctor receives the
+    // alerts itself. Starting the service asks for notification permission and begins listening.
+    await NotifyService.start(_topic);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Notifications turned on in this app - no other app needed.')));
     }
+  }
+
+  Future<void> _testLocal() async {
+    // A LOCAL test that proves notifications are allowed on this phone, without depending on the PC or network.
+    await NotifyService.testLocal();
   }
 
   @override
@@ -712,9 +719,10 @@ class _PushSetupCardState extends State<_PushSetupCard> {
           ]),
           const SizedBox(height: 4),
           const Text(
-            'Get a notification on this phone - even when the app is closed - for serious alerts (a security '
-            'breach, the internet or router going down) and when a fix needs your approval. Uses the free ntfy '
-            'app to deliver in the background, so it works even when Network Doctor is not open.',
+            'Get a notification on this phone for serious alerts (a security breach, the internet or router '
+            'going down) and when a fix needs your approval. No other app needed - Network Doctor shows them '
+            'itself. Instant while the app is open; when it is closed, it checks every ~15 minutes in the '
+            'background (Android limits how often a closed app can run).',
             style: TextStyle(fontSize: 12, color: Colors.grey),
           ),
           const SizedBox(height: 8),
@@ -730,18 +738,18 @@ class _PushSetupCardState extends State<_PushSetupCard> {
             Wrap(spacing: 8, children: [
               FilledButton.icon(
                 onPressed: _busy ? null : _subscribe,
-                icon: const Icon(Icons.open_in_new, size: 18),
-                label: const Text('Subscribe in ntfy app'),
+                icon: const Icon(Icons.notifications_active, size: 18),
+                label: const Text('Turn on notifications'),
               ),
               OutlinedButton.icon(
-                onPressed: _busy ? null : () => copyText(context, _topic),
-                icon: const Icon(Icons.copy, size: 18),
-                label: const Text('Copy topic'),
+                onPressed: _busy ? null : _testLocal,
+                icon: const Icon(Icons.notification_add, size: 18),
+                label: const Text('Test notification'),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : () => _setup(test: true),
-                icon: const Icon(Icons.send, size: 18),
-                label: const Text('Send test'),
+                icon: const Icon(Icons.wifi_tethering, size: 18),
+                label: const Text('Test from PC'),
               ),
             ]),
             const SizedBox(height: 4),

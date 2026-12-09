@@ -4,8 +4,12 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:workmanager/workmanager.dart';
+
 import 'net/telemetry.dart';
 import 'net/update.dart';
+import 'net/notify.dart';
 
 import 'screens/about_screen.dart';
 import 'screens/pc_screen.dart';
@@ -35,6 +39,14 @@ void main() async {
     Telemetry.instance.noteError('async', error, stack);
     return false; // still let the platform's own default handling happen
   };
+  // In-app notifications (no second app, no Firebase): start the background poller + live stream for the ntfy
+  // topic the PC pushes serious alerts to. Best-effort - never block app start.
+  try {
+    await Workmanager().initialize(notifyCallbackDispatcher, isInDebugMode: false);
+    final p = await SharedPreferences.getInstance();
+    final topic = p.getString('push_topic') ?? '';
+    await NotifyService.start(topic);
+  } catch (_) {}
   runApp(const NetworkDoctorApp());
 }
 
