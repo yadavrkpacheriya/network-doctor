@@ -1,3 +1,14 @@
+## Network Doctor 7.53
+
+### Remote access without Tailscale - nothing to install on the phone
+
+A new one-click option on "This PC & Wi-Fi": "Remote access without Tailscale". It forwards a single port on your
+router straight to this PC, so the phone reaches the office from anywhere - no Tailscale, no VPN, and nothing to
+install or switch on. The phone picks up the public address by itself the next time it connects on office Wi-Fi,
+then works from outside too. It stays safe because the app always requires your phone's saved key, so the open
+port cannot be used without it, and the router admin, WinBox and API stay closed. Needs the router login saved in
+Setup and a fixed public IP. One button turns it off and removes the port-forward.
+
 ## Network Doctor 7.52
 
 ### Everything the PC app shows is now on the phone (phone app 1.58)

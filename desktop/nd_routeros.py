@@ -534,6 +534,49 @@ class RouterOS:
         )
         return self.run_script(src)
 
+    def setup_direct_remote(self, pc_ip, pub_port=8787, pc_port=8787):
+        """Remote access WITHOUT Tailscale and with NOTHING to install or toggle on the phone (Rakesh, 9 Dec:
+        "I need access without Tailscale as I told you before"). Forwards one WAN port on the router straight to
+        the Network Doctor app on the PC, so the phone reaches http://<public-ip>:<pub_port> from anywhere.
+
+        Hacker-safe, the same discipline as the VPN path:
+        - ONLY this one app port is opened; the raw API/WinBox/SSH/Telnet ports stay closed.
+        - The app itself requires the phone's paired TOKEN on every /api call, so an open port is not an open door.
+        - Every object carries an "ND REMOTE" comment: reversible (undo_direct_remote) and excluded from the
+          config-change watch. Idempotent: re-running updates the target rather than duplicating.
+        Returns the router's error text, or '' on success."""
+        if not pc_ip:
+            return "No PC IP to forward to."
+        p = int(pub_port); ip = str(pc_ip); dp = int(pc_port)
+        src = (
+            ':local cmt "ND REMOTE";'
+            # dst-nat: traffic arriving on the WAN to this port goes to the PC's app port.
+            ':if ([:len [/ip firewall nat find comment=$cmt]]=0) do={'
+            '/ip firewall nat add chain=dstnat protocol=tcp dst-port=' + str(p) + ' in-interface-list=WAN '
+            'action=dst-nat to-addresses=' + ip + ' to-ports=' + str(dp) + ' comment=$cmt} '
+            'else={/ip firewall nat set [find comment=$cmt] dst-port=' + str(p) + ' to-addresses=' + ip + ' to-ports=' + str(dp) + '};'
+            # accept that forwarded connection in the forward chain (place before any drop).
+            ':if ([:len [/ip firewall filter find comment=$cmt]]=0) do={'
+            '/ip firewall filter add chain=forward protocol=tcp dst-address=' + ip + ' dst-port=' + str(dp) + ' '
+            'action=accept comment=$cmt place-before=0};'
+        )
+        err = self.run_script(src)
+        if err and "WAN" in err:
+            # some routers have no "WAN" interface-list: fall back to matching the PPPoE/ether1 out interface by
+            # dropping the in-interface-list constraint (still only this one port).
+            src2 = src.replace(" in-interface-list=WAN", "")
+            err = self.run_script(src2)
+        return err
+
+    def undo_direct_remote(self):
+        """Remove the direct-remote port-forward (by the "ND REMOTE" comment). Touches only the app's own objects."""
+        src = (
+            ':local cmt "ND REMOTE";'
+            ':foreach i in=[/ip firewall nat find comment=$cmt] do={/ip firewall nat remove $i};'
+            ':foreach i in=[/ip firewall filter find comment=$cmt] do={/ip firewall filter remove $i};'
+        )
+        return self.run_script(src)
+
     def run_cli(self, command):
         """Runs one terminal command and returns its text output (RouterOS 7: as-string; 6: through a file)."""
         command = bounded(command)

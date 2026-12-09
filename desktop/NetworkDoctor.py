@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.52"
+VERSION = "7.53"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2534,6 +2534,19 @@ class App(tk.Tk):
                           "must stay on for remote access to work.", foreground="#667085", wraplength=1100,
                   justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         self.after(800, self._remote_access_refresh)
+        # Direct remote access WITHOUT Tailscale and with nothing on the phone (Rakesh, 9 Dec: "I need access
+        # without Tailscale as I told you before"). Forwards one router port to this PC; the phone adopts the
+        # public address by itself and connects from anywhere. The app's saved key is still required.
+        dr = nd_tabs.section_card(f, "Remote access without Tailscale (nothing to install on the phone)", "#b45309")
+        ttk.Button(dr, text="Turn on direct remote access", command=self._direct_remote_setup).pack(side="left")
+        ttk.Button(dr, text="Turn off", command=self._direct_remote_undo).pack(side="left", padx=6)
+        ttk.Label(f, text="The simplest way: this opens ONE port on your router straight to this PC, so the phone "
+                          "reaches the office from anywhere with no Tailscale, no VPN and nothing to switch on. It "
+                          "stays safe because the app always requires your phone's saved key - the open port can't "
+                          "be used without it, and the router admin and API stay closed. Needs the router login "
+                          "saved in Setup and a fixed public IP. The phone picks up the address automatically the "
+                          "next time it connects on office Wi-Fi.", foreground="#667085", wraplength=1100,
+                  justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # Direct VPN to the office over the fixed public IP - no Tailscale, no PC (Rakesh, 9 Dec). Sets up an
         # L2TP/IPsec VPN on the router the hacker-safe way and shows the phone connection details once.
         vp = nd_tabs.section_card(f, "Phone VPN - connect from anywhere without the PC (fixed public IP)", "#7c3aed")
@@ -8356,6 +8369,100 @@ class App(tk.Tk):
         import threading
         threading.Thread(target=work, daemon=True).start()
 
+    def _direct_remote_setup(self):
+        """Remote access WITHOUT Tailscale and with nothing to install or toggle on the phone (Rakesh, 9 Dec):
+        forward one router port straight to this PC's Network Doctor app, then save the public address so the phone
+        adopts it and connects from anywhere. The app's token stays required on every call, so the open port is not
+        an open door. Needs the router login saved. Runs off the UI thread."""
+        from tkinter import messagebox
+        port = SH.HTTP_PORT
+        if not messagebox.askyesno(APP,
+                "Turn on remote access WITHOUT Tailscale?\n\n"
+                "This forwards ONE port on your router (TCP %d) straight to this PC, so your phone reaches the "
+                "office from anywhere - no Tailscale, no VPN, nothing to install or switch on. It works because "
+                "the app always requires your phone's saved key, so the open port cannot be used without it; the "
+                "router admin, WinBox and API stay closed.\n\n"
+                "This needs the router login saved in Setup, and your office to have a fixed public IP. Continue?"
+                % port):
+            return
+        pc_ip = getattr(self, "lip", "") or ""
+        self.var_remote_info.set("")
+
+        def work():
+            import nd_routeros as RO
+            msg, ok, pub = "", False, ""
+            try:
+                c = RO.from_settings(self._settings(), self.gw)
+                if not c:
+                    msg = "No router login saved. Add it in Setup (router user + password), then try again."
+                else:
+                    with c:
+                        err = c.setup_direct_remote(pc_ip, pub_port=port, pc_port=port)
+                        try:
+                            pub = c.public_ip() if hasattr(c, "public_ip") else ""
+                        except Exception:  # noqa: BLE001
+                            pub = ""
+                    if err:
+                        msg = "The router refused the port-forward: %s\n\n(The router login may need write rights.)" % err
+                    else:
+                        ok = True
+                        if pub:
+                            addr = "http://%s:%d" % (pub, port)
+                            self._settings()["remote_addr"] = addr      # phone adopts this as its remote hint
+                            self._save_settings()
+                            self._rhint = None                          # clear the cache so the hint updates now
+                        self._rebaseline_config_async("direct remote access setup")
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not set up direct remote access: %s" % e
+
+            def done():
+                if ok:
+                    where = ("http://%s:%d" % (pub, port)) if pub else \
+                        ("http://<your office public IP>:%d (ask your ISP, or see the router's WAN address)" % port)
+                    messagebox.showinfo(APP,
+                        "Direct remote access is ON. Nothing to install on the phone.\n\n"
+                        "On office Wi-Fi, open Network Doctor on the phone once - it saves this address by itself:\n\n"
+                        "  %s\n\n"
+                        "After that, from anywhere (mobile data, home), just open the app - it connects over this "
+                        "address automatically. Keep this PC on with Network Doctor running. Your phone's saved key "
+                        "is still required, so no one else can get in." % where)
+                    self._log_event("info", "Turned on direct remote access (router port-forward TCP %d -> this PC)." % port, "Remote")
+                else:
+                    messagebox.showwarning(APP, msg)
+            self.q.put(("call", done))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _direct_remote_undo(self):
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Turn off direct remote access?\n\nThis removes the router port-forward, so "
+                                   "the phone can no longer reach the office from outside over the public IP."):
+            return
+
+        def work():
+            import nd_routeros as RO
+            msg, ok = "", False
+            try:
+                c = RO.from_settings(self._settings(), self.gw)
+                if c:
+                    with c:
+                        c.undo_direct_remote()
+                    ok = True
+                    self._settings()["remote_addr"] = ""
+                    self._save_settings()
+                    self._rhint = None
+                    self._rebaseline_config_async("direct remote access off")
+                else:
+                    msg = "No router login saved."
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not turn it off: %s" % e
+            self.q.put(("call", lambda: messagebox.showinfo(APP, "Direct remote access is off.") if ok
+                        else messagebox.showwarning(APP, msg)))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
     def _vpn_undo(self):
         from tkinter import messagebox
         if not messagebox.askyesno(APP, "Turn off the phone VPN?\n\nThis removes the VPN from the router. Your "
@@ -8452,13 +8559,24 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _remote_hint(self):
-        """A STABLE address the phone can use from outside the office: the PC's Tailscale IP plus the phone-link
-        port, when Tailscale is running. A Tailscale IP never changes (unlike a Cloudflare quick tunnel, whose
-        address dies when it restarts), so the phone can save it once and it keeps working. Cached for 5 minutes."""
+        """A STABLE address the phone can use from outside the office. Two ways, in order:
+        1. A direct port-forward the user turned on (no Tailscale, nothing on the phone) - saved as 'remote_addr'
+           in settings, e.g. http://<public-ip>:8787. This is preferred because it needs no VPN and no app.
+        2. The PC's Tailscale IP, when Tailscale is running. Cached for 5 minutes either way."""
         now = time.time()
         c = getattr(self, "_rhint", None)
         if c and now - c[0] < 300:
             return c[1]
+        # 1. a saved direct-remote address wins (no Tailscale needed)
+        try:
+            direct = (self._settings().get("remote_addr") or "").strip()
+        except Exception:  # noqa: BLE001
+            direct = ""
+        if direct:
+            if "://" not in direct:
+                direct = "http://" + direct
+            self._rhint = (now, direct)
+            return direct
         hint = ""
         try:
             exe = "tailscale"

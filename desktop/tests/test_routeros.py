@@ -92,6 +92,23 @@ class Client(unittest.TestCase):
             self.assertEqual(self.r.scripts, {})  # the temporary script is removed again
             self.assertIn("syntax error", c.run_script("fail-me"))
 
+    def test_direct_remote_forwards_only_the_app_port(self):
+        with self.ros() as c:
+            self.assertEqual(c.setup_direct_remote("192.168.0.70", pub_port=8787, pc_port=8787), "")
+            ran = " ".join(self.r.ran)
+            self.assertIn("ND REMOTE", ran)                 # tagged for clean undo + watch exclusion
+            self.assertIn("dst-nat", ran)                   # forwards the port
+            self.assertIn("to-addresses=192.168.0.70", ran)
+            self.assertIn("dst-port=8787", ran)
+            self.assertNotIn("api", ran.lower().replace("comment", ""))   # does not open api/winbox
+            # undo removes exactly what it added
+            self.assertEqual(c.undo_direct_remote(), "")
+            self.assertIn("ND REMOTE", self.r.ran[-1])
+
+    def test_direct_remote_needs_a_pc_ip(self):
+        with self.ros() as c:
+            self.assertIn("No PC IP", c.setup_direct_remote(""))
+
     def test_cli_output_v7(self):
         with self.ros() as c:
             self.assertEqual(c.run_cli("/system resource print"), "uptime: 1d\nversion: 7.15")
