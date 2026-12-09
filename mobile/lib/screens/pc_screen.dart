@@ -537,10 +537,12 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
       builder: (ctx) => AlertDialog(
         title: const Text('Reach this PC from outside'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text("When you are NOT on the office Wi-Fi, the app uses this internet address instead. On the PC: "
-              "Setup > Users & sign-in > Remote access > Start tunnel - it gives you an address to paste here (no "
-              "router changes, no account needed for a quick address). Type just the host name; https is used "
-              "automatically."),
+          const Text("When you are NOT on the office Wi-Fi, the app uses this internet address instead.\n\n"
+              "You usually don't type anything here. On the PC open 'This PC & Wi-Fi > Remote access without "
+              "Tailscale > Turn on direct remote access'. Then open this app once on the office Wi-Fi and it fills "
+              "this in by itself - it works from anywhere after that, with nothing to install.\n\n"
+              "Only type an address if you set one up yourself. A 100.x address needs the Tailscale app running on "
+              "this phone - leave this blank if you are not using Tailscale."),
           const SizedBox(height: 8),
           TextField(controller: c, decoration: const InputDecoration(labelText: 'host or host:port (blank = off)')),
         ]),
