@@ -130,6 +130,39 @@ def rows_to_issues(rows, now=None, stale_days=STALE_DAYS):
     return out
 
 
+def rows_to_issues_safe(rows, now=None, stale_days=STALE_DAYS):
+    """Like rows_to_issues, but can NEVER raise: if summarising throws on some unexpected record, fall back to
+    one plain issue per raw row so the PC health tab still shows the problems instead of going blank with an
+    error (Rakesh, 9 Dec: tab blank, "too many values to unpack"). Returns the same shape rows_to_issues does."""
+    try:
+        return rows_to_issues(rows, now=now, stale_days=stale_days)
+    except Exception:  # noqa: BLE001
+        pass
+    now = float(now if now is not None else time.time())
+    out = []
+    for r in rows or []:
+        try:
+            pc = (r.get("pc") or "").strip()
+            kind = (r.get("kind") or "").strip().lower()
+            if not pc or not kind:
+                continue
+            item = (r.get("item") or "").strip()
+            detail = (r.get("detail") or "").strip()
+            last = float(r.get("t") or 0)
+            try:
+                title, what = _advice(kind, item, detail)
+            except Exception:  # noqa: BLE001
+                title, what = (item or kind), (detail or "Look at this PC.")
+            out.append({"pc": pc, "kind": kind, "item": item, "detail": detail,
+                        "sev": (r.get("severity") or "warning").strip().lower(),
+                        "count": 1, "first": last, "last": last, "title": title, "what": what,
+                        "current": (now - last) <= stale_days * 86400})
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda g: (not g["current"], SEV.get(g["sev"], 1), -g["last"]))
+    return out
+
+
 JOBS = {"ramtest": "Test the memory at next restart", "chkdsk": "Repair the disk at next restart",
         "evacuate": "Copy this PC's files to the IT PC now"}
 JOB_DONE = {"ramtest": "ramtest", "chkdsk": "chkdsk", "evacuate": "rescue"}

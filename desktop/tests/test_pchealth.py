@@ -76,6 +76,35 @@ class Issues(unittest.TestCase):
         self.assertEqual(PH.rows_to_issues([]), [])
 
 
+class SafeSummary(unittest.TestCase):
+    def test_safe_matches_normal_on_good_rows(self):
+        now = time.time()
+        self.assertEqual([g["sev"] for g in PH.rows_to_issues_safe(_rows(now), now=now)],
+                         [g["sev"] for g in PH.rows_to_issues(_rows(now), now=now)])
+
+    def test_safe_never_blanks_when_summarising_throws(self):
+        now = time.time()
+        rows = [{"t": now, "pc": "STORE", "kind": "disk_low", "severity": "critical",
+                 "item": "C:", "detail": "only 11% free"}]
+        orig = PH.rows_to_issues
+
+        def boom(*a, **k):
+            raise ValueError("too many values to unpack (expected 2)")
+        PH.rows_to_issues = boom
+        try:
+            got = PH.rows_to_issues_safe(rows, now=now)        # must not raise, must still show the problem
+        finally:
+            PH.rows_to_issues = orig
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["pc"], "STORE")
+        self.assertEqual(got[0]["sev"], "critical")
+        self.assertTrue(got[0]["current"])
+        self.assertTrue(got[0]["title"] and got[0]["what"])
+
+    def test_safe_handles_junk_rows(self):
+        self.assertEqual(PH.rows_to_issues_safe([{}, {"pc": ""}, None, {"pc": "X"}]), [])
+
+
 class ReadBack(unittest.TestCase):
     def test_the_agents_csv_is_read_and_old_lines_dropped(self):
         d = tempfile.mkdtemp()

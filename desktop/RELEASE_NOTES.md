@@ -1,3 +1,16 @@
+## Network Doctor 7.49
+
+### PC health tab never goes blank, and matches Live PCs
+
+The PC health tab could show "could not read the agents' reports: too many values to unpack" and a blank table
+if a single agent record was in an unexpected shape - which also made it look like there were "no problems" while
+Live PCs correctly showed Criticals (the two then disagreed). The tab now never blanks: if anything can't be
+summarised, it falls back to listing the raw problems, so the same Critical/Warning items you see in Live PCs
+always show here too. One bad record can no longer hide every PC's health.
+
+Note: after installing an update, fully close and reopen Network Doctor once so the new code loads - until then
+the running app keeps using the old version's logic even though the title shows the new number.
+
 ## Network Doctor 7.48
 
 ### Live PCs state now matches the PC health tab

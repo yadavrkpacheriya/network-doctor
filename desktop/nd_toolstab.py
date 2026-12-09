@@ -2090,12 +2090,17 @@ class ToolsTab:
         tv = self.pch_tv
         tv.delete(*tv.get_children())
         self.pch_rows = {}
+        # Read and summarise independently so one bad record can never blank the whole tab. If read_health
+        # throws, we still try with what we can; if rows_to_issues throws, we fall back to the raw rows so the
+        # PC's problems still show instead of a blank table with an error (Rakesh, 9 Dec: tab blank + unpack err).
+        rows = []
         try:
             folder = EP.default_dirs((app._settings() or {}).get("endpoint_dir") or "")
-            issues = PH.rows_to_issues(EP.read_health(folder, since_days=30))
+            rows = EP.read_health(folder, since_days=30)
         except Exception as e:  # noqa: BLE001
             self.var_pch.set(f"could not read the agents' reports: {e}")
-            return
+            rows = []
+        issues = PH.rows_to_issues_safe(rows)   # never raises; shows raw problems if summarising fails
         for g in issues:
             tag = g["sev"] if g["current"] else "old"
             iid = tv.insert("", "end", text=g["title"],
