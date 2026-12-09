@@ -20,7 +20,9 @@ dependencies:
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
   permission_handler: ^11.3.1
-  flutter_local_notifications: ^17.2.4
+  # >=19 so its Linux transitive dep uses the newer dbus (^0.8), avoiding a conflict with network_info_plus
+  # (which needs dbus ^0.8.0 via nm). CI runs Flutter stable, so the resolver pulls a current compatible build.
+  flutter_local_notifications: ">=19.0.0 <24.0.0"
   workmanager: ^0.5.2
 
 dev_dependencies:
