@@ -3,6 +3,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- Android REQUIRES location permission before an app may read the Wi-Fi gateway/IP/SSID
+         (NetworkInfo.getWifiGatewayIP etc). Without it those return null and the scan, router and tools
+         screens all come back EMPTY (Rakesh, 9 Dec). NEARBY_WIFI_DEVICES is the Android 13+ replacement that
+         lets us read Wi-Fi info without the location prompt where supported. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- In-app notifications for serious alerts (breach, internet/router down) + the background poller that
          delivers them when the app is closed (no second app, no Firebase). -->

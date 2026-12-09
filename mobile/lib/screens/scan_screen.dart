@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../net/known_devices.dart';
 import '../net/model.dart';
@@ -164,6 +165,9 @@ class _ScanScreenState extends State<ScanScreen>
   }
 
   Future<void> _readWifi() async {
+    // Android won't return the Wi-Fi gateway/IP/SSID until location (or NEARBY_WIFI_DEVICES on 13+) is granted.
+    // Ask once here; without it the scan, router and tools screens all come back empty (Rakesh, 9 Dec).
+    await ensureWifiPermission();
     final info = NetworkInfo();
     String? ip, gw, mask;
     try {

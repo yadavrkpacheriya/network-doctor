@@ -2,7 +2,25 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+/// Ask for the permission Android needs before an app may read Wi-Fi info (gateway, IP, SSID). Without it,
+/// NetworkInfo returns null and the scan, router and tools screens all come back empty (Rakesh, 9 Dec). On
+/// Android 13+ NEARBY_WIFI_DEVICES is enough; below that it's fine location. Best-effort - never throws, so a
+/// decline just means the OS fallbacks are used; returns true if some usable permission is granted.
+Future<bool> ensureWifiPermission() async {
+  try {
+    // Try the Android 13+ nearby-Wi-Fi permission first (no location prompt), then fall back to location.
+    var ok = await Permission.nearbyWifiDevices.isGranted;
+    if (!ok) ok = (await Permission.nearbyWifiDevices.request()).isGranted;
+    if (!ok) ok = await Permission.locationWhenInUse.isGranted;
+    if (!ok) ok = (await Permission.locationWhenInUse.request()).isGranted;
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
 
 import '../net/model.dart';
 import 'device_screen.dart';

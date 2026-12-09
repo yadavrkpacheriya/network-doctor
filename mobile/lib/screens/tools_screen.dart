@@ -6,6 +6,7 @@ import 'package:network_info_plus/network_info_plus.dart';
 import '../net/model.dart';
 import '../net/snmp.dart' as snmp;
 import '../net/tools.dart';
+import 'common.dart' show ensureWifiPermission;
 import 'nvr_screen.dart';
 import 'router_screen.dart';
 import 'device_screen.dart';
@@ -107,6 +108,7 @@ Widget _field(TextEditingController c, String label, {String? hint, TextInputTyp
 
 Future<String> _gateway() async {
   try {
+    await ensureWifiPermission();   // Android needs location/nearby-Wi-Fi to return the gateway (else empty)
     return await NetworkInfo().getWifiGatewayIP() ?? '';
   } catch (_) {
     return '';
