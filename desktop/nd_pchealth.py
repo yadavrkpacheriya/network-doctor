@@ -41,6 +41,22 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "slow_cpu":
+        return (f"PC is slow - {item} is using the CPU",
+                d or "This program is using most of the CPU right now and is the main reason the PC is slow. "
+                "If the user doesn't need it, close it (Task Manager > End task) or ask IT to remove it.")
+    if kind == "slow_ram":
+        return ("PC is slow - not enough free memory",
+                d or "RAM is almost full, so Windows keeps swapping to disk and everything crawls. Close heavy "
+                "programs (lots of browser tabs, Excel files), or add more RAM to this PC.")
+    if kind == "slow_disk":
+        return ("PC is slow - the disk is overloaded",
+                d or "The disk is busy almost all the time, so the PC waits on it and feels frozen. Check for a "
+                "failing or nearly-full disk, a running antivirus scan, or large file copying.")
+    if kind == "slow_startup":
+        return (f"PC is slow after login - {item}",
+                d or "Too many programs start with Windows, making the first few minutes slow. Turn off the ones "
+                "that aren't needed in Task Manager > Startup.")
     if kind == "ram_errors":
         return (f"Memory errors on this PC - {d}",
                 "Software cannot repair RAM. Ask Network Doctor to run the Windows memory test at the next "

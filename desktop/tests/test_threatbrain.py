@@ -89,6 +89,19 @@ class AgentThreatBrain(unittest.TestCase):
         self.assertNotIn("Append", ft)        # never writes the file's text anywhere
         self.assertNotIn("Set-Content", ft)
 
+    def test_agent_diagnoses_slowness_and_links_it_to_the_breach(self):
+        a = self.AGENT
+        self.assertIn("function Slow-Cause", a)
+        self.assertIn("[void](Slow-Cause)", a)                       # Fix my PC runs it
+        self.assertIn("$found += Slow-Cause", a)                     # health check runs it
+        for k in ("slow_cpu", "slow_ram", "slow_disk", "slow_startup"):
+            self.assertIn(k, a, k)
+        # it cross-checks whether the CPU hog is the same rogue/adware (breach) or a normal program
+        sc = a[a.index("function Slow-Cause"):a.index("function Ram-Check")]
+        self.assertIn("SAME as the security problem", sc)
+        self.assertIn("not the security issue", sc)
+        self.assertIn("AuthenticodeSignature", sc)                   # signed programs are treated as normal
+
     def test_brain_never_overrides_the_safe_auto_clean_rules(self):
         clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
         self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)

@@ -1,3 +1,18 @@
+## Network Doctor 7.55 (agent 2.6.1)
+
+### Now tells you WHY a PC is slow - and whether it's the same as a security problem
+
+Before, a slow-but-otherwise-healthy PC showed nothing on the PC health tab, and "Fix my PC" only flushed DNS and
+restarted the desktop - so you couldn't see the cause. The agent now diagnoses the real reason a PC is slow and
+reports it: the program using the most CPU right now, memory almost full, the disk overloaded, or too many startup
+programs. "Fix my PC" runs this check too, so after you press it the reason is listed instead of nothing.
+
+Crucially, when the program eating the CPU is a rogue/adware one (unsigned, in a random ProgramData/AppData/Temp
+folder - the same shape we flag as a breach), the slowness is marked CRITICAL and labelled "SAME as the security
+problem on this PC", so you immediately know the slowness and the breach are one and the same and the fix is to
+remove it - not a normal slowdown. A normal busy program (Tally, Excel, Chrome) is labelled as not the security
+issue, so the two are never confused.
+
 ## Network Doctor 7.54
 
 ### Direct remote access now works on routers without a "WAN" list

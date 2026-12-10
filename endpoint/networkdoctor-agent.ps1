@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -309,7 +309,94 @@ function Get-PcHealth {
     $bad = Disk-Check
     $found += $bad
     $found += Backup-Check
+    $found += Slow-Cause
     if ($bad -and $asSystem) { Evacuate-Data }      # a disk in trouble: get the files off it now, not later
+    return $found
+}
+
+function Slow-Cause {
+    # Why is this PC slow RIGHT NOW? Rakesh, 10 Dec: "RAHUL's PC is slow and I can't understand the reason even
+    # after Fix my PC." The other checks only flag a full disk or a bad driver, so a slow-but-healthy PC showed
+    # nothing. This names the actual cause - the program eating the CPU, memory pressure, a saturated disk, or too
+    # many startup programs - so IT can see it and act, instead of a blank health list.
+    $found = 0
+    try {
+        # 1) The program using the most CPU, sampled over ~3s (one reading is meaningless for CPU).
+        $s1 = @{}; foreach ($p in Get-Process -ErrorAction SilentlyContinue) { $s1[$p.Id] = $p.CPU }
+        Start-Sleep -Seconds 3
+        $cores = [Environment]::ProcessorCount; if (-not $cores) { $cores = 1 }
+        $busy = @()
+        foreach ($p in Get-Process -ErrorAction SilentlyContinue) {
+            if ($s1.ContainsKey($p.Id) -and $null -ne $p.CPU -and $null -ne $s1[$p.Id]) {
+                $pct = [math]::Round(100 * ($p.CPU - $s1[$p.Id]) / (3 * $cores))
+                if ($pct -ge 25) { $busy += [pscustomobject]@{ name = $p.ProcessName; pct = $pct } }
+            }
+        }
+        $top = $busy | Sort-Object pct -Descending | Select-Object -First 1
+        if ($top) {
+            # Cross-check: is the program eating the CPU the SAME rogue/adware we flagged as a breach, or a normal
+            # program? (Rakesh, 10 Dec: RAHUL is the BoltDownloader PC - is the slowness the same issue or new?)
+            $isRogue = $false; $where = ""
+            try {
+                $pp = Get-Process -Name $top.name -ErrorAction SilentlyContinue | Select-Object -First 1
+                $path = if ($pp) { "$($pp.Path)" } else { "" }
+                $where = $path
+                $plow = $path.ToLower()
+                $odd = ($plow -like "*\programdata\*" -or $plow -like "*\appdata\*" -or $plow -like "*\temp\*" -or
+                        $plow -like "*\users\public\*")
+                $rand = ($path -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-')
+                $signed = $false
+                if ($path -and (Test-Path -LiteralPath $path)) {
+                    try { $signed = ("$((Get-AuthenticodeSignature -LiteralPath $path).Status)" -eq "Valid") } catch {}
+                }
+                $isRogue = ($odd -and $rand -and -not $signed)
+            } catch {}
+            if ($isRogue) {
+                # SAME as the breach: a rogue/adware program is what's using the CPU and slowing the PC.
+                Health-Row "slow_cpu" "critical" $top.name ("SAME as the security problem on this PC: this is a rogue/adware program ($where) using about $($top.pct)% of the CPU - that is why the PC is slow. It needs to be removed (the agent auto-cleans adware with no internet call; a beaconing one needs IT to quarantine). This is not a normal slowdown.")
+            } else {
+                $sev = if ($top.pct -ge 70) { "warning" } else { "note" }
+                Health-Row "slow_cpu" $sev $top.name ("using about $($top.pct)% of the CPU right now - this is the main thing slowing the PC. This is a normal program ($where), not the security issue. If the user doesn't need it, close it or ask IT.")
+            }
+            $found++
+        }
+        # 2) Memory pressure: how much RAM is in use. Over ~90% means everything crawls (constant disk paging).
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        if ($os -and $os.TotalVisibleMemorySize) {
+            $usedPct = [math]::Round(100 * ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize)
+            if ($usedPct -ge 90) {
+                $hog = Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
+                $hn = if ($hog) { " - most is used by $($hog.ProcessName)" } else { "" }
+                Health-Row "slow_ram" "warning" "Memory" ("RAM is $usedPct% full$hn. The PC slows down because it keeps swapping to disk. Close heavy programs, or add more RAM.")
+                $found++
+            }
+        }
+        # 3) Disk saturation: the disk busy near 100% of the time makes the whole PC feel frozen.
+        try {
+            $da = (Get-Counter '\PhysicalDisk(_Total)\% Idle Time' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue
+            if ($null -ne $da) {
+                $active = [math]::Round(100 - $da)
+                if ($active -ge 90) {
+                    Health-Row "slow_disk" "warning" "Disk" ("the disk is busy about $active% of the time - the PC feels slow because it is waiting on the disk. A failing or full disk, a big antivirus scan, or heavy copying can cause this.")
+                    $found++
+                }
+            }
+        } catch {}
+        # 4) Too many startup programs: the classic 'slow after login, fine later'. Count enabled autostarts.
+        try {
+            $n = 0
+            foreach ($k in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                             "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run")) {
+                if (Test-Path $k) { $n += (Get-Item $k).Property.Count }
+            }
+            $sf = [Environment]::GetFolderPath('CommonStartup')
+            if ($sf -and (Test-Path $sf)) { $n += @(Get-ChildItem $sf -File -ErrorAction SilentlyContinue).Count }
+            if ($n -ge 12) {
+                Health-Row "slow_startup" "note" "Startup programs" ("$n programs start with Windows on this PC. Too many make it slow for the first few minutes after login - turn off the ones that are not needed in Task Manager > Startup.")
+                $found++
+            }
+        } catch {}
+    } catch {}
     return $found
 }
 
@@ -1248,6 +1335,10 @@ function Fix-Slow {
     } catch {}
     if (-not $did.Count) { $did += "nothing was stuck - the PC is responding normally" }
     Health-Row "fix_slow" "ok" "Fix slow / hang" ($did -join "; ")
+    # Also run the slowness diagnosis now, so after "Fix my PC" the health list shows the REAL reason it is slow
+    # (the CPU hog, memory pressure, disk, or startup load) instead of nothing (Rakesh, 10 Dec: RAHUL slow, Fix my
+    # PC did not help and no reason showed). We report, not kill - a busy program may be real work (Tally, Excel).
+    try { [void](Slow-Cause) } catch {}
 }
 
 function Fix-Security {
