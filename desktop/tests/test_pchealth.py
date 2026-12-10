@@ -362,3 +362,20 @@ class CloudBeaconFalsePositives(unittest.TestCase):
     def test_obscure_c2_address_stays_genuine(self):
         self.assertEqual(PH.judge_alert("beacon", "46.8.127.244", "keeps connecting phone-home")["verdict"], "genuine")
         self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "talks to 46.8.127.244 [score 13]")["verdict"], "genuine")
+
+
+class OfficeCloudBeaconsAreFalse(unittest.TestCase):
+    """10 Dec (Rakesh attachment: 18 recurring 'phone-home' beacons flagged across every PC). Confirmed by WHOIS
+    to be AWS Mumbai, Azure, Acronis-via-Cloudflare and Akamai - normal office cloud traffic, not breaches. They
+    must judge likely_false so they stop recurring; the real BoltDownloader must stay genuine."""
+    def test_the_18_report_beacons_are_false(self):
+        for ip in ("65.2.25.116", "65.0.24.108", "163.70.146.60", "4.213.25.241", "4.213.25.240",
+                   "207.241.180.147", "207.241.180.197", "43.204.65.156", "4.213.25.242", "111.91.50.6",
+                   "23.63.110.233", "96.17.194.241"):
+            v = PH.judge_alert("beacon", ip, "Steady phone-home to %s" % ip)["verdict"]
+            self.assertEqual(v, "likely_false", ip)
+
+    def test_boltdownloader_stays_genuine(self):
+        v = PH.judge_alert("rogue_program", "find.exe",
+                           "deleted while running from C:\\ProgramData\\BoltDownloader talks to 46.8.127.244")["verdict"]
+        self.assertEqual(v, "genuine")

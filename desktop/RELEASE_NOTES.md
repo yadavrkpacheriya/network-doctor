@@ -1,3 +1,18 @@
+## Network Doctor 7.91
+
+#### agent version 2.7.5
+
+### The office's cloud "beacons" are now recognised as normal (no more repeat alerts)
+
+The 18 recurring "phone-home" alerts across every PC were checked against WHOIS: all of them are **AWS Mumbai**
+(amazonaws.com - where the office's cloud apps and the Tally server run), **Microsoft/Azure**, **Acronis backup**
+(via Cloudflare) and **Akamai CDN** - normal, expected traffic, not breaches. The cloud whitelist now covers these
+Indian AWS/Azure/Acronis/Akamai ranges, so they no longer show up as beacons again and again, on the PC and in the
+agent. The one genuine item - the **BoltDownloader / find.exe** malware on RAHUL-ACCOUNTS - still flags as REAL and
+should be quarantined.
+
+---
+
 ## Network Doctor 7.90
 
 ### Full re-check: fixed a crash in the new auto-reserve
