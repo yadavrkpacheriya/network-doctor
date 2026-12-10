@@ -107,10 +107,11 @@ def _advice(kind, item, detail):
         return (f"Disk repair - {d}", "Restart that PC when the user can spare it; the repair runs before Windows.")
     if kind == "rogue_program":
         # Rakesh, 1 Dec. The one finding where the order of the steps decides whether anything is learnt.
-        return ("A program is hiding on this PC. Unplug its network cable - that closes the channel and "
-                "loses nothing. Leave the PC on and the program running, then run NetworkDoctor-Rescue.cmd "
-                "from the pen drive: it reports, shows what it would remove, and acts only when you type "
-                "YES. Change every password typed on that PC afterwards.")
+        return ("A program is hiding on this PC" + (" - %s" % item if item else ""),
+                "Unplug its network cable - that closes the channel and loses nothing. Leave the PC on and the "
+                "program running, then press 'Clean security threats now' (or run NetworkDoctor-Rescue.cmd from "
+                "the pen drive): it reports, shows what it would remove, and acts only when you confirm. Change "
+                "every password typed on that PC afterwards.")
 
     if kind == "auto_removed":
         return (f"Adware cleaned automatically - {item}", "Already handled - no action needed. "

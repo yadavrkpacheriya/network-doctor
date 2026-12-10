@@ -514,7 +514,7 @@ def live_pcs(folder, now=None):
         if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
             rows[pc]["worst"] = sev
         if sev in ("warning", "critical") and len(rows[pc]["findings"]) < 6:
-            rows[pc]["findings"].append({"when": g.get("when", ""), "sev": sev,
+            rows[pc]["findings"].append({"when": g.get("when", ""), "sev": sev, "kind": kind,
                                          "item": g.get("item", ""), "detail": g.get("detail", ""),
                                          # the fix/advice for this exact issue, so the merged Computers view shows
                                          # issue AND its fix together (Rakesh, 10 Dec)
@@ -534,8 +534,15 @@ def live_pcs(folder, now=None):
                 rows[pc]["worst"] = sev
             if len(rows[pc]["findings"]) < 6 and not any(
                     f.get("item") == h.get("item", "") for f in rows[pc]["findings"]):
-                rows[pc]["findings"].append({"when": h.get("when", ""), "sev": sev,
-                                             "item": h.get("item", ""), "detail": h.get("detail", "")})
+                try:
+                    import nd_pchealth as _PH
+                    _title, _fix = _PH._advice(kind, h.get("item", ""), h.get("detail", ""))
+                except Exception:  # noqa: BLE001
+                    _title, _fix = (h.get("item", ""), "")
+                # carry kind + the fix so the per-PC window can show a single-fix button for a breach/rogue too
+                rows[pc]["findings"].append({"when": h.get("when", ""), "sev": sev, "kind": kind,
+                                             "item": h.get("item", ""), "detail": h.get("detail", ""),
+                                             "title": _title, "fix": _fix})
     for c in contained_pcs(folder, now=now):
         pc = (c.get("pc") or "").upper()
         if pc in rows:

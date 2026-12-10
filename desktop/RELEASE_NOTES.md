@@ -1,3 +1,18 @@
+## Network Doctor 7.61
+
+### PC window: a Fix button on every issue (breaches included), a Security section, and no more flicker
+
+Three fixes to the double-click PC window:
+- Every issue now has its own "Fix this now" button - including breaches and rogue programs, which previously
+  showed no button because the finding wasn't carrying what it needed. Each button runs the right fix for that
+  issue.
+- A new Security section shows any breach on the PC and gives one-click actions: check the breach (connections and
+  history), clean security threats now, quarantine the PC (cut its internet at the router), and arm auto-protect
+  so it blocks a confirmed breach by itself. If the PC is already contained, the Undo / Limited / Turn-off buttons
+  are there instead.
+- The window no longer flickers: it now refreshes only when the PC's data actually changes, instead of rebuilding
+  every few seconds, so it stays still and keeps your scroll position.
+
 ## Network Doctor 7.60
 
 ### Double-click a PC for a full window with every detail, issue and fix

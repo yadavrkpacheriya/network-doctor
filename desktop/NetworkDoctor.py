@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.60"
+VERSION = "7.61"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1273,20 +1273,34 @@ class App(tk.Tk):
         self._pcwin = getattr(self, "_pcwin", {})
         self._pcwin[pc] = win
         out = nd_tabs.scroll_area(win)
-        self._livepcs_fill_window(out, pc)
-        # Live refresh: rebuild the window content every ~5 s from the newest data while it is open.
+        self._pcwin_sig = getattr(self, "_pcwin_sig", {})
+        self._pcwin_sig[pc] = self._livepcs_fill_window(out, pc)
+        # Live refresh, but ONLY rebuild when the PC's data actually changed - otherwise rebuilding every tick made
+        # the window flicker and lose scroll position (Rakesh, 10 Dec). A static window now never flickers.
         def tick():
             if not win.winfo_exists():
                 self._pcwin.pop(pc, None)
+                self._pcwin_sig.pop(pc, None)
                 return
             try:
-                for w in out.winfo_children():
-                    w.destroy()
-                self._livepcs_fill_window(out, pc)
+                row = next((x for x in getattr(self, "_livepcs_last", []) if x.get("pc") == pc), None)
+                sig = self._pc_signature(row) if row else None
+                if sig is not None and sig != self._pcwin_sig.get(pc):
+                    for w in out.winfo_children():
+                        w.destroy()
+                    self._pcwin_sig[pc] = self._livepcs_fill_window(out, pc)
             except Exception:  # noqa: BLE001
                 pass
-            win.after(5000, tick)
-        win.after(5000, tick)
+            win.after(6000, tick)
+        win.after(6000, tick)
+
+    def _pc_signature(self, r):
+        """A small fingerprint of what the window shows for a PC, so we only rebuild when something changed."""
+        if not r:
+            return None
+        return (r.get("fresh"), r.get("agent"), r.get("worst"), r.get("contained"), r.get("cpu"),
+                r.get("mem_used_pct"), r.get("disk_free_gb"),
+                tuple((f.get("sev"), f.get("item"), f.get("detail")) for f in (r.get("findings") or [])))
 
     def _livepcs_fill_window(self, out, pc):
         """Build the per-PC window body for `pc` from the latest Live PCs read. Called on open and on each refresh."""
@@ -1362,6 +1376,37 @@ class App(tk.Tk):
                     ttk.Button(box, text="Fix this now (%s)" % jlabel,
                                command=lambda p=pc, j=job, l=head: self._livepcs_fix_one(p, j, l)).pack(anchor="w", padx=(12, 0), pady=(2, 0))
 
+        # ---- Security & breach ----
+        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware"}
+        breaches = [x for x in issues if (x.get("kind") or "").lower() in BREACH]
+        title = ("Security - BREACH on this PC (%d)" % len(breaches)) if breaches else "Security & breach check"
+        sc = nd_tabs.section_card(out, title, "#b91c1c" if breaches else "#0f766e")
+        if breaches:
+            for x in breaches:
+                ttk.Label(sc, text="⚠ %s - %s" % (x.get("title") or x.get("item", ""), x.get("detail", "")),
+                          foreground="#b91c1c", wraplength=760, justify="left").pack(anchor="w")
+        else:
+            ttk.Label(sc, text="No active breach detected on this PC. The agent watches for rogue/adware programs "
+                      "and outside connections and reports any here. Use the buttons to inspect or protect this PC.",
+                      foreground="#334155", wraplength=760, justify="left").pack(anchor="w")
+        sb = ttk.Frame(sc); sb.pack(anchor="w", pady=(4, 0))
+        ttk.Button(sb, text="Check breach / connections (History & usage)",
+                   command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))
+        ttk.Button(sb, text="Clean security threats now",
+                   command=lambda p=pc: self._livepcs_fix_one(p, "fix-security", "Security clean")).pack(side="left", padx=(0, 6))
+        if r.get("contained"):
+            ttk.Button(sb, text="Undo - restore internet",
+                       command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
+            ttk.Button(sb, text="Limited - block only bad address",
+                       command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=(0, 6))
+            ttk.Button(sb, text="Turn off auto-protect",
+                       command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=(0, 6))
+        else:
+            ttk.Button(sb, text="Quarantine this PC now (block internet)",
+                       command=lambda p=pc: self._livepcs_quarantine(p)).pack(side="left", padx=(0, 6))
+            ttk.Button(sb, text="Arm auto-protect (auto-block a breach)",
+                       command=lambda p=pc: self._livepcs_act("netshield_on", p)).pack(side="left", padx=(0, 6))
+
         # ---- All fixes at once + scans + history ----
         fx = nd_tabs.section_card(out, "Fix / scan this PC", "#334155")
         r1 = ttk.Frame(fx); r1.pack(anchor="w", pady=(0, 4))
@@ -1375,6 +1420,32 @@ class App(tk.Tk):
                            ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
                            ("Blue-screen repair", "fix-crash")):
             ttk.Button(r2, text=label, command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
+        return self._pc_signature(r)
+
+    def _livepcs_quarantine(self, pc):
+        """Cut this PC's internet now via the router (a breach response). Confirmed first - it blocks internet.
+        Needs a MikroTik login saved; the agent has no 'contain now' of its own, so this is the router route."""
+        from tkinter import messagebox
+        r = next((x for x in getattr(self, "_livepcs_last", []) if x.get("pc") == pc), None) or {}
+        ip, mac = r.get("ip", ""), r.get("mac", "")
+        if not (ip or mac):
+            messagebox.showwarning(APP, "Can't quarantine %s - its IP/MAC isn't known yet. Run a scan first." % pc)
+            return
+        if not messagebox.askyesno(APP, "Quarantine %s now?\n\nThis cuts its internet at the router (the local "
+                                   "network still works, so you can reach it to clean it). Undo any time from the "
+                                   "Security section. Continue?" % pc):
+            return
+
+        def work():
+            try:
+                res = self._remote("block", {"ip": ip, "mac": mac})
+                msg = (res or {}).get("message") if isinstance(res, dict) else None
+            except Exception as e:  # noqa: BLE001
+                msg = "Could not quarantine: %s" % e
+            self.q.put(("call", lambda: messagebox.showinfo(APP, msg or "Quarantine requested for %s." % pc)))
+            self.after(1500, self._livepcs_refresh)
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _livepcs_act(self, action, pc):
         from tkinter import messagebox

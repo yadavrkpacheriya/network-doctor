@@ -400,10 +400,27 @@ class UpdateAllAgentsButton(unittest.TestCase):
         self.assertIn('"<Double-1>", self._livepcs_open_window', src)
         self.assertIn("def _livepcs_open_window", src)
         self.assertIn("def _livepcs_fill_window", src)
-        win = src[src.index("def _livepcs_fill_window"):src.index("def _livepcs_act")]
+        win = src[src.index("def _livepcs_fill_window"):src.index("def _livepcs_quarantine")]
         self.assertIn("Fix this now", win)                 # per-issue single fix button
         self.assertIn("Fix EVERYTHING on this PC", win)    # all at once
         self.assertIn("_ISSUE_FIX", src)                   # maps each issue kind to its fix command
+        # breach/security options must be present
+        self.assertIn("Quarantine this PC now", win)
+        self.assertIn("Arm auto-protect", win)
+        self.assertIn("Clean security threats now", win)
+
+    def test_breach_findings_carry_kind_and_fix(self):
+        # the per-issue fix button needs the finding's kind; a breach/rogue must carry it (was missing -> no button)
+        import nd_endpoint as EP, json, time, tempfile, os
+        d = tempfile.mkdtemp(); now = time.time()
+        t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 600))
+        open(os.path.join(d, "pc-X.json"), "w").write(json.dumps({"hostname": "X", "ip": "192.168.0.9", "agent": "2.6.2"}))
+        open(os.path.join(d, "health-X-202612.csv"), "w").write(
+            "time,pc,kind,severity,item,detail\n" + t + ",X,rogue_program,critical,find.exe,beaconing\n")
+        r = {x["pc"]: x for x in EP.live_pcs(d, now=now)}["X"]
+        f = r["findings"][0]
+        self.assertEqual(f["kind"], "rogue_program")       # kind present -> window shows a fix button
+        self.assertTrue(f["fix"])                           # and the fix text
 
 
 class PhoneLivePcsAndUpdateAction(unittest.TestCase):
