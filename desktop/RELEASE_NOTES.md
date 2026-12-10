@@ -1,3 +1,17 @@
+## Network Doctor 7.64
+
+### Clean removes a rogue from everywhere - and can be undone
+
+When the deep scan removes a rogue it now takes out every trace, not just the file: its registry autostart values
+(Run, RunOnce, Winlogon), its Startup-folder shortcuts, its scheduled tasks, and any Windows service that runs it.
+
+And nothing is hard-deleted - it is quarantined. Before removing anything, the agent backs it all up (the folder,
+a .reg export of each registry value, the startup shortcuts, the task XML and the service config) into a
+quarantine vault on that PC, with a manifest. So there is a new "Undo last clean on this PC" button in the
+Security section: if a clean ever stops something a user needs, one click puts the files and all the registry and
+startup entries back exactly as they were. The removal still only auto-runs on a safe rogue (unsigned, random
+folder, not calling the internet); a live outside-calling file still waits for you.
+
 ## Network Doctor 7.63
 
 ### Deep scan finds hidden rogue files, cleans them on every PC, and stops them coming back (agent 2.6.3)

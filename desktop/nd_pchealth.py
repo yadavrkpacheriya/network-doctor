@@ -41,6 +41,9 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "undo":
+        return ("Undo - %s" % d, "Reference only: a previous security clean was undone on this PC.")
+
     if kind == "deep_scan":
         return ("Deep scan - %s" % d, "Reference only: the deep scan checked the usual malware hiding places.")
 

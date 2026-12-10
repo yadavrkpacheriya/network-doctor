@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.63"
+VERSION = "7.64"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1433,6 +1433,9 @@ class App(tk.Tk):
                    command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))
         ttk.Button(sb, text="Clean security threats now",
                    command=lambda p=pc: self._livepcs_fix_one(p, "fix-security", "Security clean")).pack(side="left", padx=(0, 6))
+        # Undo: put back the last removed item if a clean broke something a user needs (Rakesh, 10 Dec).
+        ttk.Button(sb, text="↶ Undo last clean on this PC",
+                   command=lambda p=pc: self._livepcs_undo_clean(p)).pack(side="left", padx=(0, 6))
         if r.get("contained"):
             ttk.Button(sb, text="Undo - restore internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
@@ -1501,6 +1504,22 @@ class App(tk.Tk):
         t.pack(fill="both", expand=True)
         t.insert("1.0", "\n".join(lines))
         t.configure(state="disabled")
+
+    def _livepcs_undo_clean(self, pc):
+        """Undo the last security clean on a PC: the agent put everything it removed into a quarantine backup
+        (files + registry exports + startup + tasks), so this restores it (Rakesh, 10 Dec: an undo button)."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Undo the last security clean on %s?\n\nThis puts back the files and the "
+                                   "registry/startup entries the agent last removed on this PC. Use it only if "
+                                   "something a user needs stopped working after a clean - the removed item may be "
+                                   "real adware." % pc):
+            return
+        try:
+            self.queue_agent_want(pc, "undo-clean")
+            messagebox.showinfo(APP, "Asked %s to undo its last clean - it restores within about a minute. "
+                                "Then reboot that PC if a program still doesn't start." % pc)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not request the undo: %s" % e)
 
     def _livepcs_disk_job(self, pc, job):
         """Queue a disk/memory job (chkdsk, evacuate, ramtest) over the LAN want channel - the agent picks it up

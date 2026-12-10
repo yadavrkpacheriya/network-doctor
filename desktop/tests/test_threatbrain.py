@@ -106,15 +106,24 @@ class AgentThreatBrain(unittest.TestCase):
         a = self.AGENT
         self.assertIn("function Deep-Scan-Rogues", a)
         self.assertIn("Deep-Scan-Rogues", a[a.index("function Run-FullScan"):])   # wired into Full scan
-        self.assertIn("function Clear-AutoStart", a)                              # stops them returning
-        ds = a[a.index("function Deep-Scan-Rogues"):a.index("function Clear-AutoStart")]
+        self.assertIn("function Quarantine-Rogue", a)                             # removes everywhere, with backup
+        ds = a[a.index("function Deep-Scan-Rogues"):a.index("function Quarantine-Rogue")]
         # safe line preserved: a file that IS calling the internet is a possible breach, left for IT (not deleted)
         self.assertIn("possible breach", ds)
         self.assertIn("AuthenticodeSignature", ds)       # signed files are skipped
-        self.assertIn("auto_removed", ds)                # removes the safe ones
-        cas = a[a.index("function Clear-AutoStart"):a.index("function Run-FullScan")]
-        self.assertIn("CurrentVersion\\Run", cas)        # clears Run keys
-        self.assertIn("Unregister-ScheduledTask", cas)   # clears scheduled tasks
+
+    def test_removal_is_reversible_everywhere(self):
+        # Rakesh, 10 Dec: remove from registry/anywhere, AND an undo button.
+        a = self.AGENT
+        q = a[a.index("function Quarantine-Rogue"):a.index("function Undo-Quarantine")]
+        for piece in ("reg export", "CurrentVersion\\Run", "Winlogon", "Export-ScheduledTask",
+                      "Win32_Service", "manifest.txt"):
+            self.assertIn(piece, q, piece)               # backs up registry/tasks/services before removing
+        self.assertIn("function Undo-Quarantine", a)     # the undo
+        self.assertIn('Want "undo-clean"', a)            # reachable from the app
+        u = a[a.index("function Undo-Quarantine"):]
+        self.assertIn("reg import", u)                   # restores the registry
+        self.assertIn("Register-ScheduledTask", u)       # restores tasks
 
     def test_brain_never_overrides_the_safe_auto_clean_rules(self):
         clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]

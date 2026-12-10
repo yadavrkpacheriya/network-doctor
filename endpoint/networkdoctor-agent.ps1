@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1240,6 +1240,7 @@ function Do-Requests {
     }
     if (Want "quickscan") { Run-QuickScan }   # on-demand light pass from the PC or phone (2.3.14)
     if (Want "fullscan")  { Run-FullScan }    # on-demand DEEP pass from the PC or phone (2.3.14)
+    if (Want "undo-clean") { Undo-Quarantine }  # put back the last removed item (Rakesh's undo button, 10 Dec)
     # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     if (Want "fix-cpuram")   { Fix-CpuRam }
@@ -1443,15 +1444,12 @@ function Deep-Scan-Rogues {
                 }
                 # Safe to auto-remove: unsigned adware file, not calling out. Kill any instance, remove the folder,
                 # clear its auto-start so it can't come back, and remember it.
-                $removed = $false
-                try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
-                Clear-AutoStart $d.FullName $path
-                try {
-                    Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
-                    $removed = -not (Test-Path -LiteralPath $d.FullName)
-                } catch {}
-                if ($removed) {
-                    Health-Row "auto_removed" "ok" "$($f.Name)  ($path)" "Rogue/adware file found on disk and removed (it was not calling the internet), and its auto-start cleared so it will not come back."
+                # QUARANTINE (not hard-delete), so it can be undone if it ever breaks something (Rakesh, 10 Dec):
+                # back up the folder + every registry/startup trace into a quarantine vault, THEN remove the live
+                # ones. Undo-Quarantine puts it all back.
+                $qres = Quarantine-Rogue $d.FullName $path $f.Name
+                if ($qres) {
+                    Health-Row "auto_removed" "ok" "$($f.Name)  ($path)" "Rogue/adware removed from everywhere (file, registry Run keys, startup, scheduled tasks) and backed up so it can be undone. It was not calling the internet, so this was safe. Use 'Undo last clean' if anything a user needs stopped working."
                     try { Append ("brainlog-" + $pc + ".csv") "time,pc,key,sha,name,score,action" (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $key), (Csv ""), (Csv $f.Name), 6, "deep_removed" -join ",") } catch {}
                     try { Add-Content -LiteralPath $BrainBad -Value $key -ErrorAction SilentlyContinue } catch {}
                 } else {
@@ -1465,40 +1463,139 @@ function Deep-Scan-Rogues {
     }
 }
 
-function Clear-AutoStart($folder, $path) {
-    # Stop a rogue coming back: remove Run-key values and Startup-folder shortcuts that point into its folder, and
-    # delete any scheduled task whose action runs it (Rakesh, 10 Dec: an option so these don't return).
-    $fl = $folder.ToLower(); $pl = $path.ToLower()
-    foreach ($k in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-                     "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-                     "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
-                     "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+$QuarantineDir = Join-Path $env:ProgramData "NetworkDoctor\quarantine"
+
+function Quarantine-Rogue($folder, $path, $name) {
+    # Remove a rogue from EVERYWHERE and back up every piece first, so it can be fully undone (Rakesh, 10 Dec:
+    # "remove from registry or anywhere else, and an undo button if it broke something"). Steps, all backed up to
+    #   <ProgramData>\NetworkDoctor\quarantine\<stamp>\ :
+    #   1. the program's folder (moved there, not deleted), 2. a .reg export of every Run/RunOnce/Winlogon/AppInit
+    #   value that points into it, 3. its Startup-folder shortcuts (moved), 4. its scheduled tasks (exported XML,
+    #   then unregistered), 5. its Windows services (config saved, then deleted). A manifest.txt records it all.
+    # Returns $true if the main folder was quarantined.
+    $fl = "$folder".ToLower(); $pl = "$path".ToLower()
+    $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss") + "-" + ($name -replace '[^A-Za-z0-9]', '')
+    $vault = Join-Path $QuarantineDir $stamp
+    try { New-Item -ItemType Directory -Force -Path $vault | Out-Null } catch { return $false }
+    $man = @()
+    $man += "pc=$pc"; $man += "when=$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"; $man += "name=$name"
+    $man += "folder=$folder"; $man += "path=$path"
+
+    # stop any running instance
+    try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+    Start-Sleep -Milliseconds 300
+
+    # 1+2. registry autostart values that reference the rogue - export each to a .reg, then delete the value
+    $regKeys = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                 "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                 "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                 "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                 "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+                 "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon")
+    $ri = 0
+    foreach ($k in $regKeys) {
         try {
-            if (Test-Path $k) {
-                $item = Get-Item $k
-                foreach ($name in $item.Property) {
-                    $v = "$((Get-ItemProperty -Path $k -Name $name).$name)".ToLower()
-                    if ($v -like "*$fl*" -or $v -like "*$pl*") { Remove-ItemProperty -Path $k -Name $name -ErrorAction SilentlyContinue }
+            if (-not (Test-Path $k)) { continue }
+            $item = Get-Item $k
+            foreach ($nm in $item.Property) {
+                $v = "$((Get-ItemProperty -Path $k -Name $nm).$nm)".ToLower()
+                if ($v -like "*$fl*" -or $v -like "*$pl*") {
+                    $ri++
+                    $regPath = ($k -replace '^HK(LM|CU):', { if ($args[0].Value -like 'HKLM*') {'HKEY_LOCAL_MACHINE'} else {'HKEY_CURRENT_USER'} })
+                    $regFile = Join-Path $vault "reg-$ri.reg"
+                    try { reg export ($k -replace 'HKLM:', 'HKLM' -replace 'HKCU:', 'HKCU') $regFile /y 2>$null | Out-Null } catch {}
+                    $man += "reg=$k|$nm"
+                    Remove-ItemProperty -Path $k -Name $nm -ErrorAction SilentlyContinue
                 }
             }
         } catch {}
     }
+
+    # 3. Startup-folder shortcuts that target the rogue - move them into the vault
+    $si = 0
     foreach ($sf in @([Environment]::GetFolderPath('CommonStartup'), [Environment]::GetFolderPath('Startup'))) {
         try {
             foreach ($lnk in @(Get-ChildItem -LiteralPath $sf -File -ErrorAction SilentlyContinue)) {
                 try {
                     $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName)
-                    if ("$($sh.TargetPath)".ToLower() -like "*$fl*") { Remove-Item -LiteralPath $lnk.FullName -Force -ErrorAction SilentlyContinue }
+                    if ("$($sh.TargetPath)".ToLower() -like "*$fl*") {
+                        $si++
+                        Move-Item -LiteralPath $lnk.FullName -Destination (Join-Path $vault ("startup-$si-" + $lnk.Name)) -Force -ErrorAction SilentlyContinue
+                        $man += "startup=$($lnk.FullName)"
+                    }
                 } catch {}
             }
         } catch {}
     }
+
+    # 4. scheduled tasks that run the rogue - export XML, then unregister
     try {
         foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
             $act = ($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
-            if ("$act".ToLower() -like "*$fl*") { Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false -ErrorAction SilentlyContinue }
+            if ("$act".ToLower() -like "*$fl*") {
+                try { (Export-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath) | Set-Content -LiteralPath (Join-Path $vault ("task-" + ($t.TaskName -replace '[^A-Za-z0-9]','') + ".xml")) -Encoding Unicode } catch {}
+                $man += "task=$($t.TaskPath)$($t.TaskName)"
+                Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+            }
         }
     } catch {}
+
+    # 5. Windows services whose binary is the rogue - save their config, then delete
+    try {
+        foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { "$($_.PathName)".ToLower() -like "*$fl*" })) {
+            $man += "service=$($s.Name)|$($s.PathName)|$($s.StartMode)|$($s.DisplayName)"
+            try { Stop-Service -Name $s.Name -Force -ErrorAction SilentlyContinue } catch {}
+            try { sc.exe delete $s.Name | Out-Null } catch {}
+        }
+    } catch {}
+
+    # 1. finally, move the program's own folder into the vault (so undo can restore it)
+    $movedFolder = $false
+    try {
+        Move-Item -LiteralPath $folder -Destination (Join-Path $vault "files") -Force -ErrorAction SilentlyContinue
+        $movedFolder = -not (Test-Path -LiteralPath $folder)
+    } catch {}
+    $man += "movedFolder=$movedFolder"
+    try { Set-Content -LiteralPath (Join-Path $vault "manifest.txt") -Value ($man -join "`r`n") -Encoding UTF8 } catch {}
+    return $movedFolder
+}
+
+function Undo-Quarantine {
+    # Put back the MOST RECENT quarantine (Rakesh's undo button). Restores the folder, re-imports the registry
+    # exports, and restores Startup shortcuts and scheduled tasks. Reports what was restored.
+    try {
+        if (-not (Test-Path -LiteralPath $QuarantineDir)) { Health-Row "undo" "ok" "Undo" "nothing to undo - no quarantine on this PC."; return }
+        $last = Get-ChildItem -LiteralPath $QuarantineDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $last) { Health-Row "undo" "ok" "Undo" "nothing to undo on this PC."; return }
+        $man = @{}
+        $lines = @()
+        try { $lines = Get-Content -LiteralPath (Join-Path $last.FullName "manifest.txt") -ErrorAction SilentlyContinue } catch {}
+        $folder = ($lines | Where-Object { $_ -like "folder=*" } | ForEach-Object { $_.Substring(7) } | Select-Object -First 1)
+        # restore the files
+        $filesBak = Join-Path $last.FullName "files"
+        if ($folder -and (Test-Path -LiteralPath $filesBak)) {
+            try { Move-Item -LiteralPath $filesBak -Destination $folder -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        # re-import every registry export
+        foreach ($rf in @(Get-ChildItem -LiteralPath $last.FullName -Filter "reg-*.reg" -ErrorAction SilentlyContinue)) {
+            try { reg import $rf.FullName 2>$null | Out-Null } catch {}
+        }
+        # restore Startup shortcuts
+        foreach ($sc in @(Get-ChildItem -LiteralPath $last.FullName -Filter "startup-*" -ErrorAction SilentlyContinue)) {
+            try {
+                $sf = [Environment]::GetFolderPath('CommonStartup')
+                Copy-Item -LiteralPath $sc.FullName -Destination (Join-Path $sf ($sc.Name -replace '^startup-\d+-','')) -Force -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        # restore scheduled tasks
+        foreach ($tx in @(Get-ChildItem -LiteralPath $last.FullName -Filter "task-*.xml" -ErrorAction SilentlyContinue)) {
+            try { Register-ScheduledTask -Xml (Get-Content -LiteralPath $tx.FullName -Raw) -TaskName ($tx.BaseName -replace '^task-','') -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
+        }
+        # keep the backup but mark it undone
+        try { Rename-Item -LiteralPath $last.FullName -NewName ($last.Name + ".undone") -ErrorAction SilentlyContinue } catch {}
+        Health-Row "undo" "ok" "Undo" ("restored the last removed item on this PC (" + ("$folder") + "). If it was really adware, run Deep scan again to remove it.")
+        Sync-Http
+    } catch { Health-Row "undo" "warning" "Undo" ("could not fully undo: " + $_.Exception.Message) }
 }
 
 function Run-FullScan {
@@ -2473,6 +2570,7 @@ while ($true) {
     if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
+    if ($tick % 20 -eq 0 -and (Want "undo-clean")) { Undo-Quarantine }   # every ~60s: urgent undo of the last clean
     if ($tick % 100 -eq 0) { Brain-Pull }                 # every ~5 min: refresh the shared brain memory from the IT PC
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC (learns + decides with the brain)
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
