@@ -1,3 +1,17 @@
+## Network Doctor 7.82
+
+### Permanent devices now auto-pinned to fixed IPs (no more daily IP conflicts)
+
+Cameras, NVR/DVR, switches and printers were still on "Likely DHCP", so they could change IP and clash. Network
+Doctor now **automatically reserves every permanent device at the IP it already has** as a static DHCP lease on
+the router (new Setup card: "Keep cameras, NVR/DVR, switches & printers on fixed IPs", on by default, with a "Pin
+all now" button). Nothing's address is moved, so no camera needs re-adding in the NVR; they simply keep the same
+IP after every power cut — no IP conflicts and no loops. Phones and PCs stay on DHCP. Reserved devices now read
+"Reserved (fixed)" in the device list instead of "Likely DHCP". Runs every 30 minutes, skips rotating-MAC phones
+and the .70 reservation, and never changes an address — so it can't disrupt the office.
+
+---
+
 ## Network Doctor 7.81
 
 ### Fixed permanently: the "21 PCs could not be updated / request not supported" wall

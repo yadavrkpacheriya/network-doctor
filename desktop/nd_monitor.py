@@ -1372,6 +1372,15 @@ def ip_type(d, mon, db, raw):
     meta = (raw or {}).get("meta", {})
     if ip and ip == meta.get("gateway"):
         return "Static", "router / gateway address"
+    # If the app has reserved this device's IP on the router (static DHCP lease MAC->IP), say so plainly - it is
+    # pinned and won't change or conflict, so it reads "Reserved (fixed)" instead of the old "Likely DHCP" that
+    # made a pinned camera look unsolved (Rakesh, 10 Dec).
+    if mac and db:
+        with core.DB_LOCK:
+            binds = db.get("bindings", {}) or {}
+            bnd = binds.get(mac) or binds.get(mac.upper()) or binds.get(mac.lower())
+        if bnd and bnd.get("ip") and (not ip or bnd.get("ip") == ip):
+            return "Reserved (fixed)", "pinned to this IP on the router (static DHCP reservation) - no conflicts"
     if d.get("self") and meta.get("self_dhcp") is not None:
         return ("DHCP" if meta["self_dhcp"] else "Static"), "read from this PC's own network settings"
     if mon:

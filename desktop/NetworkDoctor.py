@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.81"
+VERSION = "7.82"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3102,6 +3102,19 @@ class App(tk.Tk):
                           "then 8.8.8.8 - so website names stay accurate while this PC is on, and the office "
                           "keeps working on 8.8.8.8 the moment it is off. Needs the router login saved below.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # Keep every permanent device (cameras, NVR/DVR, switches, printers) pinned to a FIXED IP on the router,
+        # automatically, so IP conflicts and the daily "likely DHCP" churn stop for good (Rakesh, 10 Dec).
+        fx = nd_tabs.section_card(f, "Keep cameras, NVR/DVR, switches & printers on fixed IPs", "#047857")
+        self.var_autoreserve = tk.BooleanVar(value=self._settings().get("auto_reserve_fixed", True))
+        ttk.Checkbutton(fx, text="Automatically pin permanent devices to a fixed IP", variable=self.var_autoreserve,
+                        command=self._toggle_autoreserve).pack(side="left")
+        ttk.Button(fx, text="Pin all now", command=lambda: threading.Thread(
+            target=lambda: self._autoreserve_fixed(force=True), daemon=True).start()).pack(side="left", padx=10)
+        ttk.Label(f, text="Each camera, NVR/DVR, switch and printer is reserved on the router at the IP it already "
+                          "has (nothing is moved, so no camera needs re-adding in the NVR). After this they keep the "
+                          "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
+                          "Phones and PCs are left on DHCP. Needs the router login saved below.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         ph = nd_tabs.section_card(f, "Phone app link (office LAN only)", "#1d4ed8")
         self.var_share = tk.BooleanVar(value=self._settings().get("share_enabled", False))
         ttk.Checkbutton(ph, text="Allow the Network Doctor phone app to connect", variable=self.var_share,
@@ -4281,6 +4294,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_dhcpgrow_t", 0) > 900:   # every 15 min: keep DHCP pool headroom so
                 self._dhcpgrow_t = time.time()                        # it never fills (auto-grow +20 when low)
                 threading.Thread(target=self._dhcp_headroom_check, daemon=True).start()
+            if time.time() - getattr(self, "_autoreserve_t", 0) > 1800:  # every 30 min: pin permanent devices
+                self._autoreserve_t = time.time()                        # (cameras/NVR/switches/printers) to a
+                threading.Thread(target=self._autoreserve_fixed, daemon=True).start()  # fixed IP so conflicts stop
             self._auto_name_traffic()  # keep DNS naming on (self-throttled to 30 min) so sites stay clear
             if time.time() - getattr(self, "_dnsapply_t", 0) > 1800:   # every 30 min: if we have router access and
                 self._dnsapply_t = time.time()                        # name-learning is on, point DHCP DNS at us
@@ -6417,6 +6433,81 @@ class App(tk.Tk):
         msg = (f"DHCP pool widened: {plan['old']} -> {plan['ranges']} "
                f"({before['free']} free -> {after['free']} free of {after['total']})")
         self._health_log("DHCP pool", "info", msg)
+
+    def _toggle_autoreserve(self):
+        on = self.var_autoreserve.get()
+        self._settings()["auto_reserve_fixed"] = on
+        self._save_settings()
+        if on:                     # turned on -> do a pass now instead of waiting for the next 30-min tick
+            import threading
+            threading.Thread(target=lambda: self._autoreserve_fixed(force=True), daemon=True).start()
+
+    def _autoreserve_fixed(self, force=False):
+        """Pin every PERMANENT device (router, switches/APs, cameras, NVR/DVR, printers, biometric) to a FIXED IP
+        by writing a reserved static DHCP lease MAC->IP on the router, automatically, so IP conflicts and the
+        daily 'likely DHCP' churn stop for good and these devices never need checking again (Rakesh, 10 Dec: make
+        permanent devices static so no conflict/loop and no re-checking; long-pending since 16 Nov).
+
+        Deliberately NON-DISRUPTIVE: it reserves each device at the IP it ALREADY has (move=none), so nothing's
+        address changes and no camera needs re-adding in the NVR. It skips: randomized-MAC phones (can't be
+        reserved), hand-typed/manual IPs, the .70 reservation and any device already holding a static lease.
+        Runs off the window thread, guarded by a setting (default on), self-throttled, and never raises - a router
+        hiccup must never affect the office. Returns nothing; logs a one-line summary when it changes anything."""
+        if not force and not self._settings().get("auto_reserve_fixed", True):
+            return
+        c = self.router_client(ask=False)
+        if not c:
+            return
+        reserved_ips = set(self._settings().get("reserved_ips") or []) | ({"192.168.0.70"})
+        done, skipped = 0, 0
+        try:
+            with c:
+                try:
+                    leases = c.cmd("/ip/dhcp-server/lease/print")
+                except RO.RosError:
+                    return
+                # MACs that already have a STATIC lease - don't touch them again
+                static_macs = {(l.get("mac-address") or "").upper()
+                               for l in leases if str(l.get("dynamic")).lower() in ("false", "no", "")}
+                for d in list(self.devices):
+                    if not d.get("online"):
+                        continue
+                    cat = d.get("category") or ""
+                    if cat not in core.FIXED_MAC_CATS:          # only permanent infrastructure, never PCs/phones
+                        continue
+                    mac = (d.get("mac") or "").upper()
+                    ip = d.get("ip") or ""
+                    if not mac or not ip:
+                        continue
+                    if core.is_random_mac(mac):                 # a rotating private MAC can't be pinned
+                        skipped += 1
+                        continue
+                    typ = (self.ip_type_of(d) or "").lower()
+                    if "static" in typ or "fixed" in typ or "manual" in typ:
+                        continue                                # already a hand-set fixed IP on the device itself
+                    if ip in reserved_ips and mac != "F8:75:A4:8D:B7:FA":
+                        skipped += 1                            # someone else sitting on a reserved IP - leave for the planner
+                        continue
+                    if mac in static_macs:
+                        continue                                # already reserved on the router
+                    r = c.reserve_ip(mac, ip, "Network Doctor fixed device (%s)" % (d.get("name") or cat)[:40])
+                    if r.get("ok"):
+                        done += 1
+                        static_macs.add(mac)
+                    else:
+                        skipped += 1
+        except Exception:  # noqa: BLE001 - a router error must never break the tick
+            return
+        if done:
+            with core.DB_LOCK:
+                b = self.db.setdefault("bindings", {})
+                for d in list(self.devices):
+                    if d.get("mac") and d.get("category") in core.FIXED_MAC_CATS and d.get("ip"):
+                        b[(d.get("mac") or "").upper()] = {"ip": d["ip"], "time": core.now_s()}
+                core.save_db(self.db)
+            self.q.put(("call", lambda n=done: self._health_log(
+                "Fixed IPs", "info", "Pinned %d permanent device(s) to a fixed IP on the router (cameras, NVR/DVR, "
+                "switches, printers) - they keep the same IP after every power cut, so no more IP conflicts." % n)))
         self._log_event("info", "Auto-fix - " + msg, "Auto-fix")
         self._save_settings()
 
