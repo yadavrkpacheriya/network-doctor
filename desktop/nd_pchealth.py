@@ -300,10 +300,21 @@ def judge_alert(kind, item, detail):
             return {"verdict": "genuine", "reason": "The disk has unreadable sectors - a real, worsening failure. Rescue the data and replace it."}
         if wear is not None and wear >= 80:
             return {"verdict": "genuine", "reason": "The SSD has used %d%% of its write life - genuinely near end of life. Plan a replacement." % int(wear)}
-        if temp is not None and (read_err in (None, 0)) and wear in (None, 0):
+        # clean = no unreadable sectors AND wear below the end-of-life line (a disk at 2% or 10% life used is
+        # perfectly healthy; only exactly-0 used to count as clean, so a normal SSD wrongly stayed on the
+        # "needs a permanent fix" banner - Rakesh, 10 Dec).
+        clean = (read_err in (None, 0)) and (wear is None or wear < 80)
+        if clean and temp is not None:
             if temp < 75:
                 return {"verdict": "likely_false", "reason": "This is only a temperature reading (%d C). An NVMe SSD normally runs 55-75 C under load - that is not a fault. The disk's wear and error counters are clean." % int(temp)}
             return {"verdict": "check", "reason": "The disk is running hot (%d C) but has no wear or read errors yet. Improve airflow / check the fan; not failing today." % int(temp)}
+        if clean and "the disk reports" not in d:
+            # a SMART-counter alert with clean counters and no temperature given is almost certainly a false alarm.
+            # BUT if Windows itself reports the disk Unhealthy ("the disk reports: ..."), that is a real signal -
+            # don't mark it false just because the counters weren't included in the text.
+            return {"verdict": "likely_false", "reason": "The disk's wear and error counters are clean - no unreadable sectors and plenty of write life left. This is not a failing disk."}
+        if "the disk reports" in d:
+            return {"verdict": "genuine", "reason": "Windows itself reports this disk as not healthy - back up now and replace it."}
         return {"verdict": "check", "reason": "Watch this disk; the signs are mild."}
 
     # --- restarts / crashes ---

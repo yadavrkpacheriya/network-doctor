@@ -61,3 +61,30 @@ class Issues(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_false_alarms_drop_off_the_recurring_banner():
+    """Rakesh, 10 Dec: the same false crash/disk items kept showing on the 'needs a permanent fix' banner even
+    after the app learned they were false. recurring() / needs_claude() must drop likely-false verdicts."""
+    import nd_issues as ISS
+    import time
+    now = time.time()
+    def rows(kind, item, detail, n=5):
+        return [{"kind": kind, "item": item, "detail": detail, "ip": "", "title": kind,
+                 "t": now - 3600, "last": now - 60, "count": 1, "status": "open"} for _ in range(n)]
+    # a warm-but-healthy SSD and clean power-cut restarts are FALSE -> must NOT be on the banner
+    false_items = rows("disk_smart", "SSD", "running at 69 C, 0 unreadable, life used 2") + \
+                  rows("power_loss", "Power", "12 restarts were power losses, not crashes")
+    # a genuinely failing disk and real blue screens ARE real -> must stay on the banner
+    real_items = rows("disk_smart", "SSD", "5 unreadable sector(s)") + \
+                 rows("crashes", "Windows", "3 crash restart(s) and 2 blue screen(s) in 14 days")
+    rec = ISS.recurring(false_items + real_items, now=now, days=1, min_count=3)
+    kinds = {r["kind"] for r in rec}
+    assert "disk_smart" in kinds           # the REAL unreadable-sector disk stays
+    assert "crashes" in kinds              # the REAL blue screens stay
+    assert "power_loss" not in kinds       # the clean power cuts are gone
+    # the warm-but-clean SSD (also disk_smart) is false, but the real disk_smart keeps that kind present; verify
+    # the specific false row's detail is not among the recurring details
+    details = " ".join(r.get("detail", "") for r in rec)
+    assert "life used 2" not in details    # the warm-clean SSD row was dropped
+    assert "power losses" not in details

@@ -1,3 +1,17 @@
+## Network Doctor 7.80
+
+### Fixed: false "needs a permanent fix" banner (restart + disk false alarms)
+
+The orange "2 problems keep coming back" banner kept showing "An office PC keeps restarting or blue-screening"
+and "A disk is wearing out or has unreadable sectors" even after the app had judged both to be false alarms
+(clean power cuts counted as crashes; a warm-but-healthy NVMe SSD). The recurring-issue list now runs each item
+through the app's own genuine-vs-false check and **drops the false alarms**, so the banner and the Send-to-Claude
+list only carry real faults. Genuine failures — real blue screens, unreadable sectors, an SSD near end of life,
+or a disk Windows itself reports unhealthy — still show. Also fixed the disk check so a healthy SSD with a little
+write-life used (e.g. 2%) is correctly treated as clean, not "wearing out".
+
+---
+
 ## Network Doctor 7.79
 
 ### Fixed: phone showing "office PC not reachable" while the PC was fine
