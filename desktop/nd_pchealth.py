@@ -252,7 +252,15 @@ def alerts_for(issues):
     for g in issues:
         if g["kind"] == "auto_care" or not g["current"] or g["sev"] not in ("critical", "warning"):
             continue
-        out.append({"sev": g["sev"], "text": f"{g['pc']}: {g['title']}", "fix": g["what"], "kind": "pc_health"})
+        when = g.get("last") or g.get("first") or 0
+        tstr = ""
+        try:
+            if when:
+                tstr = " at " + time.strftime("%d %b %H:%M", time.localtime(float(when)))
+        except (TypeError, ValueError, OSError):
+            tstr = ""
+        out.append({"sev": g["sev"], "text": f"{g['pc']}: {g['title']}{tstr}", "fix": g["what"],
+                    "kind": "pc_health", "pc_kind": g.get("kind", ""), "when": when, "pc": g.get("pc", "")})
     return out
 
 

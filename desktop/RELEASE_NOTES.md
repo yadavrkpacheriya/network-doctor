@@ -1,3 +1,12 @@
+## Network Doctor 7.71
+
+### Breach alerts now show exactly when the breach happened
+
+Alerts and the phone notification now include the breach time (e.g. "RAHUL: find.exe calling out at 10 Dec 12:39",
+and the phone title reads "Breach at 12:39"), so you always know WHEN it happened - not just when the notification
+reached your phone, which can lag a little. The breach notification is also matched by the exact finding type now,
+so none of the detection kinds (rogue, fileless, bad-parent, beacon) can slip through without buzzing you.
+
 ## Network Doctor 7.70
 
 ### A breach now alerts your phone at once, and can quarantine the PC by itself

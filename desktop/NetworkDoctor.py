@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.70"
+VERSION = "7.71"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3424,19 +3424,32 @@ class App(tk.Tk):
         for k in [k for k, t in seen.items() if now - t > 86400]:
             seen.pop(k, None)
         import nd_push as PUSH
+        BREACH_KINDS = {"breach", "contained", "rogue_program", "rogue", "malware",
+                        "fileless", "bad_parent", "beacon"}
         fired = False
         for a in found:
             txt = (a.get("text") or "")
-            low = txt.lower()
-            is_breach = (a.get("sev") == "critical") and any(w in low for w in self._BREACH_WORDS)
+            pk = (a.get("pc_kind") or "").lower()
+            is_breach = (a.get("sev") == "critical") and (pk in BREACH_KINDS
+                                                          or any(w in txt.lower() for w in self._BREACH_WORDS))
             if not is_breach:
                 continue
             key = txt[:120]
             if key in seen:
                 continue
             seen[key] = now
+            # Put the breach TIME in the notification itself, so you know WHEN it happened, not just when the
+            # phone buzzed (Rakesh, 10 Dec: unsure about the time). alerts_for already appends "at <dd Mon HH:MM>".
+            when = a.get("when") or 0
+            tstr = ""
             try:
-                PUSH.send(topic, "⚠ Possible breach detected", txt, priority="urgent", tag="rotating_light")
+                if when:
+                    tstr = time.strftime("%H:%M", time.localtime(float(when)))
+            except (TypeError, ValueError, OSError):
+                tstr = ""
+            title = ("⚠ Breach at %s" % tstr) if tstr else "⚠ Possible breach detected"
+            try:
+                PUSH.send(topic, title, txt, priority="urgent", tag="rotating_light")
                 fired = True
             except Exception:  # noqa: BLE001
                 pass
