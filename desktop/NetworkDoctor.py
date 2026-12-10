@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.55"
+VERSION = "7.56"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1451,6 +1451,37 @@ class App(tk.Tk):
             if not _from_fix_all:
                 messagebox.showinfo(APP, "No online PCs found yet. Run a scan first, then press this again.")
             return
+        # Only push to PCs that actually NEED it. A PC already on a self-updating agent (>= the self-update floor)
+        # keeps itself current over the LAN and does NOT need the admin-share push - pushing to it just produces a
+        # scary "could not update / request not supported" when the share is closed, even though it is already up
+        # to date (Rakesh, 10 Dec: "why update only one PC when all are on 2.6.0"). So skip up-to-date PCs and only
+        # target the genuinely old ones (e.g. 2.3.0) that cannot self-update. We read each PC's current agent
+        # version from the latest Live PCs read.
+        try:
+            folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+            live = {(_r.get("pc") or "").upper(): _r for _r in EP.live_pcs(folder)}
+        except Exception:  # noqa: BLE001
+            live = {}
+        # A PC at or above the self-update floor keeps itself current over the LAN (a PC on 2.6.0 reaches 2.6.1 on
+        # its own within ~2 min) - it does NOT need the admin-share push. Only PCs BELOW the floor (e.g. 2.3.0)
+        # genuinely need pushing, because they cannot self-update. So skip every self-updating PC.
+        need, selfupd = [], 0
+        for t in targets:
+            r = live.get((t.get("name") or "").upper())
+            cur = EP._ver_tuple(r.get("agent")) if r and r.get("agent") else None
+            if cur is not None and cur >= EP.SELF_UPDATE_FLOOR:
+                selfupd += 1           # self-updates on its own - skip the push
+            else:
+                need.append(t)         # old agent that can't self-update, or unknown - push to it
+        self._agent_selfupd = selfupd
+        if not need:
+            if not _from_fix_all:
+                messagebox.showinfo(APP, "All %d online PC(s) run a self-updating agent, so they move to the latest "
+                                    "(%s) by themselves within a couple of minutes - nothing to push from here."
+                                    % (selfupd, nd_agent.AGENT_VERSION))
+            self.livepcs_count.set("All agents self-update themselves - nothing to push.")
+            return
+        targets = need
         if _from_fix_all:
             pass  # already confirmed in _livepcs_fix_everything; go straight to the push
         elif not messagebox.askyesno(APP, "Push the latest agent (%s) to all %d online PC(s) now, using the saved "
@@ -1486,22 +1517,29 @@ class App(tk.Tk):
             fails = [r for r in results if not r.get("ok")]
             self._log_event("info", "Pushed agent %s to %d of %d online PC(s)." %
                             (nd_agent.AGENT_VERSION, ok, len(results)), "Agent")
-            self.livepcs_count.set("Agent push finished: %d of %d updated." % (ok, len(results)))
-            msg = "Agent updated on %d of %d PC(s).\n\nEvery updated PC now self-updates by itself from here on." % (
-                ok, len(results))
+            selfupd = getattr(self, "_agent_selfupd", 0)
+            self.livepcs_count.set("Agent push finished: %d pushed, %d self-update themselves." % (ok, selfupd))
+            # Be honest: most PCs were SKIPPED because they already run a self-updating agent and move to the latest
+            # on their own - that is success, not failure. We only pushed to the genuinely old PCs that can't.
+            parts = []
+            if selfupd:
+                parts.append("%d PC(s) already run a self-updating agent, so they move to the latest (%s) by "
+                             "themselves within a couple of minutes - nothing to do there." %
+                             (selfupd, nd_agent.AGENT_VERSION))
+            parts.append("Updated %d old PC(s) that could not update themselves." % ok if ok else
+                         "No old PC needed the push." if not fails else "")
+            msg = "\n\n".join(p for p in parts if p)
             if fails:
-                # Group the failures by reason so Rakesh sees WHY most of them failed (almost always the admin
-                # share being blocked on this network), not just a long list.
                 from collections import Counter
                 reasons = Counter((f.get("detail") or "unreachable").strip()[:80] for f in fails)
-                msg += "\n\n%d could not be updated. Most common reasons:" % len(fails)
+                msg += "\n\n%d old PC(s) still could not be updated from here. Most common reasons:" % len(fails)
                 for reason, n in reasons.most_common(5):
                     msg += "\n  - %s  (%d PC%s)" % (reason, n, "" if n == 1 else "s")
-                msg += ("\n\nThese PCs run an old agent (2.3.0) that cannot update itself, and the push over the "
-                        "Windows admin share is being refused. The surest fix is to run the one-file setup "
-                        "(Setup > Deploy > 'Make 1-file setup') once on each - after that they self-update "
-                        "by themselves and never need this again.")
-            (messagebox.showinfo if ok else messagebox.showwarning)(APP, msg)
+                msg += ("\n\nThese run an old agent that cannot update itself, and the push over the Windows admin "
+                        "share is being refused on them. The surest fix is to run the one-file setup (Setup > "
+                        "Deploy > 'Make 1-file setup') once on each - after that they self-update by themselves and "
+                        "never need this again.")
+            (messagebox.showwarning if fails else messagebox.showinfo)(APP, msg)
             self._livepcs_refresh()
 
         import threading

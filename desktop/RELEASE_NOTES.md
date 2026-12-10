@@ -1,3 +1,15 @@
+## Network Doctor 7.56
+
+### "Update all agents" no longer scares you about PCs that are already fine
+
+Pressing "Fix everything + update agents" tried to push the agent to every PC over the Windows admin share - even
+PCs already running a current, self-updating agent. On a workgroup network that share is normally closed, so those
+PCs came back as "could not update / request not supported", and the message wrongly blamed "old agent 2.3.0" even
+though they were already up to date. It now only pushes to PCs that genuinely cannot update themselves (very old
+agents); every PC on a self-updating agent is left alone because it moves to the latest on its own within a couple
+of minutes. The result message now says plainly how many self-update themselves vs how many old PCs were pushed,
+instead of counting healthy PCs as failures.
+
 ## Network Doctor 7.55
 
 ### Now tells you WHY a PC is slow - and whether it's the same as a security problem (agent 2.6.1)

@@ -381,9 +381,11 @@ class UpdateAllAgentsButton(unittest.TestCase):
         self.assertIn("def _livepcs_update_all(self, _from_fix_all=False):", src)
         # it must target online Windows PCs and push via the shared deploy_all path
         start = src.index("def _livepcs_update_all(self, _from_fix_all=False):")
-        body = src[start:start + 3500]
+        body = src[start:start + 6000]
         self.assertIn("DP.windows_targets(", body)
         self.assertIn("DP.deploy_all(", body)
+        # it must skip PCs that already self-update and only push to genuinely old ones
+        self.assertIn("SELF_UPDATE_FLOOR", body)
 
     def test_button_is_on_the_live_pcs_tab(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
