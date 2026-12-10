@@ -246,6 +246,19 @@ class _AlertsTabState extends State<AlertsTab> {
           ),
         ),
         const SizedBox(height: 8),
+        // Fix all open alerts in one tap (Rakesh, 10 Dec): auto-fix the safe ones, close the false alarms, leave
+        // the real ones. Same action the desktop 'Fix all' button runs.
+        FilledButton.icon(
+          icon: const Icon(Icons.auto_fix_high),
+          label: const Text('Fix all alerts'),
+          onPressed: () async {
+            final go = await _confirm(context, 'Fix all alerts',
+                'Auto-fix every safe alert, close the false alarms, and leave only the ones that need you '
+                '(a real breach, a failing disk). Continue?');
+            if (go && context.mounted) await runOnPc(context, 'fix_all', const {}, title: 'Fix all alerts');
+          },
+        ),
+        const SizedBox(height: 8),
         // Notification history - the alerts that were pushed to this phone, viewable even when the office PC is
         // off or unreachable (Rakesh, 10 Dec: couldn't see notification history on mobile).
         Card(

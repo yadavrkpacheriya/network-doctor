@@ -2184,6 +2184,7 @@ class AlertsTab:
         ttk.Button(act, text="Copy", command=self.copy).pack(side="left", padx=6)
         ttk.Button(act, text="Auto-fixes...", command=self.open_autofixes).pack(side="left", padx=6)
         ttk.Button(act, text="Top daily issues", command=self.open_daily_issues).pack(side="left", padx=6)
+        ttk.Button(act, text="Fix all", style="Big.TButton", command=self.app.fix_all_alerts).pack(side="left", padx=6)
         ttk.Button(act, text="Clear all alerts", command=self.app.clear_all_alerts).pack(side="left", padx=6)
         ttk.Label(act, text="Double-click an alert to troubleshoot it", foreground="#667085").pack(side="left", padx=8)
         cols = ("prio", "device", "alert", "fix", "times", "status")
@@ -3072,12 +3073,13 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     # PC's details, its issues and the fix per issue show together). The single "All computers" page is the
     # list + detail view; the old PCs & laptops and PC health sub-pages are folded into it.
     ("computers_s", "Computers", "#0f766e", "#ccfbf1", [("livepcs", "All computers")]),
-    # everything wrong + why
-    ("alerts_s", "Network Issues", "#c2410c", "#ffedd5", [("alerts", "Alerts"), ("problems", "Problems"),
-                                                          ("rca", "Root cause"), ("checks", "Health checks"),
-                                                          ("history", "History & trends")]),
-    # make it right
-    ("fix_s", "Fixer", "#b45309", "#fef3c7", [("commands", "Commands"), ("pccare", "PC Care (repair & clean-up)")]),
+    # ONE fixer menu: everything about seeing a problem and fixing it in one place (Rakesh, 10 Dec: merge Alerts,
+    # Root cause, Problems, Commands and PC Care into a single "Fixer AI" menu so he doesn't hop between tabs).
+    # Alerts is first and carries the 'Fix all' button - the one-stop place.
+    ("alerts_s", "Fixer AI", "#c2410c", "#ffedd5", [("alerts", "Alerts & Fix all"), ("rca", "Root cause"),
+                                                    ("problems", "Problems"), ("commands", "Commands"),
+                                                    ("pccare", "PC Care (repair & clean-up)"),
+                                                    ("checks", "Health checks"), ("history", "History & trends")]),
     ("internet_s", "Internet & Usage", "#047857", "#d1fae5", [("monitor", "Live monitor"), ("usage", "Usage"),
                                                               ("bwplan", "Bandwidth plan"), ("slow", "Slow website?")]),
     # advanced network tools + line tests
@@ -3110,7 +3112,7 @@ ONLINE_PAGES = {"t_speed", "t_web", "t_dns", "t_remote", "expose", "slow"}
 # other section is hidden to keep it simple; switch back to Online/Auto to see them all again.
 VIEW_CHOICES = ("Table", "List", "Table (all tabs)", "List (all tabs)")
 
-OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "fix_s", "setup_s"]
+OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "alerts_s", "setup_s"]
 
 
 class SectionNav:
@@ -3237,9 +3239,9 @@ class SectionNav:
         b = self.sub_btn.get(key)
         if b is not None:
             b.configure(text=f" {text} ")
-        if key == "alerts" and "alerts_s" in self.sec_btn:  # the open-alert count also on the section
+        if key == "alerts" and "alerts_s" in self.sec_btn:  # the open-alert count also on the Fixer AI section
             n = re.search(r"\((\d+)\)", text)
-            self.sec_btn["alerts_s"].configure(text=f"Alerts ({n.group(1)})" if n else "Alerts")
+            self.sec_btn["alerts_s"].configure(text=f"Fixer AI ({n.group(1)})" if n else "Fixer AI")
 
     def select_section(self, key):
         self.select(self.last.get(key) or self.section(key)[4][0][0])
@@ -3332,7 +3334,7 @@ class SectionNav:
 if core.IS_PRO:
     _PRO_PAGES = {
         "security_s": [("defense", "Auto-defense"), ("vuln", "Security check"), ("expose", "Internet exposure")],
-        "fix_s": [("capture", "Packet capture")],
+        "alerts_s": [("capture", "Packet capture")],   # Pro packet capture now lives in the merged Fixer AI menu
         "setup_s": [("accounts", "Users & sign-in"), ("audit", "Audit log"),
                     ("telemetry", "Usage & crash reports")],
     }

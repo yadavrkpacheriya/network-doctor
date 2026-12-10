@@ -1,3 +1,16 @@
+## Network Doctor 7.89
+
+### One "Fixer AI" menu + a "Fix all" button
+
+- **One menu for fixing.** Alerts, Root cause, Problems, Commands, PC Care, Health checks and History are now all
+  under a single **Fixer AI** menu, so you don't hop between tabs to find a fix. Alerts (with Fix all) is first.
+- **"Fix all" button** (on Alerts, and on the phone app). One tap: it auto-fixes every safe alert, closes the ones
+  it can see are false alarms (warm-but-healthy disk, a signed business app, a cloud/DNS "beacon", power-cut
+  restarts), and leaves only the few that genuinely need you to decide - a possible breach or a failing disk - so
+  you focus on those. Nothing destructive runs by itself; router fixes use the saved login.
+
+---
+
 ## Network Doctor 7.88
 
 ### Stale agents: clearer dates, and reviving a stuck agent

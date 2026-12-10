@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.88"
+VERSION = "7.89"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -962,6 +962,79 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         self.var_status.set(f"Cleared {n} alert(s).")
+
+    def fix_all_alerts(self):
+        """One button: go through EVERY open alert and deal with it (Rakesh, 10 Dec: a 'fix all' for all alerts at
+        once). For each open alert:
+          - if the app judges it a LIKELY FALSE alarm (warm SSD, signed app, cloud 'beacon', power-cut restarts),
+            mark it fixed - it was never a real problem;
+          - if it has a SAFE automatic fix (and the router login is saved for a router fix), apply it now;
+          - otherwise leave it open and count it as 'needs you' (a real breach / disk / thing only a person should
+            decide, e.g. quarantining a PC).
+        Runs on a worker thread because router fixes talk to the router. Reports a plain summary at the end."""
+        from tkinter import messagebox
+        open_alerts = [x for x in self.alert_log.recent(1000) if x.get("status") == "open"]
+        if not open_alerts:
+            messagebox.showinfo(APP, "There are no open alerts to fix.")
+            return
+        if not messagebox.askyesno(APP, "Fix all %d open alert(s) now?\n\nNetwork Doctor will auto-fix every safe one, "
+                                   "close the ones it can see are false alarms, and leave only the few that need you "
+                                   "to decide (a real breach, a failing disk). Safe router fixes use the saved login; "
+                                   "nothing destructive runs by itself." % len(open_alerts)):
+            return
+        self.var_status.set("Fixing all alerts...")
+
+        def work():
+            import nd_pchealth as _PH
+            false_closed = fixed = needs_you = 0
+            for x in open_alerts:
+                try:
+                    r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
+                    kind = r.get("kind", "")
+                    # 1) likely-false -> close it (it isn't a real problem)
+                    verdict = ""
+                    try:
+                        verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict", "")
+                    except Exception:  # noqa: BLE001
+                        verdict = ""
+                    if verdict == "likely_false":
+                        self.alert_log.set_status([x["id"]], "fixed", by="Fix all (false alarm)")
+                        false_closed += 1
+                        continue
+                    # 2) has a safe auto-fix -> force it now (bypass the repeat threshold)
+                    has_safe = kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))
+                    if has_safe and self.router_client(ask=False) is not None:
+                        x["count"] = max(x.get("count", 1), 99)      # force _auto_fix past its repeat threshold
+                        self._auto_fix(x)
+                        fixed += 1
+                        continue
+                    # 3) anything else needs a person (real breach/disk/etc.) - leave open
+                    needs_you += 1
+                except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
+                    needs_you += 1
+            self.alert_log.save()
+            self.q.put(("call", lambda: self._fix_all_done(false_closed, fixed, needs_you)))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fix_all_done(self, false_closed, fixed, needs_you):
+        from tkinter import messagebox
+        try:
+            self.alerts_tab.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+        parts = []
+        if fixed:
+            parts.append("%d fixed automatically." % fixed)
+        if false_closed:
+            parts.append("%d closed as false alarms (a warm-but-healthy disk, a signed program, a cloud address, "
+                         "or power-cut restarts)." % false_closed)
+        if needs_you:
+            parts.append("%d still need you - these are the real ones (a possible breach, a failing disk). Open "
+                         "each and use its own fix / Quarantine button." % needs_you)
+        self.var_status.set("Fix all: %d fixed, %d false closed, %d need you." % (fixed, false_closed, needs_you))
+        messagebox.showinfo(APP, "\n\n".join(parts) or "Nothing to do - all alerts are already handled.")
 
     def _tab_inventory(self):
         f = self.nav.page("inventory")
@@ -8888,6 +8961,33 @@ class App(tk.Tk):
             self.alert_log.save()
             self._refresh_alerts()
             return {"ok": True, "message": "Alert updated"}
+        if name == "fix_all":
+            # Fix all open alerts from the phone (Rakesh, 10 Dec): same logic as the desktop 'Fix all' - auto-fix
+            # the safe ones, close the false alarms, leave the real ones for a person.
+            import nd_pchealth as _PH
+            open_alerts = [x for x in self.alert_log.recent(1000) if x.get("status") == "open"]
+            false_closed = fixed = needs_you = 0
+            for x in open_alerts:
+                try:
+                    r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
+                    kind = r.get("kind", "")
+                    if _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict") == "likely_false":
+                        self.alert_log.set_status([x["id"]], "fixed", by="Fix all (phone)")
+                        false_closed += 1
+                        continue
+                    if kind in AL.AUTO_SAFE and any(f.get("where") == "router" for f in r.get("auto", [])) \
+                            and self.router_client(ask=False) is not None:
+                        x["count"] = max(x.get("count", 1), 99)
+                        self._auto_fix(x)
+                        fixed += 1
+                        continue
+                    needs_you += 1
+                except Exception:  # noqa: BLE001
+                    needs_you += 1
+            self.alert_log.save()
+            self._refresh_alerts()
+            return {"ok": True, "message": "Fixed %d, closed %d false alarm(s), %d need you." %
+                    (fixed, false_closed, needs_you)}
         if name == "alert_fix":
             x = self.alert_log.get(str(a.get("id")))
             if not x:
