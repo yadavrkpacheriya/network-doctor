@@ -813,6 +813,12 @@ class _ProblemsTab extends StatelessWidget {
     final missing = ((rca['missing'] as List?) ?? const []).map((e) => e.toString()).toList();
     final issues = ((s['issues'] as List?) ?? const []).cast<Map>();
     final scan = s['scan'] as Map?;
+    final fx = Map<String, dynamic>.from((s['fixer_summary'] as Map?) ?? const {});
+    final signals = ((fx['signals'] as List?) ?? const []).cast<Map>();
+    final fixer = ((fx['fixer'] as List?) ?? const []).cast<Map>();
+    final recent = ((fx['fixer_recent'] as List?) ?? const []).cast<Map>();
+    final falseSig = signals.where((x) => x['verdict'] == 'likely_false').toList();
+    final realSig = signals.where((x) => x['verdict'] != 'likely_false').toList();
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
@@ -820,7 +826,72 @@ class _ProblemsTab extends StatelessWidget {
             '${scan == null ? 'no scan yet' : 'last scan ${scan['finished'] ?? scan['started'] ?? ''}'}',
             style: t.bodySmall),
         const SizedBox(height: 8),
-        Text('Root cause', style: t.titleMedium),
+        // Fixer summary & appearance patterns across all PCs (Rakesh, 10 Dec: Root cause not even available on
+        // mobile). Mirrors the desktop Root cause 'Fixer summary & patterns'.
+        if (fx.isNotEmpty) ...[
+          Text('Fixer summary & patterns', style: t.titleMedium),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'Across ${fx['total_pcs'] ?? '?'} PCs:  ${fx['total_signals'] ?? 0} signals · '
+                'fixer solved ${fx['solved'] ?? 0} · ${fx['open'] ?? 0} need a look · '
+                '${fx['false'] ?? 0} look like false alarms',
+                style: t.bodySmall),
+            ),
+          ),
+          if (falseSig.isNotEmpty)
+            Card(
+              child: ExpansionTile(
+                leading: const Icon(Icons.verified_user, color: Colors.grey),
+                title: Text('${falseSig.length} likely FALSE alarm${falseSig.length == 1 ? '' : 's'}'),
+                subtitle: const Text('same signal on many PCs — not real breaches'),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final x in falseSig)
+                    Text('• ${x['kind']}: ${x['item']} — on ${x['pc_count']} PCs, ${x['count']}×, '
+                        '${x['first']}→${x['last']}'
+                        '${(x['burst'] is num && (x['burst'] as num) > 1) ? '  (${x['burst']} in one minute)' : ''}',
+                        style: t.bodySmall?.copyWith(color: Colors.grey)),
+                ],
+              ),
+            ),
+          for (final x in realSig)
+            Card(
+              child: ListTile(
+                leading: Icon(x['verdict'] == 'genuine' ? Icons.gpp_bad : Icons.help_outline,
+                    color: x['verdict'] == 'genuine' ? Colors.red.shade700 : Colors.orange.shade800),
+                title: Text('${x['verdict'] == 'genuine' ? 'REAL' : 'CHECK'} · ${x['kind']}: ${x['item']}'),
+                subtitle: Text('on ${x['pc_count']} PC(s), ${x['count']}×, ${x['first']}→${x['last']}'
+                    '${(x['pcs'] is List && (x['pcs'] as List).isNotEmpty && (x['pc_count'] ?? 0) <= 6) ? '\nPCs: ${(x['pcs'] as List).join(', ')}' : ''}',
+                    style: t.bodySmall),
+                isThreeLine: true,
+              ),
+            ),
+          if (fixer.isNotEmpty || recent.isNotEmpty)
+            Card(
+              child: ExpansionTile(
+                leading: const Icon(Icons.auto_fix_high, color: Colors.indigo),
+                title: const Text('Auto-fixer track record'),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final r in fixer)
+                    Text('• ${r['kind']}: tried ${r['tries']}, solved ${r['ok']}, undone ${r['undone']}, '
+                        '${r['confidence']}% confidence', style: t.bodySmall),
+                  if (recent.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text('Recent auto-fixes', style: t.labelLarge),
+                    for (final r in recent)
+                      Text('• ${r['at']}  ${r['kind']}: ${r['title']} [${r['status']}]', style: t.bodySmall),
+                  ],
+                ],
+              ),
+            ),
+          const SizedBox(height: 12),
+        ],
+        Text('Network root cause', style: t.titleMedium),
         if (finds.isEmpty)
           const Card(child: ListTile(leading: Icon(Icons.check_circle, color: Colors.green), title: Text('No problem pattern found so far'))),
         for (final f in finds)

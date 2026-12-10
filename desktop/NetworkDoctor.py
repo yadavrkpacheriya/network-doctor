@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.76"
+VERSION = "7.77"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9391,6 +9391,20 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         snap["livepcs"] = livepcs
+        # Fixer summary & appearance patterns for the phone (Rakesh, 10 Dec: "what about the mobile app"). Same data
+        # the desktop Root cause 'Fixer summary & patterns' shows - which signals are mass false alarms, which are
+        # genuine, the fixer's track record, and recent auto-fixes - so the phone can show it too.
+        try:
+            fs = self._fix_summary_data(now=now)
+            # keep the phone payload small: drop long PC lists on big mass groups, cap signals
+            for sg in fs.get("signals", []):
+                if len(sg.get("pcs", [])) > 8:
+                    sg["pcs"] = sg["pcs"][:8]
+            fs["signals"] = fs.get("signals", [])[:40]
+            fs["fixer_recent"] = fs.get("fixer_recent", [])[:12]
+            snap["fixer_summary"] = fs
+        except Exception:  # noqa: BLE001
+            snap["fixer_summary"] = None
         # Security brain: how much the office-wide threat memory has learned, for the phone (Rakesh, 9 Dec).
         try:
             snap["brain"] = {"summary": TBRAIN.summary(EP.default_dirs(self._settings().get("endpoint_dir") or ""), now=now),

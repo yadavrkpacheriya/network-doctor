@@ -1,3 +1,16 @@
+## Network Doctor 7.77
+
+### Root cause now on the phone (and richer than the PC)
+
+The phone app now has a full **Root cause** screen - open it straight from any alert's "Open Root cause" button
+(it used to point nowhere). It shows the whole fixer picture: likely-false vs genuine signals, each signal's
+appearance pattern across all PCs (how many PCs, how often, same-minute bursts, first/last seen), the auto-fixer's
+learned confidence per problem type, and recent auto-fixes. The per-PC findings list now also marks each item
+"likely false" or "real" so a mass false alarm reads calmly instead of as a red breach. (PC app sends the new
+`fixer_summary` to the phone.)
+
+---
+
 ## Network Doctor 7.76
 
 #### agent version 2.7.2

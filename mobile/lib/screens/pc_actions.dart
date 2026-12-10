@@ -393,7 +393,7 @@ class _AlertsTabState extends State<AlertsTab> {
         isThreeLine: true,
         trailing: const Icon(Icons.chevron_right),
         onTap: () => Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => TroubleshootPage(alert: a)))
+            .push(MaterialPageRoute(builder: (_) => TroubleshootPage(alert: a, s: widget.s)))
             .then((_) => widget.onRefresh()),
       ),
     );
@@ -470,8 +470,9 @@ class AutoFixesTab extends StatelessWidget {
 }
 
 class TroubleshootPage extends StatefulWidget {
-  const TroubleshootPage({super.key, required this.alert});
+  const TroubleshootPage({super.key, required this.alert, this.s = const {}});
   final Map<String, dynamic> alert;
+  final Map<String, dynamic> s;
 
   @override
   State<TroubleshootPage> createState() => _TroubleshootPageState();
@@ -503,6 +504,15 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
         if ('${a['why'] ?? ''}'.isNotEmpty) Text('${a['why']}'),
         const SizedBox(height: 8),
         Text('Fix: ${a['fix']}', style: t.titleSmall),
+        const SizedBox(height: 8),
+        // The alert text often says "Open Root cause" - give it a real destination (Rakesh, 10 Dec: Root cause not
+        // even available on mobile). Opens the full fixer summary + appearance patterns.
+        FilledButton.icon(
+          icon: const Icon(Icons.travel_explore),
+          label: const Text('Open Root cause'),
+          onPressed: () => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => RootCausePage(s: widget.s, focusItem: '${a['title'] ?? a['text'] ?? ''}'))),
+        ),
         const SizedBox(height: 12),
         if (fixes.isNotEmpty) ...[
           Text('Fix it automatically', style: t.titleMedium),
@@ -563,6 +573,153 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
           ),
         ]),
       ]),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ Root cause (full screen, phone-first)
+/// A dedicated, full-screen Root cause / fixer summary for the phone - deliberately richer than the Windows app:
+/// a headline bar, false-alarm vs genuine split, per-signal appearance patterns across all PCs, the auto-fixer's
+/// learned track record, and recent auto-fixes. Reads s['fixer_summary'] from the live snapshot (Rakesh, 10 Dec:
+/// "Root cause not even available" + "I want my phone app more advanced than the Windows app").
+class RootCausePage extends StatelessWidget {
+  const RootCausePage({super.key, required this.s, this.focusItem = ''});
+  final Map<String, dynamic> s;
+  final String focusItem;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final fx = Map<String, dynamic>.from((s['fixer_summary'] as Map?) ?? const {});
+    final signals = ((fx['signals'] as List?) ?? const []).cast<Map>();
+    final fixer = ((fx['fixer'] as List?) ?? const []).cast<Map>();
+    final recent = ((fx['fixer_recent'] as List?) ?? const []).cast<Map>();
+    final falseSig = signals.where((x) => x['verdict'] == 'likely_false').toList();
+    final genuine = signals.where((x) => x['verdict'] == 'genuine').toList();
+    final check = signals.where((x) => x['verdict'] == 'check').toList();
+
+    Widget sigCard(Map x, {bool muted = false}) {
+      final pcs = (x['pcs'] as List?) ?? const [];
+      final burst = (x['burst'] is num) ? (x['burst'] as num).toInt() : 0;
+      return Card(
+        child: ListTile(
+          leading: Icon(
+            x['verdict'] == 'genuine'
+                ? Icons.gpp_bad
+                : x['verdict'] == 'likely_false'
+                    ? Icons.verified_user
+                    : Icons.help_outline,
+            color: x['verdict'] == 'genuine'
+                ? Colors.red.shade700
+                : x['verdict'] == 'likely_false'
+                    ? Colors.grey
+                    : Colors.orange.shade800,
+          ),
+          title: Text('${x['kind']}: ${x['item']}',
+              style: muted ? t.bodyMedium?.copyWith(color: Colors.grey) : null),
+          subtitle: Text(
+            'on ${x['pc_count']} PC(s) · ${x['count']}× · ${x['first']}→${x['last']}'
+            '${burst > 1 ? ' · $burst in one minute' : ''}'
+            '${(pcs.isNotEmpty && (x['pc_count'] ?? 0) <= 8) ? '\nPCs: ${pcs.join(', ')}' : ''}'
+            '${(x['sample_detail'] ?? '').toString().isNotEmpty ? '\n${x['sample_detail']}' : ''}',
+            style: t.bodySmall,
+          ),
+          isThreeLine: true,
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Root cause'), actions: [
+        IconButton(
+            tooltip: 'How this is decided',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => showDialog(
+                context: context,
+                builder: (_) => AlertDialog(
+                      title: const Text('How Root cause decides'),
+                      content: const Text(
+                          'The same signal on many PCs at once is almost never a real breach — it is marked a '
+                          'likely false alarm. A program calling out to the internet on one PC is the strongest '
+                          'sign of a real breach and is marked REAL. The auto-fixer learns from every fix it '
+                          'applies, so its confidence per problem type improves over time.'),
+                      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+                    ))),
+      ]),
+      body: fx.isEmpty
+          ? const Center(
+              child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('No root-cause data from the PC yet. The PC app needs to be running (it is off at '
+                      'night). Pull to refresh on the previous screen once it is on.',
+                      textAlign: TextAlign.center)))
+          : ListView(padding: const EdgeInsets.all(12), children: [
+              Card(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Across ${fx['total_pcs'] ?? '?'} PCs', style: t.titleMedium),
+                    const SizedBox(height: 4),
+                    Text('${fx['total_signals'] ?? 0} distinct signals · fixer auto-solved ${fx['solved'] ?? 0} · '
+                        '${fx['open'] ?? 0} need a look · ${fx['false'] ?? 0} likely false alarms'),
+                  ]),
+                ),
+              ),
+              if (genuine.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('Real / needs attention', style: t.titleMedium),
+                for (final x in genuine) sigCard(x),
+              ],
+              if (check.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('Worth checking', style: t.titleMedium),
+                for (final x in check) sigCard(x),
+              ],
+              if (falseSig.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('Likely false alarms (${falseSig.length})', style: t.titleMedium),
+                Text('Same signal fired on many PCs at once — not real breaches.', style: t.bodySmall),
+                for (final x in falseSig) sigCard(x, muted: true),
+              ],
+              if (fixer.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text('Auto-fixer track record', style: t.titleMedium),
+                for (final r in fixer)
+                  Card(
+                    child: ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.auto_fix_high, color: Colors.indigo),
+                      title: Text('${r['kind']}'),
+                      subtitle: Text('tried ${r['tries']} · solved ${r['ok']} · undone ${r['undone']}'),
+                      trailing: Text('${r['confidence']}%',
+                          style: t.titleMedium?.copyWith(
+                              color: (r['confidence'] is num && (r['confidence'] as num) >= 80)
+                                  ? Colors.green.shade700
+                                  : Colors.orange.shade800)),
+                    ),
+                  ),
+              ],
+              if (recent.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text('Recent auto-fixes', style: t.titleMedium),
+                for (final r in recent)
+                  Card(
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(
+                          '${r['status']}' == 'ok' || '${r['status']}' == 'done'
+                              ? Icons.check_circle
+                              : '${r['status']}'.contains('undone')
+                                  ? Icons.undo
+                                  : Icons.schedule,
+                          color: '${r['status']}' == 'ok' ? Colors.green.shade700 : Colors.grey),
+                      title: Text('${r['kind']}: ${r['title']}'),
+                      subtitle: Text('${r['at']} · ${r['status']}'),
+                    ),
+                  ),
+              ],
+            ]),
     );
   }
 }
@@ -1600,8 +1757,27 @@ class LivePcsTab extends StatelessWidget {
                 if (_ms(r['findings']).isNotEmpty) ...[
                   const SizedBox(height: 6),
                   for (final f in _ms(r['findings']).take(6))
-                    Text('• [${f['sev'] ?? ''}] ${f['item'] ?? ''} — ${f['detail'] ?? ''}',
-                        style: t.bodySmall),
+                    Builder(builder: (_) {
+                      final v = (f['verdict'] ?? '').toString();
+                      final falseAlarm = v == 'likely_false';
+                      final mass = (f['mass'] is num) ? (f['mass'] as num).toInt() : 0;
+                      final tag = falseAlarm
+                          ? '✓ likely false'
+                          : v == 'genuine'
+                              ? '⚠ real'
+                              : '';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(
+                          '• [${f['sev'] ?? ''}] ${f['item'] ?? ''}'
+                          '${tag.isEmpty ? '' : '  ($tag${mass > 1 ? ', on $mass PCs' : ''})'}'
+                          ' — ${f['detail'] ?? ''}',
+                          style: t.bodySmall?.copyWith(
+                              color: falseAlarm ? Colors.grey : null,
+                              fontStyle: falseAlarm ? FontStyle.italic : null),
+                        ),
+                      );
+                    }),
                 ],
               ]),
             ),
