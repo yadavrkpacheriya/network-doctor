@@ -394,6 +394,17 @@ class UpdateAllAgentsButton(unittest.TestCase):
         self.assertIn("Update all agents now", src)
         self.assertIn("command=self._livepcs_update_all", src)
 
+    def test_double_click_opens_a_full_pc_window(self):
+        # Rakesh, 10 Dec: double-click a PC -> a window with full details, each issue's single fix, and fix-all.
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn('"<Double-1>", self._livepcs_open_window', src)
+        self.assertIn("def _livepcs_open_window", src)
+        self.assertIn("def _livepcs_fill_window", src)
+        win = src[src.index("def _livepcs_fill_window"):src.index("def _livepcs_act")]
+        self.assertIn("Fix this now", win)                 # per-issue single fix button
+        self.assertIn("Fix EVERYTHING on this PC", win)    # all at once
+        self.assertIn("_ISSUE_FIX", src)                   # maps each issue kind to its fix command
+
 
 class PhoneLivePcsAndUpdateAction(unittest.TestCase):
     """Rakesh, 2 Dec: 'update the phone app also for the same'. The phone snapshot must carry livepcs rows and

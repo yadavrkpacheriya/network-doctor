@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.59"
+VERSION = "7.60"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1056,6 +1056,7 @@ class App(tk.Tk):
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
         self.livepcs_tv.bind("<<TreeviewSelect>>", self._livepcs_pick)
+        self.livepcs_tv.bind("<Double-1>", self._livepcs_open_window)   # double-click: full PC window
         b = ttk.Frame(pv, padding=(2, 6)); pv.add(b, weight=2)
         self.livepcs_detail = tk.Text(b, height=8, wrap="word", font=("Segoe UI", 9),
                                       relief="flat", background="#f8fafc")
@@ -1115,6 +1116,7 @@ class App(tk.Tk):
             return
         tv.delete(*tv.get_children())
         self._livepcs_rows = {}
+        self._livepcs_last = rows        # kept for the per-PC double-click window to reuse
         bad = 0
         for r in rows:
             self._livepcs_rows[r["pc"]] = r
@@ -1239,6 +1241,140 @@ class App(tk.Tk):
                        command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=6)
             ttk.Button(self.livepcs_actions, text="Turn off auto-protect here",
                        command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=6)
+
+    # Map an issue's kind to the one fix command that resolves it, so each issue can carry its own single-fix
+    # button in the per-PC window (Rakesh, 10 Dec: "single fix and all-fix at once, clickable").
+    _ISSUE_FIX = {
+        "slow_cpu": ("fix-cpuram", "Free CPU/RAM"), "slow_ram": ("fix-cpuram", "Free CPU/RAM"),
+        "slow_disk": ("fix-disk", "Free & check disk"), "slow_startup": ("fix-slow", "Fix slow/hang"),
+        "disk_space": ("fix-disk", "Free & check disk"), "disk_errors": ("fix-disk", "Free & check disk"),
+        "filesystem": ("fix-disk", "Free & check disk"), "crashes": ("fix-crash", "Blue-screen repair"),
+        "rogue_program": ("fix-security", "Security clean"), "contained": ("fix-security", "Security clean"),
+        "windows_update": ("fix-security", "Security clean"), "auto_removed": (None, None),
+    }
+
+    def _livepcs_open_window(self, _=None):
+        """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
+        with its own single-fix button, all-at-once fix buttons, scans and history (Rakesh, 10 Dec)."""
+        sel = self.livepcs_tv.selection()
+        if not sel:
+            return
+        r = self._livepcs_rows.get(sel[0])
+        if not r:
+            return
+        pc = r["pc"]
+        win = tk.Toplevel(self)
+        win.title("%s - full details, issues & fixes" % pc)
+        win.geometry("860x680")
+        try:
+            win.transient(self); win.configure(background="#ffffff")
+        except Exception:  # noqa: BLE001
+            pass
+        self._pcwin = getattr(self, "_pcwin", {})
+        self._pcwin[pc] = win
+        out = nd_tabs.scroll_area(win)
+        self._livepcs_fill_window(out, pc)
+        # Live refresh: rebuild the window content every ~5 s from the newest data while it is open.
+        def tick():
+            if not win.winfo_exists():
+                self._pcwin.pop(pc, None)
+                return
+            try:
+                for w in out.winfo_children():
+                    w.destroy()
+                self._livepcs_fill_window(out, pc)
+            except Exception:  # noqa: BLE001
+                pass
+            win.after(5000, tick)
+        win.after(5000, tick)
+
+    def _livepcs_fill_window(self, out, pc):
+        """Build the per-PC window body for `pc` from the latest Live PCs read. Called on open and on each refresh."""
+        row = next((x for x in getattr(self, "_livepcs_last", []) if x.get("pc") == pc), None)
+        if row is None:
+            try:
+                row = next((x for x in EP.live_pcs(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
+                            if x.get("pc") == pc), None)
+            except Exception:  # noqa: BLE001
+                row = None
+        r = row or {"pc": pc}
+
+        def _gb(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
+        # ---- Header: full details ----
+        hdr = nd_tabs.section_card(out, "%s   (%s)" % (pc, r.get("ip", "?")), "#0f766e")
+        state = r.get("fresh", "?")
+        det = []
+        det.append("Status: %s    Agent: %s    Last report: %s    Uptime: %s"
+                   % (state, r.get("agent", "?"), r.get("last", "-") or "-", r.get("uptime", "-") or "-"))
+        if r.get("model") or r.get("cpu_name"):
+            det.append("System: %s   %s" % (r.get("model", ""), r.get("cpu_name", "")))
+        rg, mu = _gb(r.get("ram_gb")), r.get("mem_used_pct")
+        if rg:
+            used = (" - %d%% used (%.1f of %.1f GB)" % (int(float(mu)), rg * float(mu) / 100, rg)) if str(mu).replace(".", "").isdigit() else ""
+            det.append("RAM: %.1f GB total%s" % (rg, used))
+        dg, df = _gb(r.get("disk_gb")), _gb(r.get("disk_free_gb"))
+        if dg:
+            det.append("Disk C:  %.0f GB total - %.0f GB used, %.0f GB free (%d%% free)"
+                       % (dg, dg - df, df, round(100 * df / dg)) if df is not None else "Disk C:  %.0f GB total" % dg)
+        if str(r.get("cpu", "")).replace(".", "").isdigit():
+            det.append("CPU load now: %s%%" % r.get("cpu"))
+        if r.get("os_version"):
+            det.append("Windows: %s (%s)" % (r.get("os", ""), r.get("os_version", "")))
+        if r.get("serial"):
+            det.append("Serial: %s    System type: %s" % (r.get("serial"), r.get("os", "")))
+        ttk.Label(hdr, text="\n".join(det), justify="left", foreground="#334155").pack(anchor="w")
+
+        # ---- Each issue with its own single fix button ----
+        issues = r.get("findings") or []
+        if r.get("contained"):
+            ic = nd_tabs.section_card(out, "Security: this PC is auto-contained", "#b91c1c")
+            ttk.Label(ic, text=("Internet blocked" if r["contained"] == "full" else "Only the bad address is blocked")
+                      + " - use the buttons to change it.", foreground="#334155").pack(anchor="w")
+            bb = ttk.Frame(ic); bb.pack(anchor="w", pady=(4, 0))
+            ttk.Button(bb, text="Undo - full internet", command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
+            ttk.Button(bb, text="Limited - block only bad address", command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=6)
+            ttk.Button(bb, text="Turn off auto-protect here", command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=6)
+
+        ic = nd_tabs.section_card(out, "Issues on this PC (%d) - fix each one, or all at once" % len(issues),
+                                  "#c2410c" if issues else "#059669")
+        if not issues:
+            ttk.Label(ic, text="No warnings or critical issues. This PC looks healthy.",
+                      foreground="#059669").pack(anchor="w")
+        else:
+            for x in issues:
+                box = ttk.Frame(ic); box.pack(fill="x", pady=3)
+                sev = (x.get("sev") or "").upper()
+                head = x.get("title") or x.get("item", "")
+                col = "#b91c1c" if sev == "CRITICAL" else "#b45309"
+                ttk.Label(box, text="[%s] %s" % (sev, head), foreground=col,
+                          font=("Segoe UI", 10, "bold")).pack(anchor="w")
+                if x.get("detail"):
+                    ttk.Label(box, text=x["detail"], foreground="#334155", wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
+                if x.get("fix"):
+                    ttk.Label(box, text="Fix: " + x["fix"], foreground="#0f766e", wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
+                job, jlabel = self._ISSUE_FIX.get((x.get("kind") or "").lower(), (None, None))
+                if job:
+                    ttk.Button(box, text="Fix this now (%s)" % jlabel,
+                               command=lambda p=pc, j=job, l=head: self._livepcs_fix_one(p, j, l)).pack(anchor="w", padx=(12, 0), pady=(2, 0))
+
+        # ---- All fixes at once + scans + history ----
+        fx = nd_tabs.section_card(out, "Fix / scan this PC", "#334155")
+        r1 = ttk.Frame(fx); r1.pack(anchor="w", pady=(0, 4))
+        ttk.Button(r1, text="Fix EVERYTHING on this PC", command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 8))
+        ttk.Button(r1, text="Quick scan", command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
+        ttk.Button(r1, text="Full scan", command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
+        ttk.Button(r1, text="History & usage", command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))
+        r2 = ttk.Frame(fx); r2.pack(anchor="w")
+        ttk.Label(r2, text="Single fixes:", foreground="#334155").pack(side="left", padx=(0, 6))
+        for label, job in (("Free CPU/RAM", "fix-cpuram"), ("Free & check disk", "fix-disk"),
+                           ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
+                           ("Blue-screen repair", "fix-crash")):
+            ttk.Button(r2, text=label, command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
 
     def _livepcs_act(self, action, pc):
         from tkinter import messagebox

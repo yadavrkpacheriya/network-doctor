@@ -1,3 +1,13 @@
+## Network Doctor 7.60
+
+### Double-click a PC for a full window with every detail, issue and fix
+
+In the All computers list, double-click any PC to open a dedicated window for just that PC. It shows the full
+details (model, CPU, total and used RAM, total and free disk, Windows, serial, system type, uptime, live CPU
+load), then every issue on that PC - each with a clear "Fix this now" button that runs exactly the right fix for
+that issue - plus "Fix EVERYTHING on this PC", Quick/Full scan, and History & usage. The window refreshes itself
+every few seconds, so you can watch a fix take effect. Everything for one PC, in one place, all clickable.
+
 ## Network Doctor 7.59
 
 ### One "Computers" menu for everything about each PC
