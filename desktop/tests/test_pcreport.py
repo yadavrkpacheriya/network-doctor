@@ -408,6 +408,12 @@ class UpdateAllAgentsButton(unittest.TestCase):
         self.assertIn("Quarantine this PC now", win)
         self.assertIn("Arm auto-protect", win)
         self.assertIn("Clean security threats now", win)
+        # a failing disk gets real actions, and the window can go full screen
+        self.assertIn("Repair disk at next restart", win)
+        self.assertIn("Rescue data off it now", win)
+        self.assertIn("_DISK_KINDS", src)
+        self.assertIn("Full screen (F11)", src)
+        self.assertIn("def _livepcs_breach_conns", src)   # breach evidence from conn-*.csv, not 30-min usage
 
     def test_breach_findings_carry_kind_and_fix(self):
         # the per-issue fix button needs the finding's kind; a breach/rogue must carry it (was missing -> no button)

@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.61"
+VERSION = "7.62"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1250,8 +1250,14 @@ class App(tk.Tk):
         "disk_space": ("fix-disk", "Free & check disk"), "disk_errors": ("fix-disk", "Free & check disk"),
         "filesystem": ("fix-disk", "Free & check disk"), "crashes": ("fix-crash", "Blue-screen repair"),
         "rogue_program": ("fix-security", "Security clean"), "contained": ("fix-security", "Security clean"),
-        "windows_update": ("fix-security", "Security clean"), "auto_removed": (None, None),
+        "breach": ("fix-security", "Security clean"), "rogue": ("fix-security", "Security clean"),
+        "malware": ("fix-security", "Security clean"),
+        "windows_update": ("fix-security", "Security clean"), "driver": ("fix-slow", "Fix slow/hang"),
+        "auto_removed": (None, None), "auto_care": (None, None), "ram_module": (None, None),
     }
+    # Issues the agent can't "fix" with a one-shot command but that DO have real disk actions (a dying/erroring
+    # disk): repair at next restart, and rescue the files off it now. Shown as their own buttons.
+    _DISK_KINDS = {"disk_smart", "disk_errors", "filesystem", "disk_space", "disk_health"}
 
     def _livepcs_open_window(self, _=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
@@ -1265,9 +1271,25 @@ class App(tk.Tk):
         pc = r["pc"]
         win = tk.Toplevel(self)
         win.title("%s - full details, issues & fixes" % pc)
-        win.geometry("860x680")
+        # Open large (most of the screen) and let it be resized/maximised so nothing is cut off (Rakesh, 10 Dec).
         try:
-            win.transient(self); win.configure(background="#ffffff")
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            win.geometry("%dx%d+%d+%d" % (min(1200, sw - 80), min(820, sh - 120), 40, 30))
+            win.minsize(760, 480)
+        except Exception:  # noqa: BLE001
+            win.geometry("1100x800")
+        try:
+            win.configure(background="#ffffff")
+            # a Maximize/Full-screen toggle (F11 or the button), and Esc to restore
+            def _toggle_full(_=None):
+                try:
+                    win.state("zoomed" if win.state() != "zoomed" else "normal")
+                except Exception:  # noqa: BLE001
+                    win.attributes("-fullscreen", not win.attributes("-fullscreen"))
+            win.bind("<F11>", _toggle_full)
+            win.bind("<Escape>", lambda _=None: win.state("normal"))
+            tk.Button(win, text="⤢ Full screen (F11)", command=_toggle_full, relief="groove",
+                      bg="#e2e8f0", bd=1).pack(anchor="ne", padx=6, pady=4)
         except Exception:  # noqa: BLE001
             pass
         self._pcwin = getattr(self, "_pcwin", {})
@@ -1371,10 +1393,25 @@ class App(tk.Tk):
                     ttk.Label(box, text=x["detail"], foreground="#334155", wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
                 if x.get("fix"):
                     ttk.Label(box, text="Fix: " + x["fix"], foreground="#0f766e", wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
-                job, jlabel = self._ISSUE_FIX.get((x.get("kind") or "").lower(), (None, None))
+                kind = (x.get("kind") or "").lower()
+                job, jlabel = self._ISSUE_FIX.get(kind, (None, None))
+                br = ttk.Frame(box); br.pack(anchor="w", padx=(12, 0), pady=(2, 0))
                 if job:
-                    ttk.Button(box, text="Fix this now (%s)" % jlabel,
-                               command=lambda p=pc, j=job, l=head: self._livepcs_fix_one(p, j, l)).pack(anchor="w", padx=(12, 0), pady=(2, 0))
+                    ttk.Button(br, text="Fix this now (%s)" % jlabel,
+                               command=lambda p=pc, j=job, l=head: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
+                if kind in self._DISK_KINDS:
+                    # a failing/erroring disk: can't be "fixed" in software, but these ARE the real actions
+                    ttk.Button(br, text="Repair disk at next restart",
+                               command=lambda p=pc: self._livepcs_disk_job(p, "chkdsk")).pack(side="left", padx=(0, 4))
+                    ttk.Button(br, text="Rescue data off it now",
+                               command=lambda p=pc: self._livepcs_disk_job(p, "evacuate")).pack(side="left", padx=(0, 4))
+                if kind == "ram_errors":
+                    ttk.Button(br, text="Test memory at next restart",
+                               command=lambda p=pc: self._livepcs_disk_job(p, "ramtest")).pack(side="left", padx=(0, 4))
+                if not job and kind not in self._DISK_KINDS and kind != "ram_errors":
+                    # every remaining issue still gets an action, so no issue is a dead end (Rakesh, 10 Dec)
+                    ttk.Button(br, text="Fix everything on this PC",
+                               command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 4))
 
         # ---- Security & breach ----
         BREACH = {"rogue_program", "contained", "breach", "rogue", "malware"}
@@ -1390,7 +1427,9 @@ class App(tk.Tk):
                       "and outside connections and reports any here. Use the buttons to inspect or protect this PC.",
                       foreground="#334155", wraplength=760, justify="left").pack(anchor="w")
         sb = ttk.Frame(sc); sb.pack(anchor="w", pady=(4, 0))
-        ttk.Button(sb, text="Check breach / connections (History & usage)",
+        ttk.Button(sb, text="See what it's calling (connections)",
+                   command=lambda p=pc: self._livepcs_breach_conns(p)).pack(side="left", padx=(0, 6))
+        ttk.Button(sb, text="Full history & usage",
                    command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))
         ttk.Button(sb, text="Clean security threats now",
                    command=lambda p=pc: self._livepcs_fix_one(p, "fix-security", "Security clean")).pack(side="left", padx=(0, 6))
@@ -1421,6 +1460,65 @@ class App(tk.Tk):
                            ("Blue-screen repair", "fix-crash")):
             ttk.Button(r2, text=label, command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
         return self._pc_signature(r)
+
+    def _livepcs_breach_conns(self, pc):
+        """Show this PC's recent OUTBOUND connections (process -> outside address) - the breach evidence. Reads
+        conn-*.csv, which the agent sends every ~60s, so it works even when the 30-min usage data isn't ready yet
+        (Rakesh, 10 Dec: 'Check breach' said no data). Public (non-LAN) destinations are listed first."""
+        from tkinter import messagebox
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            conns = [c for c in EP.read_conns(folder, since_days=2) if (c.get("pc") or "").upper() == pc.upper()]
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read connections: %s" % e)
+            return
+        if not conns:
+            messagebox.showinfo(APP, "No connection records for %s in the last 2 days yet.\n\nThe agent sends "
+                                "these every ~60 seconds - try again shortly, or run a Quick scan on this PC." % pc)
+            return
+
+        def is_public(ip):
+            return bool(ip) and not ip.startswith(("10.", "192.168.", "172.1", "172.2", "172.3", "127.",
+                                                   "169.254", "::1", "fe80"))
+        pub = [c for c in conns if is_public(c.get("remote_ip", ""))]
+        other = [c for c in conns if not is_public(c.get("remote_ip", ""))]
+        lines = ["Outbound connections from %s (newest first). Addresses outside the office are the ones that "
+                 "matter for a breach.\n" % pc]
+        if pub:
+            lines.append("── Calling OUTSIDE the office (%d) ──" % len(pub))
+            for c in pub[:40]:
+                lines.append("  %s   %s  ->  %s" % (c["time"][11:], c.get("process", "?"), c.get("remote_ip", "")))
+        else:
+            lines.append("No connections to outside addresses in the records - nothing is phoning out right now.")
+        if other:
+            lines.append("\n── Inside the office/LAN (%d, normal) ──" % len(other))
+            for c in other[:15]:
+                lines.append("  %s   %s  ->  %s" % (c["time"][11:], c.get("process", "?"), c.get("remote_ip", "")))
+        win = tk.Toplevel(self)
+        win.title("%s - what it's calling" % pc)
+        win.geometry("760x560")
+        t = tk.Text(win, wrap="none", font=("Consolas", 9))
+        t.pack(fill="both", expand=True)
+        t.insert("1.0", "\n".join(lines))
+        t.configure(state="disabled")
+
+    def _livepcs_disk_job(self, pc, job):
+        """Queue a disk/memory job (chkdsk, evacuate, ramtest) over the LAN want channel - the agent picks it up
+        within ~1 min. Used for a failing disk (repair at restart / rescue the files) and bad RAM (memory test)."""
+        from tkinter import messagebox
+        ask = {"chkdsk": "Schedule a disk repair on %s at its next restart?\n\nIt runs before Windows and can take "
+                         "a while on a damaged disk. Nothing is deleted." % pc,
+               "evacuate": "Copy %s's Desktop, Documents and Pictures to this PC now?\n\nCopy only - nothing on %s "
+                           "is moved or deleted. Do this before a failing disk gets worse." % (pc, pc),
+               "ramtest": "Run Windows' memory test on %s at its next restart?\n\nIt runs before Windows and takes "
+                          "10-20 minutes; the user can't use the PC while it runs." % pc}.get(job, "Proceed?")
+        if not messagebox.askyesno(APP, ask):
+            return
+        try:
+            self.queue_agent_want(pc, job)
+            messagebox.showinfo(APP, "Asked %s to do it - its agent picks the job up within a few minutes." % pc)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not queue that: %s" % e)
 
     def _livepcs_quarantine(self, pc):
         """Cut this PC's internet now via the router (a breach response). Confirmed first - it blocks internet.

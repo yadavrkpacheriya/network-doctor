@@ -1,3 +1,18 @@
+## Network Doctor 7.62
+
+### PC window: full screen, disk/SSD actions, a button on every issue, and real breach evidence
+
+More fixes to the double-click PC window:
+- Full screen: the window opens large and has a "Full screen (F11)" button (Esc to restore), so nothing is cut off.
+- Disk/SSD errors now have real actions: "Repair disk at next restart" and "Rescue data off it now" (a failing
+  disk can't be fixed in software, but its files can be saved and the disk checked). Memory errors get "Test
+  memory at next restart".
+- Every issue now has a button - anything without a specific fix at least gets "Fix everything on this PC", so no
+  issue is a dead end.
+- "See what it's calling" shows the PC's outbound connections (which program is calling which outside address) -
+  the breach evidence - read from the connection records the agent sends every ~60 seconds, so it works
+  immediately instead of saying "no usage data yet" while waiting for the 30-minute history.
+
 ## Network Doctor 7.61
 
 ### PC window: a Fix button on every issue (breaches included), a Security section, and no more flicker
