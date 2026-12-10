@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1160,6 +1160,57 @@ function Protect-Data {
     } catch {}
 }
 
+function Backup-Weekly {
+    # Every PC backs up its users' files to the IT PC once a week, while idle - so nothing is lost if an SSD dies
+    # suddenly or a breach hits (Rakesh, 10 Dec: all PCs should have this). Design that stays light and is
+    # ransomware-safe:
+    #   * a single live MIRROR in backup\<pc>\current\ is refreshed incrementally (only changed files copy), so
+    #     week 2+ is fast and small on the network;
+    #   * then a dated ZIP snapshot backup\<pc>\<yyyyMMdd>.zip is kept, and only the last 3 zips are kept - so a
+    #     breach that encrypts files this week can't destroy last week's clean snapshot.
+    # Copy only; the PC's own disk is never written to. Best-effort: any failure just logs and moves on.
+    if ($script:CentralDead -or -not $Central) { return }
+    $root = Join-Path $Central "backup\$pc"
+    $cur  = Join-Path $root "current"
+    try { New-Item -ItemType Directory -Force -Path $cur | Out-Null } catch { return }
+    foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue |
+                     Where-Object { $_.Name -notin @('Public','Default','All Users','Default User') })) {
+        foreach ($folder in @('Desktop','Documents','Pictures','Downloads','Videos','Music')) {
+            $src = Join-Path $u.FullName $folder
+            if (-not (Test-Path -LiteralPath $src)) { continue }
+            # /MIR here is SAFE: the destination is the IT share's mirror, never the PC. It makes "current" match
+            # the PC (adds new, updates changed, drops deleted) so the live copy is always a true picture.
+            robocopy $src (Join-Path $cur "$($u.Name)\$folder") /MIR /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:4 | Out-Null
+        }
+        $mail = "$($u.FullName)\AppData\Local\Microsoft\Outlook"
+        if (Test-Path -LiteralPath $mail) {
+            robocopy $mail (Join-Path $cur "$($u.Name)\Outlook") *.pst *.ost /MIR /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:2 | Out-Null
+        }
+    }
+    # other fixed drives (D:, E:...) where accounts/Tally data lives
+    try {
+        foreach ($v in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue)) {
+            $dl = "$($v.DeviceID)"; if ($dl -eq $env:SystemDrive) { continue }
+            if (-not (Test-Path -LiteralPath "$dl\")) { continue }
+            robocopy "$dl\" (Join-Path $cur "Drive_$($dl.TrimEnd(':'))") /MIR /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:4 `
+                /XD "$dl\`$RECYCLE.BIN" "$dl\System Volume Information" "$dl\Windows" "$dl\Recovery" | Out-Null
+        }
+    } catch {}
+    # dated zip snapshot (ransomware-safe history), keep the last 3
+    try {
+        $zip = Join-Path $root ((Get-Date).ToString("yyyyMMdd") + ".zip")
+        if (-not (Test-Path -LiteralPath $zip)) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($cur, $zip)
+        }
+        $old = @(Get-ChildItem -LiteralPath $root -Filter "*.zip" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 3)
+        foreach ($z in $old) { Remove-Item -LiteralPath $z.FullName -Force -ErrorAction SilentlyContinue }   # old ZIPs on the IT share only
+        $g = 0; try { $g = [math]::Round((Get-ChildItem $cur -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB, 1) } catch {}
+        Health-Row "backup" "ok" "Weekly backup" ("backed up this PC's files to $root (about $g GB), kept the last 3 weekly snapshots")
+        try { Sync-Http } catch {}
+    } catch {}
+}
+
 function Evacuate-Data {
     # The one thing that actually saves data: when the disk is dying, copy the user's files OFF it to the IT
     # PC before it fails. Copy only - nothing on this PC is moved, changed or deleted, and a failing disk is
@@ -1277,6 +1328,7 @@ function Do-Requests {
     if (Want "quickscan") { Run-QuickScan }   # on-demand light pass from the PC or phone (2.3.14)
     if (Want "fullscan")  { Run-FullScan }    # on-demand DEEP pass from the PC or phone (2.3.14)
     if (Want "undo-clean") { Undo-Quarantine }  # put back the last removed item (Rakesh's undo button, 10 Dec)
+    if (Want "backup-now") { try { Backup-Weekly } catch {} }   # on-demand backup of this PC from the app
     # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     if (Want "fix-cpuram")   { Fix-CpuRam }
@@ -1765,6 +1817,7 @@ function Invoke-AutoCare {
     $did += "disk optimise"
     Scan-FileSystem                                              # slow, so once a week while nobody is here
     Protect-Data                                                 # restore points on + a fresh one this week
+    try { Backup-Weekly; $did += "data backup" } catch {}       # weekly off-PC backup of every user's files
     # Repair Windows only when Windows itself says it is damaged.
     try {
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {

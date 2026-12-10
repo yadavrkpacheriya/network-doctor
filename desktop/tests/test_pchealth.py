@@ -290,4 +290,12 @@ class Hardware(unittest.TestCase):
         # the app has a one-click Restore button
         app = open("NetworkDoctor.py", encoding="utf-8").read()
         self.assertIn("def _restore_rescued", app)
-        self.assertIn("Restore rescued files", app)
+        self.assertIn("Restore files", app)
+        # every PC backs up weekly, ransomware-safe (keep last snapshots), and can be triggered on demand
+        self.assertIn("function Backup-Weekly", agent)
+        self.assertIn("Backup-Weekly", agent[agent.index("function Invoke-AutoCare"):])   # weekly, idle
+        self.assertIn('Want "backup-now"', agent)                                         # on-demand
+        bw = agent[agent.index("function Backup-Weekly"):agent.index("function Evacuate-Data")]
+        self.assertIn("Skip 3", bw)                 # keeps the last 3 dated snapshots (breach-safe history)
+        self.assertIn("CreateFromDirectory", bw)    # dated zip snapshot
+        self.assertIn("def _backup_all", app)       # "Back up all PCs now" button

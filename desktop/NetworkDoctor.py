@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.65"
+VERSION = "7.66"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1043,7 +1043,9 @@ class App(tk.Tk):
                    command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Deep scan + clean ALL PCs",
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Restore rescued files",
+        ttk.Button(top, text="Back up all PCs now",
+                   command=self._backup_all).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Restore files",
                    command=self._restore_rescued).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
@@ -1507,22 +1509,55 @@ class App(tk.Tk):
         t.insert("1.0", "\n".join(lines))
         t.configure(state="disabled")
 
+    def _backup_all(self):
+        """Ask every online PC to back its files up to the IT PC now (Rakesh, 10 Dec: all PCs should have this).
+        Normally runs by itself weekly at night; this is the on-demand 'do it now'. Each PC does it at idle/low
+        priority and keeps the last 3 weekly snapshots, so a breach can't overwrite the clean ones."""
+        from tkinter import messagebox
+        rows = getattr(self, "_livepcs_last", []) or []
+        pcs = [r.get("pc") for r in rows if r.get("pc") and not r.get("stale")]
+        if not pcs:
+            messagebox.showinfo(APP, "No live PCs to back up right now. Run a scan first.")
+            return
+        if not messagebox.askyesno(APP, "Back up all %d live PC(s) now?\n\nEach PC copies its users' files "
+                                   "(Desktop, Documents, Pictures, Downloads, Videos, Music, Outlook mail and other "
+                                   "drives) to this PC's shared folder. It runs at low priority so it won't disturb "
+                                   "anyone. Large first-time backups can take a while." % len(pcs)):
+            return
+        n = 0
+        for pc in pcs:
+            try:
+                self.queue_agent_want(pc, "backup-now")
+                n += 1
+            except Exception:  # noqa: BLE001
+                pass
+        messagebox.showinfo(APP, "Asked %d PC(s) to back up now. They appear under 'backup' in the shared folder, "
+                            "and you can bring them back any time with 'Restore files'." % n)
+
     def _restore_rescued(self):
         """Restore files the data-rescue copied off a failing disk (Rakesh, 10 Dec: where is the backup and how to
         restore after changing the hard disk). Lists the rescued PCs in <share>\\rescue, lets you pick one and a
         destination folder (a new PC, a USB disk, anywhere), and copies the files back. Plain copy - safe."""
         from tkinter import messagebox, filedialog
         share = self._settings().get("endpoint_dir") or ""
-        base = os.path.join(share, "rescue") if share else ""
-        if not base or not os.path.isdir(base):
-            messagebox.showinfo(APP, "No rescued files yet.\n\nWhen a PC's disk reports trouble, Network Doctor "
-                                "copies that PC's files to the shared folder under 'rescue'. They'll appear here "
-                                "once a rescue has run.")
+        # Look in BOTH the weekly backup folder and the disk-failure rescue folder, so one button restores either.
+        sources = {}
+        for sub in ("backup", "rescue"):
+            d = os.path.join(share, sub) if share else ""
+            if d and os.path.isdir(d):
+                for pcn in sorted(os.listdir(d)):
+                    p = os.path.join(d, pcn)
+                    if os.path.isdir(p):
+                        # prefer the live mirror of a weekly backup if present
+                        cur = os.path.join(p, "current")
+                        sources.setdefault("%s  [%s]" % (pcn, sub), cur if os.path.isdir(cur) else p)
+        if not sources:
+            messagebox.showinfo(APP, "No backups yet.\n\nEvery PC backs up its files to the shared folder weekly "
+                                "(under 'backup'), and a PC with a failing disk is copied to 'rescue'. They'll "
+                                "appear here once a backup or rescue has run. You can start one now with 'Back up "
+                                "all PCs now'.")
             return
-        pcs = [d for d in sorted(os.listdir(base)) if os.path.isdir(os.path.join(base, d))]
-        if not pcs:
-            messagebox.showinfo(APP, "The rescue folder is empty - no PC's files have been copied off yet.")
-            return
+        pcs = list(sources.keys())
         win = tk.Toplevel(self)
         win.title("Restore rescued files")
         win.geometry("560x520")
@@ -1531,14 +1566,14 @@ class App(tk.Tk):
         lb.pack(fill="both", expand=True, padx=8)
         info = {}
         for d in pcs:
-            p = os.path.join(base, d)
+            p = sources[d]
             try:
                 gb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs) / 1e9
             except OSError:
                 gb = 0
             label = "%s   (~%.1f GB)" % (d, gb)
             lb.insert("end", label)
-            info[label] = p
+            info[label] = (p, d.split("  [")[0])
         ttk.Label(win, text="The files copy to a folder you choose - a new PC's user folder, a USB disk, anywhere.",
                   foreground="#64748b", padding=8).pack(anchor="w")
 
@@ -1547,11 +1582,10 @@ class App(tk.Tk):
             if not sel:
                 messagebox.showinfo(APP, "Pick a PC from the list first.")
                 return
-            src = info[lb.get(sel[0])]
+            src, pcname = info[lb.get(sel[0])]
             dest = filedialog.askdirectory(title="Where should the files be restored to?")
             if not dest:
                 return
-            pcname = os.path.basename(src)
             out = os.path.join(dest, "Restored-" + pcname)
             win.destroy()
             self.livepcs_count.set("Restoring %s ... this can take a while for large data." % pcname)

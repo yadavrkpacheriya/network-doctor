@@ -41,6 +41,10 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "backup":
+        return ("Weekly backup - %s" % d, "Already handled - this PC's files are backed up to the IT PC. "
+                "Use 'Restore files' on the All computers page to bring them back.")
+
     if kind == "undo":
         return ("Undo - %s" % d, "Reference only: a previous security clean was undone on this PC.")
 

@@ -492,7 +492,7 @@ def live_pcs(folder, now=None):
     # these as 'warning'; capping them here fixes the display without waiting for the agent to update.
     HOUSEKEEPING = {"reboot", "windows_update", "no_restore_points", "no_shadow_copies",
                     "crashes", "disk_errors", "auto_removed", "auto_care", "agent_update", "slow_startup",
-                    "deep_scan", "undo"}
+                    "deep_scan", "undo", "backup"}
     # Use the SAME "current problem" logic as the PC-health tab, so the two views never disagree (Rakesh, 9 Dec:
     # "if PC health has no issues, why does Live PCs show Critical?"). rows_to_issues collapses each problem to
     # its NEWEST row and marks whether it's still current - so a problem that was fixed, or an old one-off, no

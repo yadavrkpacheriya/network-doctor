@@ -1,3 +1,17 @@
+## Network Doctor 7.66
+
+### Every PC now backs up automatically every week (agent 2.6.6)
+
+So nothing is lost if an SSD dies suddenly or a breach hits, every PC now backs its files up to the IT PC once a
+week, at night while nobody is working - not only when a disk is already failing. It copies each user's Desktop,
+Documents, Pictures, Downloads, Videos, Music and Outlook mail, plus other drives (D:, E:...). The first backup
+copies everything; after that only changed files copy, so it's light on the network.
+
+It's ransomware-safe: besides the live copy it keeps the last 3 weekly zip snapshots, so if a breach encrypts or
+corrupts files this week, last week's clean copy is still there. Backups live in the shared folder under
+backup\<PC name>. A "Back up all PCs now" button starts it immediately for every PC, and "Restore files" brings any
+PC's files back - from a weekly backup or a disk-failure rescue - to a new PC, a USB disk, anywhere.
+
 ## Network Doctor 7.65
 
 ### Data rescue now copies more, zips it, and has a Restore button (agent 2.6.5)
