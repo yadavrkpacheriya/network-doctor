@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1785,6 +1785,44 @@ function Deep-Scan-Rogues {
             }
         }
     }
+    # ORPHANED PERSISTENCE: even after the .exe/folder is deleted (by us or by hand), a leftover registry Run key,
+    # scheduled task or service that still POINTS at the rogue can re-download and re-run it. Hunt those by the
+    # known malware name even when the file is already gone, and remove them so it cannot come back (Rakesh, 10 Dec:
+    # "I deleted that file - check it is really gone and nothing else is broken/left"). Confirmed-bad names only.
+    $badNames = @("boltdownloader", "virtucontainer") + @(Brain-Lines $BrainBad | ForEach-Object { ($_ -split '\|')[0] } | Where-Object { $_ })
+    function _HitsBad($text) { if (-not $text) { return $false }; $t = "$text".ToLower(); foreach ($n in $badNames) { if ($n -and $t.Contains($n)) { return $true } }; return $false }
+    try {
+        # registry Run / RunOnce (HKLM + HKCU)
+        foreach ($k in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                         "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                         "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce")) {
+            if (-not (Test-Path $k)) { continue }
+            $props = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+            foreach ($p in @($props.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" })) {
+                if (_HitsBad $p.Value) {
+                    try { Remove-ItemProperty -Path $k -Name $p.Name -Force -ErrorAction SilentlyContinue
+                          Health-Row "auto_removed" "ok" "startup entry" ("Removed a leftover auto-start pointing at malware ($($p.Name) -> $($p.Value)) so it cannot re-download itself."); $hits++ } catch {}
+                }
+            }
+        }
+        # scheduled tasks whose action points at the rogue
+        foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+            $acts = @($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" })
+            if (($acts | Where-Object { _HitsBad $_ }).Count) {
+                try { Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction SilentlyContinue
+                      Health-Row "auto_removed" "ok" "scheduled task" ("Removed a leftover scheduled task that would re-run malware ($($t.TaskPath)$($t.TaskName))."); $hits++ } catch {}
+            }
+        }
+        # services whose binary path points at the rogue
+        foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) {
+            if (_HitsBad $s.PathName) {
+                try { Stop-Service -Name $s.Name -Force -ErrorAction SilentlyContinue
+                      & sc.exe delete "$($s.Name)" 2>$null | Out-Null
+                      Health-Row "auto_removed" "ok" "service" ("Removed a leftover service that would re-run malware ($($s.Name))."); $hits++ } catch {}
+            }
+        }
+    } catch {}
     if ($hits -eq 0) {
         Health-Row "deep_scan" "ok" "Deep scan" "no hidden rogue/adware files found in the usual hiding places."
     }

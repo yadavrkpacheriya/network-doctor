@@ -409,3 +409,21 @@ class ConfirmedBadIsRemovedEvenWhenBeaconing(unittest.TestCase):
         deep = a[a.index("function Deep-Scan-Rogues"):]
         self.assertIn("if ($live -and -not $known)", deep)           # a confirmed live threat is NOT left for IT
         self.assertIn("boltdownloader", deep.lower())
+
+
+class OrphanedPersistenceIsCleaned(unittest.TestCase):
+    """10 Dec (Rakesh deleted the BoltDownloader file by hand): a leftover registry Run key, scheduled task or
+    service that still points at the deleted malware can re-download it. The deep scan now hunts those by the known
+    malware name even when the file is already gone, and removes them."""
+    @classmethod
+    def setUpClass(cls):
+        import nd_agent
+        cls.DEEP = nd_agent.FILES["networkdoctor-agent.ps1"]
+        cls.DEEP = cls.DEEP[cls.DEEP.index("function Deep-Scan-Rogues"):]
+
+    def test_hunts_orphaned_run_keys_tasks_services_by_name(self):
+        d = self.DEEP
+        self.assertIn('"boltdownloader", "virtucontainer"', d)        # known malware names, incl. after file is gone
+        self.assertIn("Remove-ItemProperty", d)                       # orphan Run keys removed
+        self.assertIn("Unregister-ScheduledTask", d)                  # orphan tasks removed
+        self.assertIn("sc.exe delete", d)                             # orphan services removed

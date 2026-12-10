@@ -1,3 +1,17 @@
+## Network Doctor 7.93
+
+#### agent version 2.7.7
+
+### Full scan now cleans leftover malware traces even after you delete the file
+
+You deleted the BoltDownloader file by hand - but a loader like this also drops a registry Run key, a scheduled
+task or a service that still points at it and can re-download it. Deleting the .exe alone doesn't stop that. The
+deep/full scan now hunts those leftover auto-start entries by the known malware name (BoltDownloader, VirtuContainer,
+and anything the brain has confirmed bad) EVEN WHEN the file is already gone, and removes the orphaned Run keys,
+scheduled tasks and services - so it can't come back. Run Full scan on the PC to clear them.
+
+---
+
 ## Network Doctor 7.92
 
 #### agent version 2.7.6
