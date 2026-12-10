@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.62"
+VERSION = "7.63"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1041,7 +1041,7 @@ class App(tk.Tk):
                    command=self._livepcs_update_all).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Quick scan all",
                    command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Full scan all",
+        ttk.Button(top, text="Deep scan + clean ALL PCs",
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)

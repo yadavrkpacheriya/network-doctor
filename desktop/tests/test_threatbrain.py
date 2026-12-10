@@ -102,6 +102,20 @@ class AgentThreatBrain(unittest.TestCase):
         self.assertIn("not the security issue", sc)
         self.assertIn("AuthenticodeSignature", sc)                   # signed programs are treated as normal
 
+    def test_deep_scan_finds_and_cleans_dropped_rogue_files_safely(self):
+        a = self.AGENT
+        self.assertIn("function Deep-Scan-Rogues", a)
+        self.assertIn("Deep-Scan-Rogues", a[a.index("function Run-FullScan"):])   # wired into Full scan
+        self.assertIn("function Clear-AutoStart", a)                              # stops them returning
+        ds = a[a.index("function Deep-Scan-Rogues"):a.index("function Clear-AutoStart")]
+        # safe line preserved: a file that IS calling the internet is a possible breach, left for IT (not deleted)
+        self.assertIn("possible breach", ds)
+        self.assertIn("AuthenticodeSignature", ds)       # signed files are skipped
+        self.assertIn("auto_removed", ds)                # removes the safe ones
+        cas = a[a.index("function Clear-AutoStart"):a.index("function Run-FullScan")]
+        self.assertIn("CurrentVersion\\Run", cas)        # clears Run keys
+        self.assertIn("Unregister-ScheduledTask", cas)   # clears scheduled tasks
+
     def test_brain_never_overrides_the_safe_auto_clean_rules(self):
         clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
         self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)

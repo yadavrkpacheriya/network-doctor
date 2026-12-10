@@ -1,3 +1,19 @@
+## Network Doctor 7.63
+
+### Deep scan finds hidden rogue files, cleans them on every PC, and stops them coming back (agent 2.6.3)
+
+Full scan now does a deep on-disk hunt for adware/rogue files even when they are not running at that moment - the
+kind that runs in a burst and exits, or deletes its own file (like the BoltDownloader find.exe). It walks the
+folders malware hides in (ProgramData, AppData, Temp, Public, PerfLogs), finds unsigned files in random-named
+folders that use a Windows program's name, lists each on the PC health page, and:
+- removes the safe ones automatically (unsigned, in a random folder, NOT calling the internet) AND clears their
+  auto-start - Run keys, Startup shortcuts and scheduled tasks - so they do not come back;
+- leaves a file that is actively calling the internet as a possible breach for you to quarantine (never auto-kills
+  a live outside connection, so the office is never cut on a false alarm).
+
+The "Deep scan + clean ALL PCs" button on the All computers view runs this across every online PC at once and
+lists every finding together. Signed programs and anything in Windows or Program Files are never touched.
+
 ## Network Doctor 7.62
 
 ### PC window: full screen, disk/SSD actions, a button on every issue, and real breach evidence

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1394,6 +1394,113 @@ function Run-QuickScan {
     Health-Row "quickscan" "ok" "Quick scan" "done"
 }
 
+function Deep-Scan-Rogues {
+    # DEEP on-disk hunt for the adware/rogue FILES even when they are NOT running right now (Rakesh, 10 Dec: find
+    # these on every PC, list them, and stop them coming back). Scan-Rogue finds RUNNING hidden processes; this
+    # walks the folders malware hides in and finds the dropped files + their auto-start entries, so a rogue that
+    # ran in a burst and exited is still caught. Reports each as a health row; removes the safe ones (unsigned, in
+    # a random-named folder, NOT a beaconing live process) and clears their auto-start so they do not return. A
+    # file that is a live outside-calling process is left for IT (quarantine) - same safe line as Clean-Rogues.
+    $roots = @("$env:ProgramData", "$env:PUBLIC", "$env:SystemDrive\PerfLogs")
+    foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+        $roots += @("$($u.FullName)\AppData\Local\Temp", "$($u.FullName)\AppData\Roaming")
+    }
+    $badSigs = Brain-Lines $BrainBad
+    $okSigs  = Brain-Lines $BrainOk
+    $hits = 0
+    foreach ($root in ($roots | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        # one level of random-GUID-named folders is where these drop (BoltDownloader-<guid>\, <name>-<guid>\)
+        $dirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Name -match '^[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-' })
+        foreach ($d in $dirs) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Filter *.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 20)) {
+                $path = $f.FullName; $plow = $path.ToLower()
+                $key = ($f.Name.ToLower() + "|" + (@("programdata","appdata","temp","users\public","perflogs") | Where-Object { $plow -like "*\$_\*" } | Select-Object -First 1))
+                if ($okSigs -contains $key -or $okSigs -contains $plow) { continue }
+                $signed = $false
+                try { $signed = ("$((Get-AuthenticodeSignature -LiteralPath $path).Status)" -eq "Valid") } catch {}
+                if ($signed) { continue }                                   # signed => trusted, skip
+                $winName = ($f.Name -in @("svchost.exe","find.exe","taskhost.exe","explorer.exe","rundll32.exe","services.exe","lsass.exe","csrss.exe","winlogon.exe","conhost.exe","dllhost.exe"))
+                $known = ($badSigs -contains $key)
+                # suspicious = unsigned AND (uses a Windows program's name OR the brain has confirmed it bad)
+                if (-not ($winName -or $known)) { continue }
+                $hits++
+                # is this file a LIVE process calling outside right now? if so it's a possible breach -> leave it.
+                $live = $false
+                try {
+                    $p = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Select-Object -First 1
+                    if ($p) {
+                        foreach ($c in @(Get-NetTCPConnection -State Established -OwningProcess $p.Id -ErrorAction SilentlyContinue)) {
+                            $ra = "$($c.RemoteAddress)"
+                            if ($ra -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)') { $live = $true; break }
+                        }
+                    }
+                } catch {}
+                if ($live) {
+                    Health-Row "rogue_program" "critical" "$($f.Name)  ($path)" "found on disk AND calling the internet now - a possible breach. Quarantine this PC and clean it (IT decision)."
+                    continue
+                }
+                # Safe to auto-remove: unsigned adware file, not calling out. Kill any instance, remove the folder,
+                # clear its auto-start so it can't come back, and remember it.
+                $removed = $false
+                try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+                Clear-AutoStart $d.FullName $path
+                try {
+                    Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                    $removed = -not (Test-Path -LiteralPath $d.FullName)
+                } catch {}
+                if ($removed) {
+                    Health-Row "auto_removed" "ok" "$($f.Name)  ($path)" "Rogue/adware file found on disk and removed (it was not calling the internet), and its auto-start cleared so it will not come back."
+                    try { Append ("brainlog-" + $pc + ".csv") "time,pc,key,sha,name,score,action" (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $key), (Csv ""), (Csv $f.Name), 6, "deep_removed" -join ",") } catch {}
+                    try { Add-Content -LiteralPath $BrainBad -Value $key -ErrorAction SilentlyContinue } catch {}
+                } else {
+                    Health-Row "rogue_program" "warning" "$($f.Name)  ($path)" "Rogue/adware file found on disk; could not remove it automatically (in use or locked). Remove it by hand, or reboot and run Full scan again."
+                }
+            }
+        }
+    }
+    if ($hits -eq 0) {
+        Health-Row "deep_scan" "ok" "Deep scan" "no hidden rogue/adware files found in the usual hiding places."
+    }
+}
+
+function Clear-AutoStart($folder, $path) {
+    # Stop a rogue coming back: remove Run-key values and Startup-folder shortcuts that point into its folder, and
+    # delete any scheduled task whose action runs it (Rakesh, 10 Dec: an option so these don't return).
+    $fl = $folder.ToLower(); $pl = $path.ToLower()
+    foreach ($k in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                     "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                     "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+                     "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")) {
+        try {
+            if (Test-Path $k) {
+                $item = Get-Item $k
+                foreach ($name in $item.Property) {
+                    $v = "$((Get-ItemProperty -Path $k -Name $name).$name)".ToLower()
+                    if ($v -like "*$fl*" -or $v -like "*$pl*") { Remove-ItemProperty -Path $k -Name $name -ErrorAction SilentlyContinue }
+                }
+            }
+        } catch {}
+    }
+    foreach ($sf in @([Environment]::GetFolderPath('CommonStartup'), [Environment]::GetFolderPath('Startup'))) {
+        try {
+            foreach ($lnk in @(Get-ChildItem -LiteralPath $sf -File -ErrorAction SilentlyContinue)) {
+                try {
+                    $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName)
+                    if ("$($sh.TargetPath)".ToLower() -like "*$fl*") { Remove-Item -LiteralPath $lnk.FullName -Force -ErrorAction SilentlyContinue }
+                } catch {}
+            }
+        } catch {}
+    }
+    try {
+        foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+            $act = ($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " "
+            if ("$act".ToLower() -like "*$fl*") { Unregister-ScheduledTask -TaskName $t.TaskName -Confirm:$false -ErrorAction SilentlyContinue }
+        }
+    } catch {}
+}
+
 function Run-FullScan {
     # FULL scan (2.3.14): the DEEP pass. Walks every file/folder, hunts hidden processes exhaustively, and asks
     # Windows to verify its own image. This is the heavy work that used to run on a schedule and froze the PCs -
@@ -1403,7 +1510,8 @@ function Run-FullScan {
     Health-Row "fullscan" "ok" "Full scan" "started - deep scan of every file and process (this can take several minutes)"
     try { Send-Auth 720 } catch {}           # a wider look back at failed logons
     try { [void](Get-PcHealth) } catch {}
-    try { [void](Scan-Rogue) } catch {}      # exhaustive hidden-process hunt
+    try { [void](Scan-Rogue) } catch {}      # exhaustive hidden-process hunt (RUNNING rogues)
+    try { Deep-Scan-Rogues } catch {}        # DEEP on-disk hunt for hidden rogue FILES + clear their auto-start
     try { Scan-FileSystem } catch {}         # read-only file-system scan (minutes on a big disk)
     try {
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
