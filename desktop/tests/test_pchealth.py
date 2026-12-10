@@ -293,8 +293,14 @@ class Hardware(unittest.TestCase):
         self.assertIn("Restore files", app)
         # every PC backs up weekly, ransomware-safe (keep last snapshots), and can be triggered on demand
         self.assertIn("function Backup-Weekly", agent)
-        self.assertIn("Backup-Weekly", agent[agent.index("function Invoke-AutoCare"):])   # weekly, idle
+        self.assertIn("function Backup-Due", agent)
+        self.assertIn("Backup-Due", agent[agent.index("while"):] if "while" in agent else agent)  # wired into the loop
         self.assertIn('Want "backup-now"', agent)                                         # on-demand
+        # runs in the DAY (PCs are off at night) and never overloads: work-hours window + not-busy + low priority
+        due = agent[agent.index("function Backup-Due"):agent.index("function Backup-Weekly")]
+        self.assertIn("BackupStartHour", due)
+        self.assertIn("Pc-Is-Busy", due)            # yields the moment the user is busy
+        self.assertIn("Lower-Priority", due)        # background CPU + disk
         bw = agent[agent.index("function Backup-Weekly"):agent.index("function Evacuate-Data")]
         self.assertIn("Skip 3", bw)                 # keeps the last 3 dated snapshots (breach-safe history)
         self.assertIn("CreateFromDirectory", bw)    # dated zip snapshot

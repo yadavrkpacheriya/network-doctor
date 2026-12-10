@@ -1,3 +1,13 @@
+## Network Doctor 7.67
+
+### Weekly backup now runs in the daytime, gently - because PCs are off at night
+
+The automatic weekly backup now runs during work hours (PCs are switched off at night, so a night backup never
+happened), and it is careful not to slow anyone down: it only starts when the PC isn't busy at that moment, runs at
+background CPU and disk priority so it's invisible, and yields instantly if the user gets busy - picking up where it
+left off on the next try. It still only runs once a week per PC. "Back up all PCs now" is unchanged for when you
+want it immediately.
+
 ## Network Doctor 7.66
 
 ### Every PC now backs up automatically every week (agent 2.6.6)

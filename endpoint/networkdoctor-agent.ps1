@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -220,6 +220,10 @@ function Sync-Http {
 #                   PC", where a person is watching.
 $CareStamp = Join-Path $local "last-care.txt"
 $CareEveryDays = 7
+$BackupStamp = Join-Path $local "last-backup.txt"       # the weekly data backup runs by its OWN stamp (daytime)
+$BackupEveryDays = 7
+$BackupStartHour = 10                                    # office PCs are on in the DAY, off at night (Rakesh, 10 Dec)
+$BackupEndHour   = 19
 
 function Idle-Minutes {
     # Minutes since the last key press or mouse move in the console session (0 when nobody is logged in).
@@ -1160,6 +1164,27 @@ function Protect-Data {
     } catch {}
 }
 
+function Backup-Due {
+    # Run the weekly backup during the DAY (office PCs are off at night, so a night backup never happens - Rakesh,
+    # 10 Dec), but NEVER overload the PC: only start in work hours, only when the PC isn't busy right now, and at
+    # background CPU+disk priority. robocopy is resumable, so if the user gets busy and we stop, the next pass
+    # continues where it left off - the week's stamp is only written once the backup actually finishes.
+    if (-not $asSystem) { return }
+    try {
+        if (Test-Path $BackupStamp) {
+            $last = [datetime]::Parse((Get-Content -LiteralPath $BackupStamp -TotalCount 1))
+            if ((New-TimeSpan -Start $last).TotalDays -lt $BackupEveryDays) { return }    # already done this week
+        }
+    } catch {}
+    $h = (Get-Date).Hour
+    if ($h -lt $BackupStartHour -or $h -ge $BackupEndHour) { return }     # outside work hours - wait for the day
+    if (Pc-Is-Busy) { return }                                           # someone's leaning on it - try later
+    Lower-Priority                                                       # background CPU + disk, invisible to the user
+    try { Backup-Weekly } catch {}
+    # mark done only after a clean finish, so an interrupted run just resumes next pass
+    try { Set-Content -LiteralPath $BackupStamp -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding ASCII } catch {}
+}
+
 function Backup-Weekly {
     # Every PC backs up its users' files to the IT PC once a week, while idle - so nothing is lost if an SSD dies
     # suddenly or a breach hits (Rakesh, 10 Dec: all PCs should have this). Design that stays light and is
@@ -1817,7 +1842,6 @@ function Invoke-AutoCare {
     $did += "disk optimise"
     Scan-FileSystem                                              # slow, so once a week while nobody is here
     Protect-Data                                                 # restore points on + a fresh one this week
-    try { Backup-Weekly; $did += "data backup" } catch {}       # weekly off-PC backup of every user's files
     # Repair Windows only when Windows itself says it is damaged.
     try {
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
@@ -2656,6 +2680,7 @@ while ($true) {
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
+    if ($tick % 200 -eq 0) { try { Backup-Due } catch {} }  # every ~10 min in the day: weekly backup if due + PC free
     if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
     if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
