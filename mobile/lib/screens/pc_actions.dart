@@ -38,10 +38,19 @@ Future<bool> _confirm(BuildContext context, String title, String body) async {
 }
 
 /// Runs an action on the PC. Short ones show a message; long ones (jobs) open a result page that fills in.
+/// Actions a standby (backup) PC can run while the main office PC is off: scan + quarantine/release only. Anything
+/// else needs the main PC (router changes, deep fixes) - mirrors the agent + nd_brainpack safe set.
+const _standbySafe = {'quickscan', 'fullscan', 'quick', 'contain', 'contain_limited', 'uncontain', 'netshield_off'};
+
 Future<void> runOnPc(BuildContext context, String action, Map<String, dynamic> args, {String? title}) async {
   final pc = PcLink.current;
   if (pc == null) {
     _snack(context, 'Open the Office PC tab first.');
+    return;
+  }
+  if (PcLink.onStandby.contains(pc.host) && !_standbySafe.contains(action)) {
+    _snack(context, 'Your main office PC is off. In standby mode only scans and quarantine work — '
+        'this needs the main PC back on.');
     return;
   }
   try {

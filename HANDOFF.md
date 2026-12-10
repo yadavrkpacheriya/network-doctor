@@ -1,3 +1,45 @@
+## Standby brain — phone-independent of the PC (10 Dec, v7.78 / agent 2.7.3 / mobile 1.62.0)
+
+Rakesh: "make the phone more full-function and advanced; I just install an agent on my office PC and check/do
+everything from my phone, so if something happens to my PC I'm not stuck." Chose: PC stays the brain, but ONE
+other agent PC acts as a STANDBY brain that serves the phone when the main PC is off.
+
+NEW MODULE: desktop/nd_brainpack.py (pure, tested in tests/test_brainpack.py). Contract:
+ - write_pack(folder, snapshot, phone_tokens, report_key, standby_ip, now) -> writes <share>/brain/:
+     meta.json  = {schema, alive(ts), standby(ip), salt(daily), phones:[sha256(salt|token)], report_key:hash}
+     state.json = the BARE phone snapshot + {_standby:true, _standby_saved:ts}  (served to the phone verbatim)
+   Raw tokens/report_key are NEVER in the pack (only salted hashes).
+ - read_pack / app_is_alive(grace=180s) / elect_standby(lowest IPv4) / is_elected / token_ok / standby_action_want
+ - STANDBY_SAFE_ACTIONS: quickscan/fullscan/contain/contain_limited/uncontain/netshield_off/quick ONLY.
+
+APP (NetworkDoctor.py):
+ - _brainpack_publish() every 60s in _tick (worker thread): elects standby from recent_agent_ips(min_version
+   (2,7,3)) minus self.lip, writes the pack to EP.reports_dir(share). import nd_brainpack as BP.
+ - snapshot now carries snap["standby"] = elected IP so the phone learns where to fail over.
+ - nd_update SOURCE_FILES + SOURCE_FILES.txt now include nd_brainpack.py (older installs fetch it on update).
+
+AGENT (networkdoctor-agent.ps1, 2.7.3): STANDBY BRAIN block before the main loop + Standby-Tick every ~60s and
+   a Standby-Serve-One each 3s tick while active. BrainPack-Meta/StateJson read <Central>\brain. Standby-Should-Run
+   = share set AND pack exists AND app heartbeat stale AND meta.standby is one of my IPv4s. Standby-Start runs an
+   HttpListener on 8787 (fails silently if the port is busy = the real app is up on this PC). Serves:
+     /api/hello (no auth, {"standby":true}), /api/state (token-gated, relays state.json verbatim),
+     /api/action (token-gated, only StandbySafe actions -> queues an agent-want under <Central>\want\<what>\<pc>.txt).
+   Phone token validated offline via Token-Hash vs meta.phones. NEVER touches the router / no destructive fix.
+
+PHONE (mobile 1.62.0):
+ - pc_link.dart: standbyOf{host->ip}, onStandby{host}. _withFallback tries the standby IP after main LAN+remote
+   fail; _cacheState saves standby IP; loadStandbys() at main() startup. state.json's _standby flows through to s.
+ - pc_screen.dart: "Standby mode" MaterialBanner when s['_standby']==true.
+ - pc_actions.dart: runOnPc blocks non-safe actions while PcLink.onStandby (clear message). _standbySafe set.
+ - Also this session: phone Root cause (RootCausePage) + fixer_summary + verdict labels (7.77 / 1.61.0).
+
+KNOWN NEXT (not yet done): (1) standby can only QUEUE scan/quarantine (runs within ~1 min) - no live job view on
+   standby; (2) HttpListener on Windows may need a one-time urlacl for non-admin - agent runs as SYSTEM so it's
+   fine, but verify on a real PC; (3) only one standby elected - if IT PC AND standby are both off, phone shows
+   last-known cache (already handled). Test on real office PCs during 09-1730.
+
+LAST COMMIT (before this): phone Root cause + verdict labels.
+
 ## Fleet-wide slow/hang fixed + Quick vs Full scan (3 Dec, v7.33 / agent 2.3.14)
 
 Rakesh: "all PCs slow and hang... I made the agent to fix slow/hang but it makes them worse"; alert popup stuck

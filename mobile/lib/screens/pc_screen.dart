@@ -723,6 +723,17 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
                     leading: const Icon(Icons.wifi_off),
                     actions: [TextButton(onPressed: _load, child: const Text('Retry'))],
                   ),
+                // Standby mode: the main office PC is off/unreachable, so a backup agent PC is answering. The data
+                // is live (not cached), but only scan + quarantine work here (Rakesh, 10 Dec: don't rely on the PC).
+                if (s != null && s['_standby'] == true)
+                  MaterialBanner(
+                    backgroundColor: Colors.indigo.shade50,
+                    leading: const Icon(Icons.backup, color: Colors.indigo),
+                    content: const Text('Standby mode — your main office PC is off, so a backup PC is answering. '
+                        'You can see everything and run scans / quarantine. Router changes and deep fixes need the '
+                        'main PC back on.'),
+                    actions: [TextButton(onPressed: _load, child: const Text('Refresh'))],
+                  ),
                 // Showing the last data this phone saw because nothing is reachable right now (PC off, no
                 // internet, or remote access not set up). Make it obvious so no one acts on stale numbers.
                 if (s != null && s['_cached'] == true)

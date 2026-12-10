@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
+import 'net/pc_link.dart';
 import 'net/telemetry.dart';
 import 'net/update.dart';
 import 'net/notify.dart';
@@ -27,6 +28,11 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
     appVersion = (await PackageInfo.fromPlatform()).version;
+  } catch (_) {}
+  // Load saved standby-agent IPs so phone can fail over to a backup PC on the very first connect if the main PC
+  // is off (Rakesh, 10 Dec: don't rely on the PC).
+  try {
+    await PcLink.loadStandbys();
   } catch (_) {}
   // Unhandled errors would otherwise just vanish - no console is open on a phone. Both hooks only
   // ever COUNT a sanitised crash (nd_telemetry.dart is a no-op until the person opts in); they never

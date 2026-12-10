@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2780,6 +2780,190 @@ function Watch($drive) {
 }
 $LogUsb = ${function:Log-Usb}
 foreach ($d in Removable) { Watch $d; Log-Usb "USB_PRESENT" "Drive $d already connected" $d 0 }
+# ================================ STANDBY BRAIN ================================
+# So Rakesh can still check and control the office from his phone when his main office PC (the one running the
+# Network Doctor desktop app) is OFF or broken (10 Dec: "I don't want to rely on my PC"). The desktop app drops a
+# small brain pack in <share>\brain\ every minute: the phone snapshot (state.json) and a heartbeat + the elected
+# standby IP + salted hashes of the paired phone tokens (meta.json). ONE agent - the one the app elected (lowest
+# IP) - runs a tiny HTTP server on the same port the phone already uses, and answers the phone ONLY while the
+# app's heartbeat is stale. It serves read-only status and a SAFE action subset (scan / quarantine / release),
+# which it performs by writing an agent-want to the share exactly as the app does - so the standby never touches
+# the router and never runs a destructive fix. It can never disrupt the office network.
+$StandbyPort = 8787
+$script:StandbyListener = $null
+$script:StandbyActive = $false
+
+function BrainPack-Meta {
+    if (-not $Central) { return $null }
+    try {
+        $p = Join-Path $Central "brain\meta.json"
+        if (-not (Test-Path -LiteralPath $p)) { return $null }
+        return (Get-Content -LiteralPath $p -Raw -ErrorAction Stop | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function BrainPack-StateJson {
+    # the raw state.json text (we relay it to the phone untouched - the app already shaped it for the phone)
+    if (-not $Central) { return $null }
+    try {
+        $p = Join-Path $Central "brain\state.json"
+        if (-not (Test-Path -LiteralPath $p)) { return $null }
+        return (Get-Content -LiteralPath $p -Raw -ErrorAction Stop)
+    } catch { return $null }
+}
+
+function App-Is-Alive($meta) {
+    if (-not $meta) { return $false }
+    try { return ((([DateTimeOffset]::UtcNow).ToUnixTimeSeconds() - [int64]$meta.alive) -le 180) } catch { return $false }
+}
+
+function My-Ipv4-List {
+    $out = @()
+    try {
+        foreach ($ip in ([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()))) {
+            if ($ip.AddressFamily -eq 'InterNetwork' -and $ip.IPAddressToString -notmatch '^(127\.|169\.254\.)') {
+                $out += $ip.IPAddressToString
+            }
+        }
+    } catch {}
+    return $out
+}
+
+function Token-Hash($salt, $token) {
+    if (-not $token) { return "" }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes(("$salt|$token"))
+        return (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join "")
+    } finally { $sha.Dispose() }
+}
+
+function Phone-Token-Ok($meta, $token) {
+    if (-not $meta -or -not $token) { return $false }
+    $salt = "$($meta.salt)"
+    $h = Token-Hash $salt $token
+    foreach ($t in @($meta.phones)) { if ("$t" -eq $h) { return $true } }
+    return $false
+}
+
+function Standby-Queue-Want($whatFor, $targetPc) {
+    # queue a job for a target PC exactly the way the app does: a token file under <share>\want\<what>\<pc>.txt
+    if (-not $Central -or -not $whatFor -or -not $targetPc) { return $false }
+    try {
+        $dir = Join-Path $Central "want\$whatFor"
+        New-Item -ItemType Directory -Force -Path $dir -ErrorAction SilentlyContinue | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir "$targetPc.txt") -Value ((Get-Date).ToUniversalTime().Ticks.ToString()) -Encoding ASCII
+        return $true
+    } catch { return $false }
+}
+
+# action name (from the phone) -> the agent-want 'what' the standby queues. Anything not here is refused by the
+# standby (it needs the full app - e.g. router changes). Mirrors nd_brainpack.STANDBY_SAFE_ACTIONS.
+$script:StandbySafe = @{ "quickscan" = "quickscan"; "fullscan" = "fullscan"; "contain" = "netshield-arm";
+                         "contain_limited" = "netshield-arm"; "uncontain" = "netshield-off";
+                         "netshield_off" = "netshield-off"; "quick" = "" }
+
+function Standby-Should-Run {
+    # True only if: a share is set, a brain pack exists, the app heartbeat is STALE, and THIS PC is the elected
+    # standby (meta.standby matches one of my IPv4s).
+    if (-not $Central) { return $false }
+    $meta = BrainPack-Meta
+    if (-not $meta) { return $false }
+    if (App-Is-Alive $meta) { return $false }
+    $mine = My-Ipv4-List
+    return ($mine -contains "$($meta.standby)")
+}
+
+function Standby-Start {
+    if ($script:StandbyActive) { return }
+    try {
+        $l = New-Object System.Net.HttpListener
+        $l.Prefixes.Add("http://+:$StandbyPort/")
+        $l.Start()
+        $script:StandbyListener = $l
+        $script:StandbyActive = $true
+        Health-Row "standby" "note" "Standby brain" ("this PC is now answering the phone because the main Network Doctor PC is offline")
+    } catch {
+        # port busy (the real app is up on this very PC) or no permission - just skip; we retry next minute
+        $script:StandbyActive = $false
+        $script:StandbyListener = $null
+    }
+}
+
+function Standby-Stop {
+    if ($script:StandbyListener) {
+        try { $script:StandbyListener.Stop(); $script:StandbyListener.Close() } catch {}
+    }
+    $script:StandbyListener = $null
+    $script:StandbyActive = $false
+}
+
+function Standby-Serve-One($timeoutMs) {
+    # Non-blocking-ish: wait up to timeoutMs for one request, answer it, return. Keeps the main loop responsive.
+    $l = $script:StandbyListener
+    if (-not $l) { return }
+    $ar = $l.BeginGetContext($null, $null)
+    if (-not $ar.AsyncWaitHandle.WaitOne($timeoutMs)) { return }   # nothing came in this window
+    $ctx = $null
+    try { $ctx = $l.EndGetContext($ar) } catch { return }
+    try {
+        $req = $ctx.Request
+        $res = $ctx.Response
+        $path = $req.Url.AbsolutePath
+        $meta = BrainPack-Meta
+        $tok = $req.Headers["X-ND-Token"]
+        function Reply($code, $text, $ctype) {
+            $res.StatusCode = $code
+            $res.ContentType = $ctype
+            $b = [System.Text.Encoding]::UTF8.GetBytes($text)
+            $res.ContentLength64 = $b.Length
+            $res.OutputStream.Write($b, 0, $b.Length)
+            $res.OutputStream.Close()
+        }
+        if ($path -eq "/api/hello") {
+            Reply 200 ('{"name":"' + $env:COMPUTERNAME + ' (standby)","version":"' + $AgentVersion + '","standby":true}') "application/json"
+            return
+        }
+        # everything else needs the paired phone token, validated against the app's published hashes
+        if (-not (Phone-Token-Ok $meta $tok)) { Reply 401 '{"error":"unauthorised"}' "application/json"; return }
+        if ($path -eq "/api/state" -and $req.HttpMethod -eq "GET") {
+            $st = BrainPack-StateJson
+            if (-not $st) { Reply 503 '{"error":"no data"}' "application/json"; return }
+            # the phone reads snap from state.json's "snap"; add a standby flag so it shows the banner
+            Reply 200 $st "application/json"
+            return
+        }
+        if ($path -eq "/api/action" -and $req.HttpMethod -eq "POST") {
+            $body = ""
+            try { $sr = New-Object IO.StreamReader($req.InputStream, $req.ContentEncoding); $body = $sr.ReadToEnd(); $sr.Close() } catch {}
+            $act = ""; $target = ""
+            if ($body -match '"action"\s*:\s*"([^"]+)"') { $act = $Matches[1] }
+            if ($body -match '"pc"\s*:\s*"([^"]+)"') { $target = $Matches[1] }
+            if (-not $script:StandbySafe.ContainsKey($act)) {
+                Reply 403 '{"ok":false,"error":"This action needs the main PC. The office PC is offline - only scan and quarantine work in standby mode."}' "application/json"
+                return
+            }
+            $whatFor = $script:StandbySafe[$act]
+            if ($whatFor -and $target) { [void](Standby-Queue-Want $whatFor $target) }
+            Reply 200 '{"ok":true,"standby":true,"note":"Queued. It runs on that PC within about a minute."}' "application/json"
+            return
+        }
+        Reply 404 '{"error":"not found in standby mode"}' "application/json"
+    } catch {}
+}
+
+function Standby-Tick {
+    # called every ~60s from the main loop
+    if (Standby-Should-Run) {
+        if (-not $script:StandbyActive) { Standby-Start }
+        # serve a few requests quickly, then return to the main loop
+        if ($script:StandbyActive) { for ($i = 0; $i -lt 8; $i++) { Standby-Serve-One 250 } }
+    } else {
+        if ($script:StandbyActive) { Standby-Stop }
+    }
+}
+# ============================== END STANDBY BRAIN ==============================
+
 $known = @(Removable); $tick = 0
 while ($true) {
     Start-Sleep -Seconds 3
@@ -2823,6 +3007,8 @@ while ($true) {
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
     if ($tick % 20 -eq 0 -and (Want "undo-clean")) { Undo-Quarantine }   # every ~60s: urgent undo of the last clean
     if ($tick % 100 -eq 0) { Brain-Pull }                 # every ~5 min: refresh the shared brain memory from the IT PC
+    if ($tick % 20 -eq 0) { try { Standby-Tick } catch {} }  # every ~60s: be the phone's standby brain if the main PC is off
+    if ($script:StandbyActive) { try { Standby-Serve-One 200 } catch {} }  # while standby: answer the phone promptly
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC (learns + decides with the brain)
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day

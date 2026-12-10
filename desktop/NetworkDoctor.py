@@ -41,6 +41,7 @@ import nd_defense as DF
 import nd_arpblock as AB
 import nd_autofix as AF
 import nd_brain as BR
+import nd_brainpack as BP
 import nd_ipfix as IPFIX
 import nd_deploy as DP
 import nd_threatnews as TN
@@ -81,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.77"
+VERSION = "7.78"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3392,6 +3393,39 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001 - the brain is best-effort; never let it break the app
             pass
 
+    def _brainpack_publish(self):
+        """Publish the 'standby brain' pack to the share so Rakesh's phone keeps working if THIS PC is off/broken
+        (10 Dec: don't be reliant on the PC). Writes a small brain/ folder with the current phone snapshot, a
+        heartbeat, the elected standby agent's IP, and salted hashes of the phone tokens (never the raw tokens).
+        One other agent PC - the one this elects - serves that pack to the phone when our heartbeat goes stale.
+        Pure file work; safe on a worker thread; never raises."""
+        try:
+            share = self._settings().get("endpoint_dir") or ""
+            if not share:
+                return                       # no shared folder -> no standby is possible; the LAN-only setup still works
+            folder = EP.reports_dir(share)   # the ONE share folder the agents read (their $Central); write brain/ here
+            # candidate standbys: self-updating agents reporting recently (they can run the standby server), minus
+            # this PC itself. Elect the lowest IP deterministically so every agent agrees with no coordinator.
+            try:
+                ips = sorted(EP.recent_agent_ips(EP.default_dirs(share), hours=24, min_version=(2, 7, 3)))
+            except Exception:  # noqa: BLE001
+                ips = []
+            mine = {self.lip} if getattr(self, "lip", "") else set()
+            cands = [ip for ip in ips if ip not in mine]
+            standby_ip = BP.elect_standby(cands)
+            # phone tokens + report key come from the share server's store (may be absent if the phone never paired)
+            tokens, rkey = [], ""
+            try:
+                if self.share and getattr(self.share, "store", None):
+                    tokens = list((self.share.store.get("phones") or {}).keys())
+                    rkey = self.share.store.get("report_key", "")
+            except Exception:  # noqa: BLE001
+                pass
+            snap = self._snapshot()
+            BP.write_pack(folder, snap, tokens, rkey, standby_ip)
+        except Exception:  # noqa: BLE001 - best-effort; a failed pack must never affect the running app
+            pass
+
     def _pchealth_check(self):
         """What the agents found on the office PCs (agent 1.8.0+): drivers, disk space and health, a restart
         Windows has been waiting days for, Windows Update switched off. Reading the files is slow, so it runs
@@ -4194,6 +4228,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed
                 self._brain_t = time.time()                           # threats into one office-wide brain and
                 threading.Thread(target=self._brain_publish, daemon=True).start()  # publish it for the agents
+            if time.time() - getattr(self, "_brainpack_t", 0) > 60:   # every 1 min: publish the standby-brain pack
+                self._brainpack_t = time.time()                       # (snapshot + heartbeat + hashed phone tokens)
+                threading.Thread(target=self._brainpack_publish, daemon=True).start()  # so the phone survives PC off
             if time.time() - getattr(self, "_poe_t", 0) > 300:        # router PoE load (quiet on non-PoE routers)
                 self._poe_t = time.time()
                 threading.Thread(target=self._poe_poll, daemon=True).start()
@@ -9391,6 +9428,17 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         snap["livepcs"] = livepcs
+        # Standby-brain hint: tell the phone the IP of the agent PC that will answer if THIS PC goes offline, so the
+        # phone can fail over to it automatically (Rakesh, 10 Dec: don't rely on the PC). The phone saves this and
+        # tries it when the main address stops answering. Shown here from the same election the brain-pack uses.
+        try:
+            share0 = self._settings().get("endpoint_dir") or ""
+            if share0:
+                ips0 = sorted(EP.recent_agent_ips(EP.default_dirs(share0), hours=24, min_version=(2, 7, 3)))
+                mine0 = {self.lip} if getattr(self, "lip", "") else set()
+                snap["standby"] = BP.elect_standby([ip for ip in ips0 if ip not in mine0])
+        except Exception:  # noqa: BLE001
+            snap["standby"] = ""
         # Fixer summary & appearance patterns for the phone (Rakesh, 10 Dec: "what about the mobile app"). Same data
         # the desktop Root cause 'Fixer summary & patterns' shows - which signals are mass false alarms, which are
         # genuine, the fixer's track record, and recent auto-fixes - so the phone can show it too.

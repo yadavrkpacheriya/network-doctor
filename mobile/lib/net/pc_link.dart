@@ -75,6 +75,12 @@ class PcLink {
 
   /// Hosts we are currently reaching through their remote address (set after the LAN fails, cleared on the LAN).
   static final Set<String> viaRemote = {};
+
+  /// host -> standby agent IP (from the last good snapshot's "standby"), tried when the main PC does not answer.
+  static final Map<String, String> standbyOf = {};
+
+  /// Hosts we are currently reaching through their STANDBY agent (main PC is off). Drives the "Standby mode" banner.
+  static final Set<String> onStandby = {};
   static void preferRemote(PairedPc pc, bool on) {
     if (on && pc.remote.isNotEmpty) {
       viaRemote.add(pc.host);
@@ -245,9 +251,27 @@ class PcLink {
 
   static Future<void> _cacheState(PairedPc pc, Map<String, dynamic> data) async {
     try {
+      // remember the standby agent IP so we can fail over to it when the main PC goes offline
+      final sb = (data['standby'] ?? '').toString();
+      if (sb.isNotEmpty) {
+        standbyOf[pc.host] = sb;
+        final p0 = await SharedPreferences.getInstance();
+        await p0.setString('standby_${pc.token}', sb);
+      }
       final p = await SharedPreferences.getInstance();
       await p.setString(_cacheKey(pc), jsonEncode(data));
       await p.setString('${_cacheKey(pc)}_at', DateTime.now().toIso8601String());
+    } catch (_) {}
+  }
+
+  /// Load saved standby IPs at startup so failover works on the very first connect attempt after an app restart.
+  static Future<void> loadStandbys() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      for (final pc in await load()) {
+        final sb = p.getString('standby_${pc.token}');
+        if (sb != null && sb.isNotEmpty) standbyOf[pc.host] = sb;
+      }
     } catch (_) {}
   }
 
@@ -439,6 +463,20 @@ class PcLink {
         } else {
           viaRemote.remove(pc.host);
         }
+        onStandby.remove(pc.host);          // the real PC answered -> we are NOT in standby mode
+        return r;
+      } on PcError catch (e) {
+        last = e;
+      }
+    }
+    // STANDBY FAILOVER (Rakesh, 10 Dec: don't rely on the PC). The main PC did not answer. If we know the standby
+    // agent's IP (advertised in the last good snapshot), try it - it serves read-only status + safe actions while
+    // the main PC is off. Mark this PC as "on standby" so the UI shows the banner and hides unsafe actions.
+    final sb = standbyOf[pc.host] ?? '';
+    if (sb.isNotEmpty) {
+      try {
+        final r = await _send(() => build(Uri.parse('http://$sb:${pc.port}$path')), what);
+        onStandby.add(pc.host);
         return r;
       } on PcError catch (e) {
         last = e;

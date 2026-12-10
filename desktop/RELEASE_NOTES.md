@@ -1,3 +1,19 @@
+## Network Doctor 7.78
+
+#### agent version 2.7.3
+
+### Standby brain — your phone keeps working even if your office PC is off
+
+So you are not dependent on your main office PC, one other agent PC now acts as a **standby brain**. The PC app
+publishes a small pack to the shared folder every minute (the phone's data, a heartbeat, and the elected standby
+PC's address, with only salted hashes of your phone's token — never the raw token). If your main PC goes offline,
+your phone automatically fails over to that standby PC and shows a **"Standby mode"** banner. In standby you can
+still see everything and run **scans and quarantine/release**; router changes and deep fixes wait until the main
+PC is back (the standby never touches the router, so it can't disrupt the office network). Exactly one PC is
+elected (lowest IP), so there is never a conflict, and the standby stays silent whenever the main app is running.
+
+---
+
 ## Network Doctor 7.77
 
 ### Root cause now on the phone (and richer than the PC)
