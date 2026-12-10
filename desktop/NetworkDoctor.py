@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.64"
+VERSION = "7.65"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1043,6 +1043,8 @@ class App(tk.Tk):
                    command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Deep scan + clean ALL PCs",
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Restore rescued files",
+                   command=self._restore_rescued).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
         pv = ttk.PanedWindow(f, orient="vertical")
@@ -1504,6 +1506,75 @@ class App(tk.Tk):
         t.pack(fill="both", expand=True)
         t.insert("1.0", "\n".join(lines))
         t.configure(state="disabled")
+
+    def _restore_rescued(self):
+        """Restore files the data-rescue copied off a failing disk (Rakesh, 10 Dec: where is the backup and how to
+        restore after changing the hard disk). Lists the rescued PCs in <share>\\rescue, lets you pick one and a
+        destination folder (a new PC, a USB disk, anywhere), and copies the files back. Plain copy - safe."""
+        from tkinter import messagebox, filedialog
+        share = self._settings().get("endpoint_dir") or ""
+        base = os.path.join(share, "rescue") if share else ""
+        if not base or not os.path.isdir(base):
+            messagebox.showinfo(APP, "No rescued files yet.\n\nWhen a PC's disk reports trouble, Network Doctor "
+                                "copies that PC's files to the shared folder under 'rescue'. They'll appear here "
+                                "once a rescue has run.")
+            return
+        pcs = [d for d in sorted(os.listdir(base)) if os.path.isdir(os.path.join(base, d))]
+        if not pcs:
+            messagebox.showinfo(APP, "The rescue folder is empty - no PC's files have been copied off yet.")
+            return
+        win = tk.Toplevel(self)
+        win.title("Restore rescued files")
+        win.geometry("560x520")
+        ttk.Label(win, text="Pick the PC whose rescued files you want to restore:", padding=8).pack(anchor="w")
+        lb = tk.Listbox(win, height=14)
+        lb.pack(fill="both", expand=True, padx=8)
+        info = {}
+        for d in pcs:
+            p = os.path.join(base, d)
+            try:
+                gb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs) / 1e9
+            except OSError:
+                gb = 0
+            label = "%s   (~%.1f GB)" % (d, gb)
+            lb.insert("end", label)
+            info[label] = p
+        ttk.Label(win, text="The files copy to a folder you choose - a new PC's user folder, a USB disk, anywhere.",
+                  foreground="#64748b", padding=8).pack(anchor="w")
+
+        def do_restore():
+            sel = lb.curselection()
+            if not sel:
+                messagebox.showinfo(APP, "Pick a PC from the list first.")
+                return
+            src = info[lb.get(sel[0])]
+            dest = filedialog.askdirectory(title="Where should the files be restored to?")
+            if not dest:
+                return
+            pcname = os.path.basename(src)
+            out = os.path.join(dest, "Restored-" + pcname)
+            win.destroy()
+            self.livepcs_count.set("Restoring %s ... this can take a while for large data." % pcname)
+
+            def work():
+                import shutil
+                msg = ""
+                try:
+                    shutil.copytree(src, out, dirs_exist_ok=True)
+                    msg = "Restored %s to:\n\n%s\n\nCopy these folders into the user's profile on the new PC " \
+                          "(C:\\Users\\<name>\\)." % (pcname, out)
+                except Exception as e:  # noqa: BLE001
+                    msg = "Could not restore everything: %s\n\n(Some files may be partially copied in %s.)" % (e, out)
+                self.q.put(("call", lambda: (messagebox.showinfo(APP, msg),
+                                             self.livepcs_count.set("Restore finished."))))
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+
+        bb = ttk.Frame(win); bb.pack(fill="x", pady=8)
+        ttk.Button(bb, text="Restore selected PC's files...", command=do_restore).pack(side="left", padx=8)
+        ttk.Button(bb, text="Open the rescue folder",
+                   command=lambda: os.startfile(base) if hasattr(os, "startfile") else None).pack(side="left")
+        ttk.Button(bb, text="Close", command=win.destroy).pack(side="right", padx=8)
 
     def _livepcs_undo_clean(self, pc):
         """Undo the last security clean on a PC: the agent put everything it removed into a quarantine backup

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1168,18 +1168,54 @@ function Evacuate-Data {
     $dest = Join-Path $Central "rescue\$pc"
     try { New-Item -ItemType Directory -Force -Path $dest | Out-Null } catch { Health-Row "rescue" "warning" "Data rescue" "cannot write to $Central - ask IT to allow this PC"; return }
     $sum = 0
+    # 1) Every user's personal folders - now including Downloads, Videos, Music and their Outlook mail data
+    #    (Rakesh, 10 Dec: copy more so nothing important is lost on a dying disk). Copy only; never write to it.
     foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue |
                      Where-Object { $_.Name -notin @('Public','Default','All Users','Default User') })) {
-        foreach ($folder in @('Desktop','Documents','Pictures')) {
+        foreach ($folder in @('Desktop','Documents','Pictures','Downloads','Videos','Music')) {
             $src = Join-Path $u.FullName $folder
             if (-not (Test-Path -LiteralPath $src)) { continue }
             $to = Join-Path $dest ("$($u.Name)\$folder")
             robocopy $src $to /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:4 | Out-Null
             try { $sum += (Get-ChildItem $to -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } catch {}
         }
+        # Outlook mail (.pst/.ost) - lives outside Documents, and losing it loses all local email
+        foreach ($mail in @("$($u.FullName)\AppData\Local\Microsoft\Outlook")) {
+            if (Test-Path -LiteralPath $mail) {
+                $to = Join-Path $dest ("$($u.Name)\Outlook")
+                robocopy $mail $to *.pst *.ost /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:2 | Out-Null
+                try { $sum += (Get-ChildItem $to -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } catch {}
+            }
+        }
     }
+    # 2) Data on OTHER drives (D:, E:, ...), where Tally/accounts files often live. Skip the Windows drive (done
+    #    above) and removable/network drives. Copy each fixed data drive's top-level folders, skipping system junk.
+    try {
+        foreach ($v in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue)) {
+            $dl = "$($v.DeviceID)"                                  # e.g. "D:"
+            if ($dl -eq $env:SystemDrive) { continue }
+            $root = "$dl\"
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            $to = Join-Path $dest ("Drive_$($dl.TrimEnd(':'))")
+            # /XD skips Windows system folders that may exist on a data drive; everything else is copied
+            robocopy $root $to /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /MT:4 `
+                /XD "$root`$RECYCLE.BIN" "$root`System Volume Information" "$root`Windows" "$root`Recovery" | Out-Null
+            try { $sum += (Get-ChildItem $to -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } catch {}
+        }
+    } catch {}
     Health-Row "rescue" "ok" "Data rescue" `
-        ("copied the users' Desktop, Documents and Pictures to $dest - about $([math]::Round($sum/1GB,1)) GB")
+        ("copied this PC's files (every user's Desktop/Documents/Pictures/Downloads/Videos/Music + Outlook mail + other drives) to $dest - about $([math]::Round($sum/1GB,1)) GB. Packing into one zip next.")
+    # 3) Zip the rescued copy ON THE IT PC SIDE (not reading the dying disk again), so it is one small file. The
+    #    plain folders stay too, so nothing depends on the zip. Best-effort: a zip failure never loses the copy.
+    try {
+        $zip = Join-Path $Central ("rescue\$pc-" + (Get-Date).ToString("yyyyMMdd-HHmmss") + ".zip")
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($dest, $zip)
+        if (Test-Path -LiteralPath $zip) {
+            $zg = [math]::Round((Get-Item $zip).Length / 1GB, 2)
+            Health-Row "rescue" "ok" "Data rescue" ("packed the rescued files into $zip ($zg GB). Restore from the app's Restore button, or just copy the folders back by hand.")
+        }
+    } catch {}
 }
 
 function Want($what) {

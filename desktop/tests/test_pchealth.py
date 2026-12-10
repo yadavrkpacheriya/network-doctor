@@ -284,3 +284,10 @@ class Hardware(unittest.TestCase):
         self.assertIn("robocopy", rescue)
         for forbidden in ("/MOV", "/MOVE", "/PURGE", "/MIR", "Remove-Item"):
             self.assertNotIn(forbidden, rescue, forbidden)                   # copy only, never move or delete
+        # wider coverage (Rakesh, 10 Dec): extra user folders, Outlook mail, other drives, and a zip
+        for bit in ("Downloads", "Videos", "Outlook", "*.pst", "DriveType=3", "CreateFromDirectory"):
+            self.assertIn(bit, rescue, bit)
+        # the app has a one-click Restore button
+        app = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("def _restore_rescued", app)
+        self.assertIn("Restore rescued files", app)

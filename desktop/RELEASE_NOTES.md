@@ -1,3 +1,18 @@
+## Network Doctor 7.65
+
+### Data rescue now copies more, zips it, and has a Restore button (agent 2.6.5)
+
+When a disk reports trouble, the rescue (to the IT PC's shared folder, under rescue\<PC name>) now copies far more:
+every user's Desktop, Documents, Pictures, Downloads, Videos and Music, their Outlook mail (.pst/.ost), AND the
+data on other drives (D:, E:...) where Tally/accounts files often live - not just the three folders it used to.
+Files are copied off first (fast, and the dying disk is only ever read, never written), then packed into one .zip
+on the IT PC so the whole rescue is a single smaller file. The plain folders stay too, so nothing depends on the
+zip.
+
+New "Restore rescued files" button on the All computers view: pick the rescued PC, choose where to put the files
+(a new PC's user folder, a USB disk, anywhere), and it copies them back. So after you swap a hard disk, you restore
+in a couple of clicks instead of hunting through the share.
+
 ## Network Doctor 7.64
 
 ### Clean removes a rogue from everywhere - and can be undone
