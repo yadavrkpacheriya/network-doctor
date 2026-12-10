@@ -482,7 +482,11 @@ def live_pcs(folder, now=None):
                     pass
     for pc, m in newest.items():
         rows[pc]["age_s"] = int(now - m)
-        rows[pc]["last"] = _t.strftime("%H:%M", _t.localtime(m))
+        # Show the DATE too when the last report is not from today, so a report from yesterday 14:38 doesn't look
+        # like it came in at 14:38 today (Rakesh, 10 Dec: HR 'last report 14:38' but STALE 26h - the time with no
+        # date was misleading). Today -> "HH:MM"; older -> "dd MMM HH:MM".
+        same_day = _t.strftime("%Y%m%d", _t.localtime(m)) == _t.strftime("%Y%m%d", _t.localtime(now))
+        rows[pc]["last"] = _t.strftime("%H:%M" if same_day else "%d %b %H:%M", _t.localtime(m))
     # worst current health severity + collect the recent findings per PC
     order = {"ok": 0, "note": 1, "warning": 2, "critical": 3}
     # Routine Windows housekeeping is informational, not a reason to flag a PC red/amber: the agent now

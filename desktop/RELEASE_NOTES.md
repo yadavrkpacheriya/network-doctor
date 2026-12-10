@@ -1,3 +1,17 @@
+## Network Doctor 7.88
+
+### Stale agents: clearer dates, and reviving a stuck agent
+
+- The Computers list showed a PC's last report as just "14:38" even when that was yesterday - so a PC that hadn't
+  reported in 26 hours looked like it reported today. The time now carries the date when the report isn't from
+  today ("09 Dec 14:38").
+- "Update agents only" / "Fix everything" now also re-pushes to a **stale** PC whose agent is self-updating but has
+  stopped reporting (and whose Windows share is reachable) - the LAN "update now" nudge can't reach a dead agent,
+  so this reinstalls and revives it. A PC whose share is a workgroup dead-end still can't be reached over the
+  network and needs the one-file installer once (very old 2.3.0 agents always do).
+
+---
+
 ## Network Doctor 7.87
 
 ### False alarms are now filtered the moment they're raised (no more flooding back after Clear)

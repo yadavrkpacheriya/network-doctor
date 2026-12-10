@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.87"
+VERSION = "7.88"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2071,7 +2071,11 @@ class App(tk.Tk):
             # it may well already be current) is handled over the LAN: queue "update-now" and let it apply itself
             # when it next reports. We do NOT force the admin-share push on an unknown PC - that was the source of
             # the "16 PCs: request not supported" wall, because every workgroup PC with no live row landed here.
-            if cur is None or cur >= EP.SELF_UPDATE_FLOOR:
+            is_stale = bool(r and r.get("stale"))              # agent hasn't reported in 1h+ - it may be dead
+            if (cur is None or cur >= EP.SELF_UPDATE_FLOOR) and not (is_stale and t.get("ip") not in dead):
+                # a LIVE self-updating agent just needs the LAN "update-now" nudge. A STALE one isn't polling, so
+                # the nudge can't reach it - if its share works, fall through to the re-push below to revive it
+                # (Rakesh, 10 Dec: live-but-stale agents not updating). Only skip the push when the share is dead.
                 selfupd += 1
                 try:
                     self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s
