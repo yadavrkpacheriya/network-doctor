@@ -1,3 +1,13 @@
+## Network Doctor 7.59
+
+### One "Computers" menu for everything about each PC
+
+The three computer sub-menus (Live PCs, PCs & laptops, PC health) are merged into a single "All computers" view.
+Pick any PC from the list and the detail pane shows everything at once: its full details (model, CPU, total and
+used RAM, total and free disk, Windows version, serial, uptime), its live status, and every issue on that PC with
+the exact fix for each one - plus the fix buttons (Free CPU/RAM, disk, slow/hang, security, blue-screen,
+Fix everything) and its history & usage. No more switching between three tabs to understand one PC.
+
 ## Network Doctor 7.58
 
 ### Live PCs no longer shows a reporting PC as STALE

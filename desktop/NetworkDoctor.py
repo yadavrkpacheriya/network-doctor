@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.58"
+VERSION = "7.59"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1031,7 +1031,7 @@ class App(tk.Tk):
         agent version, CPU/RAM/disk, health, and whether it is contained - with a detail pane below showing
         that PC's recent findings and, if it is quarantined, the Undo / Limited / Turn-off buttons."""
         f = self.nav.page("livepcs")
-        self._page_header(f, "livepcs", "Live PCs - every system reporting now")
+        self._page_header(f, "livepcs", "All computers - live status, full details, issues and fixes")
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Refresh", command=self._livepcs_refresh).pack(side="left")
@@ -1202,9 +1202,12 @@ class App(tk.Tk):
                          % ("internet blocked" if r["contained"] == "full" else "only the bad address blocked"))
             lines.append("")
         if r.get("findings"):
-            lines.append("Recent findings:")
+            lines.append("Issues on this PC and how to fix each one:")
             for x in r["findings"]:
-                lines.append("  [%s] %s - %s" % (x.get("sev", ""), x.get("item", ""), x.get("detail", "")))
+                head = x.get("title") or x.get("item", "")
+                lines.append("  [%s] %s - %s" % (x.get("sev", ""), head, x.get("detail", "")))
+                if x.get("fix"):
+                    lines.append("        Fix: %s" % x["fix"])
         else:
             lines.append("No warnings or critical findings. This PC looks healthy.")
         d.insert("1.0", "\n".join(lines))

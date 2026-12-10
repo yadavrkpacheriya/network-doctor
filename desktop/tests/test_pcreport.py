@@ -270,7 +270,7 @@ class LivePcsMenu(unittest.TestCase):
         import os
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         src = open(os.path.join(here, "nd_tabs.py"), encoding="utf-8").read()
-        self.assertIn('("livepcs", "Live PCs")', src)        # the page is still there
+        self.assertIn('("livepcs", "All computers")', src)   # merged into one page under Computers (10 Dec)
         self.assertIn('"computers_s", "Computers"', src)     # under the single Computers section
         self.assertNotIn('("livepcs_s"', src)                # and no longer a duplicate top-level menu
 

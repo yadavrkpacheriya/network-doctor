@@ -3031,11 +3031,10 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     ("inventory_s", "Inventory", "#4338ca", "#e0e7ff", [("inventory", "Inventory"), ("binding", "IP-MAC binding")]),
     # everything about the CCTV cameras / recorders in one place
     ("cameras_s", "Cameras", "#b45309", "#fef3c7", [("cameras", "Cameras & DVR/NVR")]),
-    # everything about the office PCs / laptops in ONE place (Live PCs merged in, 9 Dec - it used to be a
-    # separate top-level menu that duplicated this one; now Computers = live status + the list + health).
-    ("computers_s", "Computers", "#0f766e", "#ccfbf1", [("livepcs", "Live PCs"),
-                                                        ("computers", "PCs & laptops"),
-                                                        ("t_pchealth", "PC health")]),
+    # Everything about the office PCs / laptops in ONE place (Rakesh, 10 Dec: merge the three sub-menus so each
+    # PC's details, its issues and the fix per issue show together). The single "All computers" page is the
+    # list + detail view; the old PCs & laptops and PC health sub-pages are folded into it.
+    ("computers_s", "Computers", "#0f766e", "#ccfbf1", [("livepcs", "All computers")]),
     # everything wrong + why
     ("alerts_s", "Network Issues", "#c2410c", "#ffedd5", [("alerts", "Alerts"), ("problems", "Problems"),
                                                           ("rca", "Root cause"), ("checks", "Health checks"),
