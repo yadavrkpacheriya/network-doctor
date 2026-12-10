@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -420,12 +420,29 @@ function Ram-Check {
             ("Windows logged $($mem.Count) memory error(s) in the last 14 days (newest $($mem[0].TimeCreated.ToString('yyyy-MM-dd HH:mm')))")
         $found++
     }
-    $crash = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue)
+    # A Kernel-Power 41 fires on a real crash AND on an ordinary POWER CUT (very common - one outage restarts every
+    # office PC at once, which is exactly the all-PCs-at-once false alarm Rakesh saw on 10 Dec). Tell them apart:
+    # on a true crash the previous session ended with a BugcheckCode (!= 0) or a blue screen; a power cut has
+    # BugcheckCode 0 and no blue screen. Only count the real crashes, and only alarm if there are blue screens or a
+    # lot of them - a handful of clean power-loss restarts is the building's electricity, not the PC.
+    $crashAll = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue)
+    $realCrash = @($crashAll | Where-Object {
+        $bc = 0; try { $bc = [int]($_.Properties[0].Value) } catch {}        # BugcheckCode: 0 = clean power loss
+        $bc -ne 0
+    })
+    $powerCuts = $crashAll.Count - $realCrash.Count
     $bug = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; ProviderName='Microsoft-Windows-WER-SystemErrorReporting';
                                              StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue)
-    if (($crash.Count + $bug.Count) -ge 3) {
+    # Alarm only when it looks like a real fault: any blue screen, or several genuine (non-power-cut) crashes.
+    if ($bug.Count -ge 1 -or $realCrash.Count -ge 3) {
+        $note = if ($powerCuts -ge 1) { " ($powerCuts of them were power cuts, not PC faults)" } else { "" }
         Health-Row "crashes" "warning" "Windows" `
-            ("$($crash.Count) unexpected restart(s) and $($bug.Count) blue screen(s) in 14 days")
+            ("$($realCrash.Count) crash restart(s) and $($bug.Count) blue screen(s) in 14 days$note")
+        $found++
+    } elseif ($powerCuts -ge 3) {
+        # Many clean power-loss restarts = the building's power, not the PC. A note, not a PC-fault alarm.
+        Health-Row "power_loss" "note" "Power" `
+            ("$powerCuts power-cut restart(s) in 14 days - the PC is fine; the office power is dropping. A UPS would protect it.")
         $found++
     }
     # The module list only goes out when something above is wrong - that is when the slot matters.
@@ -446,14 +463,21 @@ function Disk-Check {
     foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
         $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
         if (-not $c) { continue }
+        # Only REAL failure signs raise an alarm. Temperature is NOT one of them: an NVMe SSD normally runs
+        # 55-75 C under load (Rakesh, 10 Dec: healthy Samsung NVMe drives at 68-69 C were being flagged as
+        # "wearing out / unreadable sectors" - a false alarm). Temperature is shown only alongside a real fault,
+        # and only a genuinely alarming temp (>= 80 C) is even mentioned.
         $bits = @()
         if ($c.ReadErrorsUncorrected -gt 0) { $bits += "$($c.ReadErrorsUncorrected) unreadable sector(s)" }
         if ($c.Wear -ge 80) { $bits += "SSD life used $($c.Wear)%" }
-        if ($c.Temperature -ge 60) { $bits += "running at $($c.Temperature) C" }
-        if ($bits.Count) {
+        $realFault = ($c.ReadErrorsUncorrected -gt 0 -or $c.Wear -ge 80)
+        if ($realFault) {
+            if ($c.Temperature -ge 80) { $bits += "and running hot at $($c.Temperature) C" }
             $sev = if ($c.ReadErrorsUncorrected -gt 0 -or $c.Wear -ge 90) { "critical" } else { "warning" }
-            Health-Row "disk_smart" $sev ([string]$d.FriendlyName) `
-                (($bits -join ", ") + "; powered on $([math]::Round($c.PowerOnHours/24)) days")
+            # power-on hours can read 0 on some NVMe drives (the counter isn't exposed); only show it when real.
+            $poh = ""
+            try { if ([int]$c.PowerOnHours -gt 48) { $poh = "; powered on $([math]::Round($c.PowerOnHours/24)) days" } } catch {}
+            Health-Row "disk_smart" $sev ([string]$d.FriendlyName) (($bits -join ", ") + $poh)
             $found++
         }
     }

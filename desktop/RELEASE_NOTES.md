@@ -1,3 +1,18 @@
+## Network Doctor 7.74
+
+### Fixed two false alarms, and "Fix" now shows the result for a solved issue
+
+Two detections were crying wolf and are now corrected:
+- "A disk is wearing out" was firing on healthy NVMe SSDs just because they were warm (68-69 C is normal under
+  load). Temperature alone no longer raises a disk alarm - only real wear or unreadable sectors do, and a hot
+  reading is mentioned only above 80 C alongside a real fault. The misleading "powered on 0 days" is gone too.
+- "This PC keeps restarting" was counting ordinary power cuts as crashes - which is why every PC lit up at once
+  (one outage restarts them all). Power-loss restarts are now told apart from real crashes (by the crash code) and
+  shown as a gentle "power cuts, not a PC fault - a UPS would help" note instead of a hardware alarm.
+
+Also: when you click Fix (Troubleshoot) on an issue the fixer already solved, it now opens a "Fix result" window
+showing what was done and when - instead of starting a fresh troubleshoot flow that looked like another alert.
+
 ## Network Doctor 7.73
 
 ### Whole-codebase audit: fixed real bugs found across all the code

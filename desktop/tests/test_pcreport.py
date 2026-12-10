@@ -375,6 +375,22 @@ class LiveMetricsAndFreshness(unittest.TestCase):
         self.assertEqual(EP.recent_agent_ips(d, min_version=EP.SELF_UPDATE_FLOOR), {"192.168.0.90"})
 
 
+class FixResultShown(unittest.TestCase):
+    """Rakesh, 10 Dec: clicking Fix on an already-solved issue should open the fix RESULT, not another alert."""
+
+    def test_troubleshoot_shows_fix_result_when_already_fixed(self):
+        import os
+        d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s = open(os.path.join(d, "nd_tabs.py"), encoding="utf-8").read()
+        self.assertIn("def _show_fix_result", s)
+        tb = s[s.index("def troubleshoot"):s.index("def _show_fix_result")]
+        self.assertIn("already_fixed", tb)
+        self.assertIn("_show_fix_result(x)", tb)
+        res = s[s.index("def _show_fix_result"):]
+        self.assertIn("fixed_by", res)            # shows what the fixer actually did
+        self.assertIn("What the fixer did", res)
+
+
 class BreachAlertAndQuarantine(unittest.TestCase):
     """Rakesh, 10 Dec: alert me immediately on a breach, and auto-quarantine the PC in time."""
 

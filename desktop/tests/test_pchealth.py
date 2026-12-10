@@ -280,6 +280,15 @@ class Hardware(unittest.TestCase):
         self.assertNotIn("OfflineScanAndFix", fs)                            # a repair is never automatic
         care = agent[agent.index("function Invoke-AutoCare"):agent.index("# ---------- PC details")]
         self.assertIn("Scan-FileSystem", care)
+        # False-positive fixes (Rakesh, 10 Dec): temperature alone must NOT flag a disk as failing, and a power
+        # cut (Kernel-Power 41, BugcheckCode 0) must NOT be counted as a crash.
+        disk = agent[agent.index("function Disk-Check"):agent.index("function Backup-Check")]
+        self.assertIn("realFault", disk)                      # only a real fault (read errors / wear) alarms
+        self.assertIn("running hot at", disk)                 # temp is shown only alongside a real fault, >= 80 C
+        self.assertNotIn("Temperature -ge 60", disk)          # the old 60 C false-alarm trigger is gone
+        ram = agent[agent.index("function Ram-Check"):agent.index("function Disk-Check")]
+        self.assertIn("BugcheckCode", ram)                    # power cuts are told apart from real crashes
+        self.assertIn("power_loss", ram)                      # clean power losses are a note, not a PC-fault alarm
         rescue = agent[agent.index("function Evacuate-Data"):agent.index("function Want(")]
         self.assertIn("robocopy", rescue)
         for forbidden in ("/MOV", "/MOVE", "/PURGE", "/MIR", "Remove-Item"):

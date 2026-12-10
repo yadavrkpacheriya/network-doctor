@@ -99,10 +99,14 @@ def _advice(kind, item, detail):
     if kind == "ram_module":
         return (f"Memory module in slot {item} - {d}", "Reference only: which stick is in which slot.")
     if kind == "crashes":
-        return (f"This PC keeps restarting by itself - {d}",
-                "Repeated blue screens or power-loss restarts are usually memory, a failing disk or an "
-                "overheating PC - in that order. Run the memory test first; this page shows the disk's own "
-                "health underneath.")
+        return (f"This PC is crashing - {d}",
+                "Real crashes (a blue screen, or a restart Windows couldn't explain) are usually memory, a failing "
+                "disk or overheating - in that order. Run the memory test first; this page shows the disk's own "
+                "health underneath. (Ordinary power cuts are not counted here.)")
+    if kind == "power_loss":
+        return (f"Power cuts, not a PC fault - {d}",
+                "These restarts were clean power losses, not crashes - the PC hardware is fine. If it happens a "
+                "lot, a small UPS on that PC prevents data loss and the restart.")
     if kind == "disk_smart":
         return (f"The disk reports trouble - {item}: {d}",
                 "Unreadable sectors or a worn-out SSD mean the disk is on its way out. The agent has already "

@@ -2301,7 +2301,44 @@ class AlertsTab:
         if not x:
             messagebox.showinfo(APP, "Select an alert first.")
             return
+        # If the fixer brain ALREADY solved this, show the FIX RESULT, not a fresh troubleshoot flow that looks
+        # like another alert (Rakesh, 10 Dec: clicking Fix on a solved issue should open the fix result).
+        af = str(x.get("autofix") or "")
+        already_fixed = x.get("status") == "fixed" or af == "done"
+        if already_fixed:
+            self._show_fix_result(x)
+            return
         TroubleshootWindow(self.app, x)
+
+    def _show_fix_result(self, x):
+        """A small window showing WHAT the fixer did for an already-solved alert, instead of re-troubleshooting."""
+        w = tk.Toplevel(self.app)
+        w.title("Fix result")
+        w.geometry("640x380")
+        w.transient(self.app)
+        frm = ttk.Frame(w, padding=12); frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="✓ This was fixed", foreground="#059669",
+                  font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(frm, text=x.get("text", ""), wraplength=600, justify="left",
+                  foreground="#334155").pack(anchor="w", pady=(4, 8))
+        t = tk.Text(frm, wrap="word", height=10, relief="flat", background="#f8fafc")
+        t.pack(fill="both", expand=True)
+        note = x.get("fixed_by") or x.get("auto_note") or x.get("fix") or "The fixer resolved this issue."
+        when = ""
+        try:
+            ft = x.get("fixed_t") or x.get("fixed_at")
+            if ft:
+                when = "\n\nFixed at: " + time.strftime("%d %b %H:%M", time.localtime(float(ft)))
+        except (TypeError, ValueError, OSError):
+            when = ""
+        t.insert("1.0", "What the fixer did:\n\n" + note + when +
+                 "\n\nIf the problem comes back, it will be re-reported and fixed again.")
+        t.configure(state="disabled")
+        bb = ttk.Frame(frm); bb.pack(fill="x", pady=(8, 0))
+        ttk.Button(bb, text="See full auto-fix history", command=lambda: (w.destroy(), self.open_autofixes())).pack(side="left")
+        ttk.Button(bb, text="Troubleshoot again anyway",
+                   command=lambda: (w.destroy(), TroubleshootWindow(self.app, x))).pack(side="left", padx=6)
+        ttk.Button(bb, text="Close", command=w.destroy).pack(side="right")
 
     def open_latest(self):
         xs = self.app.alert_log.recent(1, only_open=True)
