@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.80"
+VERSION = "7.81"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1972,18 +1972,32 @@ class App(tk.Tk):
             nd_agent.publish(self._settings().get("endpoint_dir") or "")
         except Exception:  # noqa: BLE001
             pass
-        need, selfupd = [], 0
+        # PCs whose Windows admin share is known dead (workgroup / "request not supported") can NEVER take the
+        # C$ push - retrying them just throws the same scary error every time (Rakesh, 10 Dec: "fix this
+        # permanently"). Skip them here exactly as the background auto-deploy does; they self-update over the LAN.
+        dead = set(self._settings().get("deploy_dead_share_ips") or [])
+        need, selfupd, skipped_dead = [], 0, 0
         for t in targets:
             r = live.get((t.get("name") or "").upper())
             cur = EP._ver_tuple(r.get("agent")) if r and r.get("agent") else None
-            if cur is not None and cur >= EP.SELF_UPDATE_FLOOR:
+            # A PC on a self-updating agent (>= floor) OR whose version we can't see right now (offline/stale -
+            # it may well already be current) is handled over the LAN: queue "update-now" and let it apply itself
+            # when it next reports. We do NOT force the admin-share push on an unknown PC - that was the source of
+            # the "16 PCs: request not supported" wall, because every workgroup PC with no live row landed here.
+            if cur is None or cur >= EP.SELF_UPDATE_FLOOR:
                 selfupd += 1
                 try:
                     self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s
                 except Exception:  # noqa: BLE001
                     pass
+            elif t.get("ip") in dead:
+                skipped_dead += 1          # genuinely old agent, but its share can't be pushed - LAN is its only way
+                try:
+                    self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")
+                except Exception:  # noqa: BLE001
+                    pass
             else:
-                need.append(t)         # old agent that can't self-update, or unknown - push to it over the share
+                need.append(t)         # genuinely old agent (< floor) with a share we haven't found dead yet
         self._agent_selfupd = selfupd
         if not need:
             if not _from_fix_all:
@@ -2031,25 +2045,51 @@ class App(tk.Tk):
             self._log_event("info", "Pushed agent %s to %d of %d online PC(s)." %
                             (nd_agent.AGENT_VERSION, ok, len(results)), "Agent")
             selfupd = getattr(self, "_agent_selfupd", 0)
-            self.livepcs_count.set("Agent update: %d told to update now, %d pushed." % (selfupd, ok))
+            # Remember every PC whose share just refused the push, so it is NEVER retried over the share again -
+            # from now on it (and "Fix everything") only queues the LAN self-update for it. This is what makes the
+            # fix permanent: the "request not supported" wall cannot come back on these PCs (Rakesh, 10 Dec).
+            dead = set(self._settings().get("deploy_dead_share_ips") or [])
+            newly_dead = []
+            for r in fails:
+                detail = (r.get("detail") or "").lower()
+                if any(s in detail for s in ("not supported", "access is denied", "error 1326", "error 67",
+                                             "logon failure", "no logon servers", "unreachable",
+                                             "network path was not found", "network name cannot be found",
+                                             "system error 5", "system error 67")):
+                    ip = r.get("ip")
+                    if ip and ip not in dead:
+                        newly_dead.append(ip)
+                    if r.get("name") or ip:
+                        try:
+                            self.queue_agent_want(r.get("name") or ip, "update-now")  # LAN is their only route now
+                        except Exception:  # noqa: BLE001
+                            pass
+            if newly_dead:
+                dead |= set(newly_dead)
+                self._settings()["deploy_dead_share_ips"] = sorted(dead)
+                self._save_settings()
+            self.livepcs_count.set("Agent update: %d updating over the LAN, %d pushed." % (selfupd + len(newly_dead), ok))
+            # Reframe for the user: a workgroup PC refusing the admin-share push is EXPECTED, not an error - those
+            # PCs self-update over the LAN. Only surface a problem if something truly couldn't be reached at all.
+            real_fails = [r for r in fails if r.get("ip") not in dead]
             parts = []
-            if selfupd:
-                parts.append("%d PC(s) were told to update now and apply it within about a minute (a workgroup PC on "
-                             "a self-updating agent takes the update over the LAN, not the admin share)." % selfupd)
-            parts.append("Updated %d old PC(s) that could not update themselves." % ok if ok else
-                         "No old PC needed the push." if not fails else "")
-            msg = "\n\n".join(p for p in parts if p)
-            if fails:
+            total_lan = selfupd + len(newly_dead)
+            if total_lan:
+                parts.append("%d PC(s) are updating themselves over the LAN - each applies it within about a minute. "
+                             "(Workgroup PCs can only update this way, never over the Windows admin share - that is "
+                             "normal, not an error.)" % total_lan)
+            if ok:
+                parts.append("Pushed the update directly to %d PC(s)." % ok)
+            if real_fails:
                 from collections import Counter
-                reasons = Counter((f.get("detail") or "unreachable").strip()[:80] for f in fails)
-                msg += "\n\n%d old PC(s) still could not be updated from here. Most common reasons:" % len(fails)
-                for reason, n in reasons.most_common(5):
-                    msg += "\n  - %s  (%d PC%s)" % (reason, n, "" if n == 1 else "s")
-                msg += ("\n\nThese run an old agent that cannot update itself, and the push over the Windows admin "
-                        "share is being refused on them. The surest fix is to run the one-file setup (Setup > "
-                        "Deploy > 'Make 1-file setup') once on each - after that they self-update by themselves and "
-                        "never need this again.")
-            (messagebox.showwarning if fails else messagebox.showinfo)(APP, msg)
+                reasons = Counter((f.get("detail") or "unreachable").strip()[:80] for f in real_fails)
+                parts.append("%d PC(s) could not be reached at all (they may be off right now); they will update "
+                             "themselves when they next come online. Reasons:" % len(real_fails)
+                             + "".join("\n  - %s  (%d)" % (reason, n) for reason, n in reasons.most_common(4))
+                             + "\n\nIf one never updates, run the one-file setup (Setup > Deploy > 'Make 1-file "
+                               "setup') on it once; after that it self-updates on its own.")
+            msg = "\n\n".join(parts) or "Everything is already on the latest agent."
+            messagebox.showinfo(APP, msg)
             self._livepcs_refresh()
 
         import threading

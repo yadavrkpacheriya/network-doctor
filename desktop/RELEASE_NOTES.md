@@ -1,3 +1,22 @@
+## Network Doctor 7.81
+
+### Fixed permanently: the "21 PCs could not be updated / request not supported" wall
+
+Updating agents kept throwing a scary dialog ("ERROR: The request is not supported (16 PCs)", "System error 67",
+"network name cannot be found"). Those are workgroup PCs that simply cannot take the Windows admin-share (C$)
+push — which is **normal**: since agent 2.3.2 every PC self-updates over the LAN and never needs that push.
+
+The Update button now:
+- sends any PC whose version it can't currently see (offline/stale) over the **LAN self-update**, instead of
+  force-pushing the admin share (that was the whole source of the "16 PCs: request not supported" wall);
+- **remembers** every PC whose share refuses the push and never retries it over C$ again — it only queues the LAN
+  update for it from then on, so the error cannot come back;
+- reframes the result honestly: "X PCs are updating themselves over the LAN (normal for workgroup PCs)", and only
+  flags a PC as a real problem if it couldn't be reached at all (off right now) — with the one-file-setup hint
+  kept for any PC that truly never updates.
+
+---
+
 ## Network Doctor 7.80
 
 ### Fixed: false "needs a permanent fix" banner (restart + disk false alarms)

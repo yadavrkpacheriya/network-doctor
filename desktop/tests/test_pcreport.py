@@ -427,7 +427,7 @@ class UpdateAllAgentsButton(unittest.TestCase):
         self.assertIn("def _livepcs_update_all(self, _from_fix_all=False):", src)
         # it must target online Windows PCs and push via the shared deploy_all path
         start = src.index("def _livepcs_update_all(self, _from_fix_all=False):")
-        body = src[start:start + 6500]
+        body = src[start:src.index("def _tab_rca")]
         self.assertIn("DP.windows_targets(", body)
         self.assertIn("DP.deploy_all(", body)
         # it must act NOW on every PC: tell self-updating PCs to update now, push to the old ones
@@ -641,3 +641,23 @@ class FixEverythingTellsTheTruthOnOldAgents(unittest.TestCase):
         self.assertIn("agent_old", block)                     # it distinguishes old agents
         self.assertIn("UPDATE-Network-Doctor.cmd", block)     # points them to the one-time installer
         self.assertIn("cannot receive this fix", block)       # honest about what won't happen
+
+
+class UpdateAllPermanentFix(unittest.TestCase):
+    """10 Dec (Rakesh: 'fix this permanently' - the 'request not supported / 16 PCs' wall). _livepcs_update_all
+    must (a) send unknown-version PCs over the LAN, not force the admin-share push, and (b) remember dead shares
+    so they are never retried over C$ again."""
+    def test_unknown_version_and_dead_share_pcs_use_lan_not_admin_share(self):
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        i = src.index("def _livepcs_update_all")
+        b = src[i:src.index("def _tab_rca")]
+        # unknown version (cur is None) must be queued over the LAN, not pushed over the share
+        self.assertIn("cur is None or cur >= EP.SELF_UPDATE_FLOOR", b)
+        # known-dead shares are consulted and newly-dead ones are recorded + persisted
+        self.assertIn("deploy_dead_share_ips", b)
+        self.assertIn("self._save_settings()", b)
+        # error-67 / network-name failures count as a dead share (they must stop being retried)
+        self.assertIn("error 67", b)
+        self.assertIn("network name cannot be found", b)
+        # a dead-share refusal is reframed as the normal LAN path, not surfaced as an alarming failure
+        self.assertIn("updating themselves over the LAN", b)
