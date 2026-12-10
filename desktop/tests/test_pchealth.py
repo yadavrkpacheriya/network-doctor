@@ -61,7 +61,7 @@ class Issues(unittest.TestCase):
         for a in alerts:                                       # every one has a real recipe, not "other"
             r = AL.explain(a["text"], a["sev"])
             self.assertEqual(r["kind"], "pc_health", a["text"])
-            self.assertTrue(r["steps"] and r["app"] == ("Open PC health", "t_pchealth"))
+            self.assertTrue(r["steps"] and r["app"] == ("Open this PC", "livepcs"))
 
     def test_summaries(self):
         now = time.time()

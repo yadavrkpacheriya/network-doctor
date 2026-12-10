@@ -1,3 +1,16 @@
+## Network Doctor 7.86
+
+### Alert "Fix" buttons now go where the fix actually is
+
+Many PC alerts said "Open Root cause for the fix" but the Root cause tab had nothing for them - a dead end. Fixed:
+- "A program is hiding", "This PC is crashing", a disk/beacon alert now open **Computers > that PC**, where the
+  finding shows its verdict (REAL vs likely FALSE) and its own "Fix this now" button, instead of the empty Root
+  cause tab.
+- Several PC-health alerts pointed at an old "PC health" tab that no longer exists (it was merged into Computers),
+  so their button did nothing - they now open Computers correctly.
+
+---
+
 ## Network Doctor 7.85
 
 #### agent version 2.7.4

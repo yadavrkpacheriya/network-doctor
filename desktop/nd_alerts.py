@@ -505,7 +505,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "test names.",
                      "If the test is clean, suspect the disk next: the same page shows its health.",
                      "Until it is fixed, do not trust that PC with the only copy of anything."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "disk reports trouble" in low or "unreadable sector" in low or "ssd life used" in low:
         return _fix(1, "pc_health", "A disk is wearing out or has unreadable sectors",
                     "The drive's own counters report sectors it could not read, or an SSD near the end of "
@@ -515,7 +515,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "how much.",
                      "Order the replacement now; copy the rescue folder back after the new disk is in.",
                      "Do not run long repair tools on a disk with unreadable sectors - that is when they die."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "file system on" in low and "errors" in low:
         return _fix(2, "pc_health", "The file system on an office PC has errors",
                     "Windows' own scan found damage in the file system. Left alone it grows, and files start "
@@ -524,7 +524,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     ["Computers > PC health: 'Repair the disk at next restart' for that PC.",
                      "Ask the user to restart when convenient; the repair runs before Windows.",
                      "If it comes back again after the repair, the disk itself is failing - replace it."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "restore points are switched off" in low:
         return _fix(3, "pc_health", "An office PC has no restore points",
                     "With System Protection off there is nothing to roll back to and no 'Previous versions' "
@@ -532,7 +532,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     "The weekly tidy-up turns it back on by itself - no action unless it keeps reappearing.",
                     ["If this line keeps coming back, something is turning System Protection off: check "
                      "group policy and any 'PC optimiser' installed on that PC."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "keeps restarting by itself" in low:
         return _fix(2, "pc_health", "An office PC keeps restarting or blue-screening",
                     "Repeated unexpected restarts are, in order of likelihood: memory, a failing disk, "
@@ -541,7 +541,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     ["Computers > PC health: 'Test the memory at next restart'.",
                      "Check the same page for disk lines on that PC.",
                      "Clean the fans and vents if the PC is more than two years old."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
 
     if "no driver installed" in low or "cannot start (code" in low or "code 43" in low or "code 31" in low:
         return _fix(2, "pc_health", "A device on an office PC has no working driver",
@@ -553,7 +553,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "If Windows finds nothing, download the driver from the PC maker's support page using "
                      "the PC's model/serial (Computers tab shows both).",
                      "Computers > PC health lists every PC with the same problem."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "nearly full" in low and "drive" in low:
         return _fix(2 if "%" in low and "critical" not in low else 1, "pc_health",
                     "An office PC is running out of disk space",
@@ -564,7 +564,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "temporary files first.",
                      "Then move old data (Downloads, Desktop, old backups) off the PC.",
                      "If it fills up again within weeks, the disk is too small for how that PC is used."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "disk" in low and "reports a fault" in low:
         return _fix(1, "pc_health", "A disk is reporting a fault", 
                     "The drive's own health check has failed. Windows only says this when the disk has "
@@ -573,7 +573,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     ["Copy that PC's working files to the server or another PC now, before anything else.",
                      "Order a replacement disk; a drive that reports a fault usually fails within weeks.",
                      "Do not run long repairs on it first - that is when failing disks die."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "waiting for a restart" in low:
         return _fix(3, "pc_health", "An office PC has an update waiting for a restart",
                     "The update is downloaded but not applied until Windows restarts. Until then the PC is "
@@ -582,7 +582,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     ["Tell the user; a restart takes a few minutes.",
                      "If it keeps coming back, the update is failing - run 'Fix my PC' on it, which repairs "
                      "Windows itself."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
     if "windows update is switched off" in low:
         return _fix(2, "pc_health", "Windows Update is switched off on an office PC",
                     "A PC that cannot update keeps every security hole it already has. This is almost always "
@@ -590,7 +590,7 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     "Set the Windows Update service back to Automatic on that PC.",
                     ["On that PC: Services > Windows Update > Startup type: Automatic, then Start.",
                      "If restarts are the problem, set active hours instead of disabling updates."],
-                    app=("Open PC health", "t_pchealth"))
+                    app=("Open this PC", "livepcs"))
 
     if "mining" in low or "hacking tool" in low or "remote-control (hacking)" in low:
         return _fix(1, "malware", f"Crypto-mining / hacking-tool traffic from {ip or 'a device'}",
@@ -816,6 +816,48 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "off 'Private Wi-Fi Address' (iPhone).",
                      "To force it: Security > Network guard > block randomized MACs."],
                     app=("Open Inventory", "inventory"))
+
+    # ---- PC-health alerts (from the agents): these ALREADY have a real fix and a genuine/false verdict in the
+    # Computers tab, where each issue has its own 'Fix this now' button. Route them THERE, not to the empty Root
+    # cause tab (Rakesh, 10 Dec: 'fix only goes to root cause but no fix there'). Give each a plain, useful fix.
+    if "a program is hiding on this pc" in low or "hidden-code attack" in low:
+        return _fix(2, "rogue_program", t[:80],
+                    "A program on this PC looks out of place. Most are normal signed apps (OneDrive, Tally, WPS) - "
+                    "the app marks those 'likely false'. A real one calls an unknown outside address.",
+                    "Open Computers, pick this PC, and use its 'Fix this now' button for this item (or Quarantine "
+                    "if it is calling out). Signed business software is safe to ignore.",
+                    ["Open Computers > this PC > see the finding with its verdict (REAL / likely FALSE) and fix.",
+                     "If it says 'calling an unknown address', use Quarantine; otherwise it is almost certainly a "
+                     "normal app and can be ignored."],
+                    app=("Open this PC", "livepcs"))
+    if "this pc is crashing" in low or "blue screen" in low:
+        return _fix(2, "crashes", t[:80],
+                    "Unexpected restarts. If they were power cuts (common here - the router isn't on a UPS) the PC "
+                    "is fine; only real blue-screens point to a memory/disk/heat fault.",
+                    "Open Computers > this PC to see whether these were power cuts (ignore) or real crashes (run "
+                    "the memory test from there).",
+                    ["Open Computers > this PC > Crashes finding - it says power cuts vs real crashes.",
+                     "Real crashes: run the memory test and check the disk from the same screen.",
+                     "Power cuts: a UPS on the PC/router stops them - nothing to fix on the PC."],
+                    app=("Open this PC", "livepcs"))
+    if "the disk reports" in low or "unreadable sector" in low or "ssd life used" in low or "wearing out" in low:
+        return _fix(1, "disk_smart", t[:80],
+                    "The disk's own reliability counters. Unreadable sectors or high wear are real and the data "
+                    "should be rescued; a warm-but-clean SSD is a false alarm.",
+                    "Open Computers > this PC to see the verdict and, if it is genuine, rescue the files and plan a "
+                    "disk replacement from there.",
+                    ["Open Computers > this PC > disk finding (REAL / likely FALSE).",
+                     "If REAL: back up / rescue the user's files now and replace the disk.",
+                     "If likely FALSE (just a temperature): nothing to do."],
+                    app=("Open this PC", "livepcs"))
+    if "keeps connecting to the same outside address" in low or "phone-home" in low or low.startswith(("beacon",)):
+        return _fix(2, "beacon", t[:80],
+                    "A device keeps talking to one outside address. Major cloud/DNS addresses (Google, Microsoft, "
+                    "AWS...) are normal and marked 'likely false'; an obscure address is worth checking.",
+                    "Open Computers > this PC, check what program is calling it, and Quarantine if it is unknown.",
+                    ["Open Computers > this PC > beacon finding with its verdict.",
+                     "Well-known cloud/DNS address: ignore. Obscure address: find the program and Quarantine it."],
+                    app=("Open this PC", "livepcs"))
 
     prio = SEV_PRIO.get(sev, 3)
     return _fix(prio, "other", t[:80], "See the root-cause analysis for the details.",
