@@ -344,3 +344,21 @@ class Hardware(unittest.TestCase):
         self.assertIn("Skip 3", bw)                 # keeps the last 3 dated snapshots (breach-safe history)
         self.assertIn("CreateFromDirectory", bw)    # dated zip snapshot
         self.assertIn("def _backup_all", app)       # "Back up all PCs now" button
+
+
+class CloudBeaconFalsePositives(unittest.TestCase):
+    """10 Dec (Rakesh: 3000 alerts, beacon 8.8.8.8 and Google/MS ranges flagged REAL on every PC). A destination
+    that is a major cloud/DNS provider is normal traffic, not a phone-home - judge_alert marks it likely_false,
+    while an obscure address stays genuine."""
+    def test_public_dns_and_cloud_are_false(self):
+        for ip in ("8.8.8.8", "8.8.4.4", "1.1.1.1", "142.251.151.120", "20.190.160.14", "13.200.60.26"):
+            v = PH.judge_alert("beacon", ip, "keeps connecting to the same outside address phone-home")["verdict"]
+            self.assertEqual(v, "likely_false", ip)
+
+    def test_signed_business_app_to_cloud_is_false(self):
+        v = PH.judge_alert("rogue_program", "OneDrive.exe", "talks to 20.190.160.14 with no name [score 3]")["verdict"]
+        self.assertEqual(v, "likely_false")
+
+    def test_obscure_c2_address_stays_genuine(self):
+        self.assertEqual(PH.judge_alert("beacon", "46.8.127.244", "keeps connecting phone-home")["verdict"], "genuine")
+        self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "talks to 46.8.127.244 [score 13]")["verdict"], "genuine")

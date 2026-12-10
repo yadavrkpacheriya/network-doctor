@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -596,6 +596,33 @@ function File-Threat($path) {
     } catch { return $null }
 }
 
+function Is-WellKnownCloud($ip) {
+    # True for the big legitimate cloud / DNS / CDN providers that EVERY PC talks to constantly (Google, Microsoft,
+    # AWS, Cloudflare, Akamai, Fastly, public DNS). These were being flagged as "beacons" / "phone-home" on every
+    # PC because the beacon test only asks "did the same outside IP come back on 3 passes?" - which is true for
+    # 8.8.8.8, Google, Office 365, etc. (Rakesh, 10 Dec: beacon 8.8.8.8 / 142.178.x flagged REAL on every PC).
+    # A real C2 beacon is a RANDOM, obscure address - never one of these household ranges. Matching is by the
+    # well-known first octets / prefixes of these providers; it is deliberately broad because a false "breach"
+    # across the whole office is far more harmful than missing a beacon that happens to hide inside a cloud range
+    # (the score>=6 + unsigned-exe path still catches a real loader regardless of destination).
+    if (-not $ip) { return $false }
+    # exact public resolvers
+    if ($ip -in @("8.8.8.8","8.8.4.4","1.1.1.1","1.0.0.1","9.9.9.9","149.112.112.112","208.67.222.222","208.67.220.220","4.2.2.1","4.2.2.2")) { return $true }
+    # provider prefixes (first one or two octets) - Google, Microsoft/Azure/365, AWS, Cloudflare, Akamai, Fastly, Apple, Meta
+    foreach ($pre in @(
+        "8.8.","8.34.","8.35.","34.","35.","64.233.","66.102.","66.249.","72.14.","74.125.","108.177.","142.250.","142.251.","172.217.","172.253.","173.194.","192.178.","209.85.","216.58.","216.239.",  # Google
+        "13.","20.","40.","51.","52.","65.52.","104.40.","131.253.","134.170.","137.116.","157.55.","157.56.","191.232.","199.30.","204.79.197.","207.46.",  # Microsoft/Azure/365/Bing
+        "3.","15.","18.","23.20.","50.16.","54.","99.80.","107.20.",  # AWS
+        "104.16.","104.17.","104.18.","104.19.","104.20.","104.21.","104.22.","104.23.","104.24.","104.25.","104.26.","104.27.","104.28.","172.64.","172.65.","172.66.","172.67.","131.0.72.","162.158.","198.41.",  # Cloudflare
+        "23.","2.16.","2.17.","2.18.","2.19.","2.20.","2.21.","2.22.","2.23.","88.221.","95.100.","96.16.","104.64.","104.65.","104.66.","104.67.","104.68.","104.69.","104.70.","104.71.","104.72.","104.73.","104.74.","104.75.","104.76.","104.77.","104.78.","104.79.","184.24.","184.25.","184.26.","184.27.","184.28.","184.29.","184.30.","184.31.","184.50.","184.51.",  # Akamai
+        "151.101.","199.232.",  # Fastly
+        "17.",  # Apple
+        "31.13.","66.220.","69.63.","69.171.","157.240.","173.252.","179.60.","185.60.","204.15.")) {  # Meta/Facebook/Instagram/WhatsApp
+        if ($ip.StartsWith($pre)) { return $true }
+    }
+    return $false
+}
+
 function Scan-Rogue {
     # Rakesh, 1 Dec: find.exe sat on RAHUL's PC for three hours and nothing said a word. This looks for that
     # shape on every PC, every few minutes, and scores it the same way nd_rogue.py does on the app side:
@@ -641,10 +668,17 @@ function Scan-Rogue {
         # trusting the Microsoft signer - not the file name - is safe and still catches unsigned adware like the
         # BoltDownloader find.exe. We check only files still on disk; a deleted-while-running file can't be read,
         # and that genuinely IS the rogue shape, so it must still score.
+        # A VALIDLY SIGNED program is never "a program hiding" - a real maker's Authenticode signature (Microsoft,
+        # but also Tally, Kingsoft/WPS, Google, Adobe, any genuine publisher) cannot be forged, and ordinary
+        # business software (OneDrive, Tally9, WPS Office's wpscloudsvr/et/photolaunch, etc.) is signed and talks to
+        # the internet - which was generating THOUSANDS of false "a program is hiding" alerts across every PC
+        # (Rakesh, 10 Dec: 3000 alerts, all normal apps). Trust any valid signature; unsigned adware like the
+        # BoltDownloader find.exe is still caught. We check only files still on disk; a deleted-while-running file
+        # can't be read and that genuinely IS the rogue shape, so it must still score.
         if (Test-Path -LiteralPath $exe) {
             try {
                 $s = Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction SilentlyContinue
-                if ("$($s.Status)" -eq "Valid" -and "$($s.SignerCertificate.Subject)" -like "*O=Microsoft Corporation*") { continue }
+                if ("$($s.Status)" -eq "Valid") { continue }
             } catch {}
         }
         # DismHost.exe is Windows' own servicing helper (DISM / Windows Update): it is copied into a GUID folder
@@ -705,9 +739,12 @@ function Scan-Rogue {
         foreach ($c in @($conns[[int]$p.ProcessId])) {
             if (-not $c) { continue }
             if ($knownIps -contains $c[0]) { continue }     # confirmed by IT - see $knownIps above
+            if (Is-WellKnownCloud $c[0]) { continue }       # Google/Microsoft/AWS/Cloudflare/etc - normal, skip
             $nameBehind = ""
             try { $nameBehind = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
-            if (-not $nameBehind) { $score += 2; $why += "it talks to $($c[0]) with no name behind that address"; break }
+            # "no reverse-DNS name" is a WEAK signal - plenty of legitimate cloud IPs have none - so it is +1, not
+            # enough on its own to raise an alert (needs another real sign to reach the score-3 threshold).
+            if (-not $nameBehind) { $score += 1; $why += "it talks to $($c[0]) with no name behind that address"; break }
         }
         foreach ($c in @($conns[[int]$p.ProcessId])) {
             if ($c -and $knownIps -contains $c[0]) { continue }
@@ -814,6 +851,7 @@ function Advanced-Threat-Scan {
             $ra = "$($c.RemoteAddress)"
             if ($ra -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)') { continue }
             if ($knownIps -contains $ra) { continue }
+            if (Is-WellKnownCloud $ra) { continue }         # Google/MS/AWS/Cloudflare/DNS - every PC talks to these, not a beacon
             $seen[$ra] = $true
         }
         $hbFile = Join-Path $local "beacon-seen.txt"

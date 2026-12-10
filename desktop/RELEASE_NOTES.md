@@ -1,3 +1,25 @@
+## Network Doctor 7.85
+
+#### agent version 2.7.4
+
+### Fixed the flood of false "a program is hiding" / "beacon" alerts (was 3000+)
+
+Normal business software and normal cloud traffic were being flagged as breaches on every PC:
+- **Any validly-signed program is now trusted** (not just Microsoft-signed). OneDrive, Tally (tally9.exe), WPS
+  Office (wpscloudsvr/et.exe/photolaunch) and the like are signed and talk to the internet - that was generating
+  thousands of "a program is hiding on this PC" alerts. A real maker's signature can't be forged; unsigned adware
+  (the BoltDownloader find.exe) is still caught.
+- **Major cloud / DNS / CDN addresses are no longer treated as "phone-home" beacons.** Google (incl. 8.8.8.8 /
+  8.8.4.4), Microsoft/Office 365, AWS, Cloudflare, Akamai, Fastly, Apple and Meta ranges are recognised as normal
+  traffic. A real C2 beacon is an obscure, random address - those still fire.
+- "No reverse-DNS name behind an address" is now a weak hint (not enough on its own to raise an alert), since many
+  legitimate cloud IPs have none.
+
+The app's own genuine-vs-false check learned the same cloud list, so the existing alerts are re-judged "likely
+false" too, and they stop recurring once every PC updates to agent 2.7.4.
+
+---
+
 ## Network Doctor 7.84
 
 ### New: automatic Guest list (Scan & Devices > Guests)

@@ -252,6 +252,37 @@ def job_state(issues, job, pc, asked_at=None):
     return "waiting"
 
 
+# Well-known cloud / DNS / CDN prefixes (Google, Microsoft, AWS, Cloudflare, Akamai, Fastly, Apple, Meta, public
+# DNS). A beacon/rogue whose destination is one of these is normal traffic, not a phone-home. Mirrors the agent's
+# Is-WellKnownCloud so the app and the agent agree (Rakesh, 10 Dec: 8.8.8.8 / Google ranges flagged on every PC).
+_CLOUD_EXACT = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112",
+                "208.67.222.222", "208.67.220.220", "4.2.2.1", "4.2.2.2"}
+_CLOUD_PREFIXES = (
+    "8.8.", "8.34.", "8.35.", "34.", "35.", "64.233.", "66.102.", "66.249.", "72.14.", "74.125.", "108.177.",
+    "142.250.", "142.251.", "172.217.", "172.253.", "173.194.", "192.178.", "209.85.", "216.58.", "216.239.",
+    "13.", "20.", "40.", "51.", "52.", "65.52.", "104.40.", "131.253.", "157.55.", "157.56.", "204.79.197.", "207.46.",
+    "3.", "15.", "18.", "54.", "99.80.",
+    "104.16.", "104.17.", "104.18.", "104.19.", "104.20.", "104.21.", "104.22.", "104.23.", "104.24.", "104.25.",
+    "104.26.", "104.27.", "104.28.", "172.64.", "172.65.", "172.66.", "172.67.", "162.158.", "198.41.",
+    "2.16.", "2.17.", "2.18.", "2.19.", "2.20.", "2.21.", "2.22.", "2.23.", "88.221.", "95.100.", "104.64.",
+    "104.65.", "104.66.", "104.67.", "104.68.", "104.69.", "104.70.", "104.71.", "104.72.", "104.73.", "104.74.",
+    "104.75.", "104.76.", "104.77.", "104.78.", "104.79.",
+    "151.101.", "199.232.", "17.",
+    "31.13.", "66.220.", "69.63.", "69.171.", "157.240.", "173.252.", "179.60.", "185.60.", "204.15.")
+
+
+def _is_well_known_cloud(text):
+    """True if `text` contains an IPv4 that belongs to a major cloud/DNS/CDN provider. Scans the string for the
+    first IP-looking token and tests it against the exact set and the provider prefixes."""
+    import re
+    for ip in re.findall(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b", str(text or "")):
+        if ip in _CLOUD_EXACT:
+            return True
+        if any(ip.startswith(p) for p in _CLOUD_PREFIXES):
+            return True
+    return False
+
+
 def mass_signature(kind, item):
     """A fleet-wide fingerprint for an alert, used to spot the SAME signal firing on many PCs at once (which means
     an environmental false alarm, not many real breaches). Only security/health kinds that can realistically be
@@ -334,10 +365,20 @@ def judge_alert(kind, item, detail):
 
     # --- security kinds: a live outside call is the strongest 'genuine' signal ---
     if k in ("breach", "rogue_program", "fileless", "bad_parent", "beacon", "contained"):
-        if "calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d:
-            return {"verdict": "genuine", "reason": "This program is calling out to the internet - the strongest sign of a real breach. Quarantine and clean the PC."}
-        if "signed by microsoft" in d or "signed" in d:
+        # The destination may be a household cloud/DNS address (Google 8.8.8.8, Microsoft, AWS, Cloudflare...) that
+        # every PC talks to - that is NOT a breach, it is normal traffic flagged by the simple "same IP came back"
+        # test (Rakesh, 10 Dec: beacon 8.8.8.8 / Google ranges flagged REAL on every PC). If the address in the
+        # alert is a well-known provider, it is a false alarm, whatever else the text says.
+        blob = (str(item or "") + " " + d)
+        if _is_well_known_cloud(blob):
+            return {"verdict": "likely_false", "reason": "This address belongs to a major cloud / DNS provider "
+                    "(Google, Microsoft, AWS, Cloudflare and the like) that every PC talks to normally - not a "
+                    "phone-home. A real breach calls an obscure, random address."}
+        if "signed by microsoft" in d or "validly signed" in d or "signed program" in d:
             return {"verdict": "likely_false", "reason": "A validly signed program is almost never a threat - likely a false match."}
+        if ("calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d
+                or "talks to" in d or "connecting to" in d):
+            return {"verdict": "genuine", "reason": "This program is calling out to an unknown outside address - the strongest sign of a real breach. Quarantine and clean the PC."}
         return {"verdict": "check", "reason": "Suspicious but not confirmed calling out - look at what it is before acting."}
 
     # --- disk space: a hard fact, always genuine ---
