@@ -118,6 +118,9 @@ class PhoneCanFetchIt(unittest.TestCase):
             s = f.read()
         self.assertIn('if name == "pc_full_report":', s)
         self.assertIn('elif k == "pc_report":', s)      # the older, different queue message still there
+        # the pc_full_report branch must be REACHABLE (10 Dec: it was wrongly nested inside the setup_cmd branch,
+        # so the phone could never download a PC report). It must come before setup_cmd, not inside it.
+        self.assertLess(s.index('if name == "pc_full_report":'), s.index('if name == "setup_cmd":'))
 
 
 def load_tests(loader, tests, pattern):

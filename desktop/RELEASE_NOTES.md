@@ -1,3 +1,16 @@
+## Network Doctor 7.73
+
+### Whole-codebase audit: fixed real bugs found across all the code
+
+Ran static analysis over the entire app (not just recent changes) and fixed three genuine bugs:
+- The phone's "download this PC's full report" never worked - that code was accidentally nested inside another
+  branch and could never run. It's now reachable, so you can pull a PC's report from the phone again.
+- The "Open folder" button on the Restore window pointed at a variable that no longer existed and would have
+  crashed - it now opens the backups folder.
+- The agent-update error message would have crashed instead of showing the error (a closed-over exception variable).
+No other undefined-name or common-defect patterns were found anywhere in the ~51,000-line codebase. Full test suite
+stays 100% green.
+
 ## Network Doctor 7.72
 
 ### Full app health-check: all tests green, code audited clean

@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.72"
+VERSION = "7.73"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1662,8 +1662,10 @@ class App(tk.Tk):
 
         bb = ttk.Frame(win); bb.pack(fill="x", pady=8)
         ttk.Button(bb, text="Restore selected PC's files...", command=do_restore).pack(side="left", padx=8)
-        ttk.Button(bb, text="Open the rescue folder",
-                   command=lambda: os.startfile(base) if hasattr(os, "startfile") else None).pack(side="left")
+        backups_dir = os.path.join(share, "backup") if share else ""
+        ttk.Button(bb, text="Open the backups folder",
+                   command=lambda: (os.startfile(backups_dir) if (backups_dir and os.path.isdir(backups_dir)
+                                    and hasattr(os, "startfile")) else None)).pack(side="left")
         ttk.Button(bb, text="Close", command=win.destroy).pack(side="right", padx=8)
 
     def _livepcs_undo_clean(self, pc):
@@ -2008,7 +2010,8 @@ class App(tk.Tk):
             try:
                 results = DP.deploy_all(targets, creds, central, src, progress=prog)
             except Exception as e:  # noqa: BLE001
-                self.q.put(("call", lambda: messagebox.showerror(APP, "Update failed: %s" % e)))
+                msg = "Update failed: %s" % e        # bind now; `e` is cleared when the except block exits
+                self.q.put(("call", lambda m=msg: messagebox.showerror(APP, m)))
                 return
             self.q.put(("call", lambda: done(results)))
 
@@ -8271,23 +8274,24 @@ class App(tk.Tk):
                     data = {"generated": 0, "items": [], "affecting": []}
             return {"ok": True, "generated": data.get("generated", 0),
                     "items": data.get("items", []), "affecting": data.get("affecting", [])}
+        if name == "pc_full_report":
+            # One PC's own report, for the phone (Rakesh, 1 Dec: "download the file anytime through my pc or
+            # mobile"). Read-only; the agent wrote it, the app only hands it over. (Was wrongly nested inside the
+            # setup_cmd branch, so it never ran - fixed 10 Dec.)
+            try:
+                import nd_pcreport as PR
+                folders = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+                who = str((a or {}).get("pc") or "").strip()
+                recs = PR.find(folders)
+                if not who and recs:
+                    who = recs[0]["pc"]
+                text = PR.read(folders, who) if who else ""
+                if not text:
+                    return {"ok": False, "error": PR.summary(recs)}
+                return {"ok": True, "filename": f"NetworkDoctor-{who}.txt", "text": text}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
         if name == "setup_cmd":
-            if name == "pc_full_report":
-                # One PC's own report, for the phone (Rakesh, 1 Dec: "download the file anytime through my
-                # pc or mobile"). Read-only; the agent wrote it, the app only hands it over.
-                try:
-                    import nd_pcreport as PR
-                    folders = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
-                    who = str((args or {}).get("pc") or "").strip()
-                    recs = PR.find(folders)
-                    if not who and recs:
-                        who = recs[0]["pc"]
-                    text = PR.read(folders, who) if who else ""
-                    if not text:
-                        return {"ok": False, "error": PR.summary(recs)}
-                    return {"ok": True, "filename": f"NetworkDoctor-{who}.txt", "text": text}
-                except Exception as e:  # noqa: BLE001
-                    return {"ok": False, "error": str(e)}
             # Build the 1-file agent setup (clean-replace, embeds the saved share + tamper secret) so the phone
             # or another PC can download it on demand (Rakesh, 28 Nov). Returned as text; the HTTP layer streams
             # it as Setup-NetworkDoctor.cmd.
