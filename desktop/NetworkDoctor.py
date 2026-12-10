@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.67"
+VERSION = "7.68"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1255,7 +1255,8 @@ class App(tk.Tk):
         "filesystem": ("fix-disk", "Free & check disk"), "crashes": ("fix-crash", "Blue-screen repair"),
         "rogue_program": ("fix-security", "Security clean"), "contained": ("fix-security", "Security clean"),
         "breach": ("fix-security", "Security clean"), "rogue": ("fix-security", "Security clean"),
-        "malware": ("fix-security", "Security clean"),
+        "malware": ("fix-security", "Security clean"), "fileless": ("fix-security", "Security clean"),
+        "bad_parent": ("fix-security", "Security clean"), "beacon": ("fix-security", "Security clean"),
         "windows_update": ("fix-security", "Security clean"), "driver": ("fix-slow", "Fix slow/hang"),
         "auto_removed": (None, None), "auto_care": (None, None), "ram_module": (None, None),
     }
@@ -1418,7 +1419,8 @@ class App(tk.Tk):
                                command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 4))
 
         # ---- Security & breach ----
-        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware"}
+        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware",
+                  "fileless", "bad_parent", "beacon"}
         breaches = [x for x in issues if (x.get("kind") or "").lower() in BREACH]
         title = ("Security - BREACH on this PC (%d)" % len(breaches)) if breaches else "Security & breach check"
         sc = nd_tabs.section_card(out, title, "#b91c1c" if breaches else "#0f766e")

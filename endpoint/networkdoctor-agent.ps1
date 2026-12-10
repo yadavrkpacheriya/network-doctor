@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -718,7 +718,111 @@ function Scan-Rogue {
     # exact shape find.exe had (score 13 + 46.8.127.244). Nothing is deleted.
     Contain-IfBreached $found
     Clean-Rogues $found
+    try { Advanced-Threat-Scan } catch {}      # fileless/LOLBin, bad parent-child, beacon heartbeat, new persistence
     return $found
+}
+
+function Advanced-Threat-Scan {
+    # Catch the bypasses an exe-only scan misses (Rakesh, 10 Dec: make breach detection advanced so nothing is
+    # missed). Four checks, each cheap, all REPORT (balanced: alert on suspicious, never auto-kill on these alone -
+    # they have more false positives than an unsigned-exe beacon; the existing adware auto-clean is unchanged).
+    $okSigs = Brain-Lines $BrainOk
+    $okHit = { param($s) foreach ($o in $okSigs) { if ($o -and ("$s".ToLower() -eq $o)) { return $true } }; return $false }
+
+    # 1) FILELESS / LOLBins: malware runs through signed Windows tools instead of its own exe. The signatures that
+    #    matter: an encoded/hidden PowerShell command, mshta/regsvr32/rundll32 pulling from the internet, a script
+    #    host running from a user folder. The tool is signed, so the old scan scored it 0.
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                         Where-Object { $_.Name -match '^(powershell|pwsh|cmd|mshta|wscript|cscript|regsvr32|rundll32|certutil|bitsadmin|installutil|msbuild)\.exe$' })) {
+            $cl = "$($p.CommandLine)".ToLower()
+            if (-not $cl) { continue }
+            if (& $okHit $cl) { continue }
+            $why = @()
+            if ($cl -match '-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}') { $why += "runs a hidden (encoded) PowerShell command" }
+            if ($cl -match 'frombase64string|[char]\s*\d|-join') { $why += "builds code at run time to hide it" }
+            if ($cl -match 'downloadstring|downloadfile|invoke-webrequest|iwr |net\.webclient|start-bitstransfer|certutil.*-urlcache|bitsadmin.*/transfer|mshta\s+https?://|regsvr32.*/i:http') { $why += "downloads and runs code from the internet" }
+            if ($cl -match '-w(indowstyle)?\s+hidden|-nop|-noni|bypass') { $why += "hides its window / bypasses safety" }
+            if ($cl -match '\\(appdata|programdata|temp|users\\public)\\.*\.(ps1|vbs|js|hta|bat)') { $why += "runs a script from a folder malware hides in" }
+            if ($why.Count -ge 2) {
+                Health-Row "fileless" "critical" "$($p.Name)" ("a trusted Windows tool is being used to run hidden code - " + ($why -join ", ") + ". This is how malware bypasses a normal virus scan. Check this PC.")
+            }
+        }
+    } catch {}
+
+    # 2) BAD PARENT-CHILD: Office/browser spawning a shell, or a system process with the wrong parent (hollowing).
+    try {
+        $byId = @{}; foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) { $byId[[int]$p.ProcessId] = $p }
+        $office = @("winword.exe","excel.exe","powerpnt.exe","outlook.exe","msaccess.exe","mspub.exe")
+        $browsers = @("chrome.exe","msedge.exe","firefox.exe","iexplore.exe","brave.exe")
+        $shells = @("powershell.exe","pwsh.exe","cmd.exe","wscript.exe","cscript.exe","mshta.exe")
+        foreach ($p in $byId.Values) {
+            $nm = "$($p.Name)".ToLower()
+            $par = $byId[[int]$p.ParentProcessId]
+            $pn = if ($par) { "$($par.Name)".ToLower() } else { "" }
+            if ($shells -contains $nm -and ($office -contains $pn -or $browsers -contains $pn)) {
+                if (& $okHit ($pn + '>' + $nm)) { continue }
+                Health-Row "bad_parent" "critical" "$pn -> $($p.Name)" ("$pn started $($p.Name) - a document or web page launching a command shell is a very common attack. If nobody ran a macro on purpose, treat this PC as breached.")
+            }
+            # a core Windows service name whose parent is NOT services.exe/wininit (classic process hollowing)
+            if (($nm -eq "svchost.exe" -or $nm -eq "lsass.exe" -or $nm -eq "services.exe") -and $pn -and $pn -notin @("services.exe","wininit.exe")) {
+                Health-Row "bad_parent" "critical" "$($p.Name)" ("$($p.Name) was started by $pn, not by Windows itself - this can mean a program is hiding inside a Windows name. Check this PC.")
+            }
+        }
+    } catch {}
+
+    # 3) BEACON HEARTBEAT + NEW DOMAINS: malware 'phones home' on a steady rhythm. Record each outside address we
+    #    see per pass; if the same unknown address keeps coming back across several passes, that regularity itself
+    #    is the tell. Also flag a brand-new outside address never seen on this PC before.
+    try {
+        $knownIps = @("103.155.204.191")
+        $seen = @{}
+        foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+            $ra = "$($c.RemoteAddress)"
+            if ($ra -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)') { continue }
+            if ($knownIps -contains $ra) { continue }
+            $seen[$ra] = $true
+        }
+        $hbFile = Join-Path $local "beacon-seen.txt"
+        $hist = @{}
+        try { if (Test-Path $hbFile) { foreach ($ln in Get-Content $hbFile) { $kv = $ln -split '='; if ($kv.Count -eq 2) { $hist[$kv[0]] = [int]$kv[1] } } } } catch {}
+        $brainDests = @((Brain-Load).dests)
+        foreach ($ip in $seen.Keys) {
+            $n = 1; if ($hist.ContainsKey($ip)) { $n = $hist[$ip] + 1 }
+            $hist[$ip] = $n
+            if (& $okHit $ip) { continue }
+            if ($n -eq 3) {       # seen on 3 separate passes ~ a steady heartbeat, not a one-off page load
+                Health-Row "beacon" "warning" "$ip" ("this PC keeps connecting to the same outside address ($ip) on a steady rhythm - that regular 'phone-home' pattern is how remote-controlled malware behaves. Check what program is calling it (See what it's calling).")
+            }
+            if ($brainDests.Count -gt 20 -and $brainDests -notcontains $ip -and $n -eq 1) {
+                Health-Row "new_dest" "note" "$ip" ("first time this PC has ever connected to $ip. Usually harmless, but worth a glance if this PC has had trouble.")
+            }
+        }
+        # keep the heartbeat file small and fresh
+        $keep = $hist.GetEnumerator() | Where-Object { $_.Value -ge 1 } | Select-Object -First 200
+        try { Set-Content -LiteralPath $hbFile -Value (@($keep | ForEach-Object { "$($_.Key)=$($_.Value)" })) -Encoding ASCII } catch {}
+    } catch {}
+
+    # 4) NEW PERSISTENCE: something adding itself to run at startup since last scan - new services, new scheduled
+    #    tasks, WMI event subscriptions. These are how malware survives a reboot.
+    try {
+        $persFile = Join-Path $local "persist-seen.txt"
+        $old = @(); try { if (Test-Path $persFile) { $old = Get-Content $persFile } } catch {}
+        $now = @()
+        foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) { $now += "svc|$($s.Name)|$($s.PathName)" }
+        foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) { $now += "task|$($t.TaskPath)$($t.TaskName)" }
+        foreach ($w in @(Get-CimInstance -Namespace root\subscription -ClassName __EventFilter -ErrorAction SilentlyContinue)) { $now += "wmi|$($w.Name)" }
+        if ($old.Count -gt 0) {       # only after a baseline exists, so the first run doesn't alarm on everything
+            foreach ($entry in ($now | Where-Object { $old -notcontains $_ })) {
+                $kind2, $name2, $rest = $entry -split '\|', 3
+                $sev = if ("$rest".ToLower() -match '\\(appdata|programdata|temp|users\\public)\\' -or $kind2 -eq "wmi") { "warning" } else { "note" }
+                if ($sev -eq "warning" -or $kind2 -eq "wmi") {
+                    Health-Row "new_persist" $sev "$name2" ("something new was set to start automatically on this PC ($kind2): $name2 $rest. If it's not a program you installed, it may be how malware survives a reboot.")
+                }
+            }
+        }
+        try { Set-Content -LiteralPath $persFile -Value $now -Encoding UTF8 } catch {}
+    } catch {}
 }
 
 function Clean-Rogues($found) {

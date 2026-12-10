@@ -41,6 +41,27 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "fileless":
+        return (f"Hidden-code attack on this PC - {item}",
+                d or "A trusted Windows tool is being used to run hidden code - the usual way malware bypasses a "
+                "virus scan. Quarantine this PC and check what launched it (See what it's calling). Change "
+                "passwords typed on it.")
+    if kind == "bad_parent":
+        return (f"Suspicious program launch - {item}",
+                d or "A program started another in a way attacks commonly use (a document opening a command shell, "
+                "or a Windows name with the wrong parent). If nobody did this on purpose, treat the PC as breached.")
+    if kind == "beacon":
+        return (f"Steady 'phone-home' to {item}",
+                d or "This PC keeps calling the same outside address on a regular rhythm - how remote-controlled "
+                "malware behaves. Check what program is calling it; quarantine if it's not a known business tool.")
+    if kind == "new_dest":
+        return (f"First-time outside connection - {item}",
+                d or "Reference: this PC connected to an address it never used before. Usually harmless.")
+    if kind == "new_persist":
+        return (f"New auto-start added - {item}",
+                d or "Something new was set to run at startup. If you didn't install it, it may be malware making "
+                "itself survive a reboot - check and remove it.")
+
     if kind == "backup":
         return ("Weekly backup - %s" % d, "Already handled - this PC's files are backed up to the IT PC. "
                 "Use 'Restore files' on the All computers page to bring them back.")

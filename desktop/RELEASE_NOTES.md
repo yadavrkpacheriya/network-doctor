@@ -1,3 +1,21 @@
+## Network Doctor 7.68
+
+### Much stronger breach detection - catches the tricks that bypass a normal virus scan (agent 2.7.0)
+
+The agent now watches for the ways real attacks slip past an exe-only scanner, not just hidden .exe files:
+- Fileless / script attacks: a trusted Windows tool (PowerShell, mshta, rundll32, wscript, certutil...) being used
+  to run hidden or downloaded code - the single most common bypass.
+- Suspicious program launches: a document or web page starting a command shell (the classic macro attack), or a
+  Windows system name started by the wrong program (a sign of something hiding inside it).
+- Phone-home rhythm: a PC that keeps calling the same outside address on a steady beat - how remote-controlled
+  malware behaves - and a heads-up on the first-ever connection to a new address.
+- New auto-start watch: alerts when something new adds itself to services, scheduled tasks or WMI startup since
+  the last scan - how malware survives a reboot.
+
+These show up as issues on the PC with a Security-clean button, and in the Security section of the PC window. They
+alert so you can decide; the automatic removal still only touches clear unsigned adware that isn't calling out, so
+nothing legitimate is killed by surprise. No tool catches everything, but far less can now slip through unnoticed.
+
 ## Network Doctor 7.67
 
 ### Weekly backup now runs in the daytime, gently - because PCs are off at night

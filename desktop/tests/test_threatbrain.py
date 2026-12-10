@@ -125,6 +125,20 @@ class AgentThreatBrain(unittest.TestCase):
         self.assertIn("reg import", u)                   # restores the registry
         self.assertIn("Register-ScheduledTask", u)       # restores tasks
 
+    def test_advanced_detection_covers_the_common_bypasses(self):
+        a = self.AGENT
+        self.assertIn("function Advanced-Threat-Scan", a)
+        self.assertIn("Advanced-Threat-Scan", a[a.index("Clean-Rogues $found"):])   # runs in the rogue scan
+        ats = a[a.index("function Advanced-Threat-Scan"):]
+        ats = ats[:ats.index("\nfunction ")] if "\nfunction " in ats[20:] else ats
+        # 1 fileless/LOLBin, 2 parent-child, 3 beacon heartbeat + new domain, 4 new persistence
+        for bit in ("encoded", "downloads and runs code", "bad_parent", "svchost.exe", "beacon", "new_dest",
+                    "new_persist", "__EventFilter", "Win32_Service"):
+            self.assertIn(bit, ats, bit)
+        # balanced: these REPORT, they don't auto-kill (no Stop-Process / Remove-Item in the advanced scan)
+        self.assertNotIn("Stop-Process", ats)
+        self.assertNotIn("Remove-Item", ats)
+
     def test_brain_never_overrides_the_safe_auto_clean_rules(self):
         clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
         self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)
