@@ -1,3 +1,12 @@
+## Network Doctor 7.58
+
+### Live PCs no longer shows a reporting PC as STALE
+
+A PC that was clearly reporting could still show "STALE" because the app judged freshness only from the details
+file (pc-*.json), which the agent rewrites just every ~30 minutes. It now judges freshness from the newest of all
+the PC's files (connections, health and usage arrive every ~60 seconds), so a PC that is actually reporting shows
+"live" instead of STALE. (The merged single Computers view with full specs and per-issue fixes is coming next.)
+
 ## Network Doctor 7.57
 
 ### "Update all agents" now updates every PC immediately

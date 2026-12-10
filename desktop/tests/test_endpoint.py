@@ -259,6 +259,26 @@ def test_read_health_survives_a_corrupt_file(tmp_path):
     assert any(r["pc"] == "GOOD" for r in rows)   # the good PC's health still comes through
 
 
+def test_live_pcs_fresh_uses_newest_file_not_just_pc_json(tmp_path):
+    """10 Dec (Rakesh: 'many PCs are live but showing stalled'): pc-*.json is rewritten only every ~30 min, but
+    the agent sends conn/health every ~60s. Freshness must use the NEWEST of all the PC's files, so a PC that is
+    clearly reporting is 'live', not STALE just because its details file is 30 min old."""
+    import nd_endpoint as EP, json, time, os as _os
+    now = time.time()
+    # pc-json is 25 min old (older than nothing special), but a conn file arrived 20 s ago -> the PC is LIVE.
+    (tmp_path / "pc-RAHUL-ACCOUNTS.json").write_text(
+        json.dumps({"hostname": "RAHUL-ACCOUNTS", "ip": "192.168.0.83", "agent": "2.6.2"}), "utf-8")
+    _os.utime(str(tmp_path / "pc-RAHUL-ACCOUNTS.json"), (now - 1500, now - 1500))
+    (tmp_path / "conn-RAHUL-ACCOUNTS-202612.csv").write_text("time,x\n", "utf-8")
+    _os.utime(str(tmp_path / "conn-RAHUL-ACCOUNTS-202612.csv"), (now - 20, now - 20))
+    rows = {x["pc"]: x for x in EP.live_pcs(str(tmp_path), now=now)}
+    assert "RAHUL-ACCOUNTS" in rows    # the hyphenated name is matched, not split into "RAHUL"
+    r = rows["RAHUL-ACCOUNTS"]
+    assert r["age_s"] == 20            # freshness is the NEWEST file (the 20 s conn), not the 25 min pc-json
+    assert r["fresh"] == "live"
+    assert not r["stale"]
+
+
 def test_live_pcs_state_matches_pc_health(tmp_path):
     """9 Dec (Rakesh: 'if PC health has no issues why does Live PCs show Critical?'): Live PCs 'worst' must use
     the same current-problem logic as the PC-health tab, so the two never disagree."""

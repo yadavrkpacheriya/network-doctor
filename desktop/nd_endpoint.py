@@ -459,16 +459,30 @@ def live_pcs(folder, now=None):
                     "model": (str(hw.get("maker") or "") + " " + str(hw.get("model") or "")).strip(),
                     "serial": str(hw.get("serial") or ""),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
-    # freshness from the pc-*.json file mtime
-    for path in _files(folder, "pc-*.json"):
-        pc = os.path.basename(path)[3:-5].upper()
-        if pc in rows:
-            try:
-                age = now - os.path.getmtime(path)
-                rows[pc]["age_s"] = int(age)
-                rows[pc]["last"] = _t.strftime("%H:%M", _t.localtime(os.path.getmtime(path)))
-            except OSError:
-                pass
+    # Freshness from the NEWEST of all this PC's report files, not only pc-*.json. The details file (pc-*.json) is
+    # rewritten only every ~30 min, but the agent sends connections/health/usage every ~60s - so a live PC was
+    # wrongly shown STALE just because its details file was up to 30 min old while it was clearly reporting
+    # (Rakesh, 10 Dec: "many PCs are live but showing stalled"). Use the most recent file so "live" means live.
+    # Match each report file to a known PC name (names can contain hyphens, e.g. RAHUL-ACCOUNTS, so parsing the
+    # filename is unreliable - test the known names instead, longest first so RAHUL-ACCOUNTS wins over RAHUL).
+    names_by_len = sorted(rows.keys(), key=len, reverse=True)
+    newest = {}
+    for pat in ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
+                "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv"):
+        for path in _files(folder, pat):
+            base = os.path.basename(path)
+            after = base.split("-", 1)[1].upper() if "-" in base else base.upper()
+            pc = next((nm for nm in names_by_len if after.startswith(nm + "-") or after.startswith(nm + ".")), None)
+            if pc:
+                try:
+                    m = os.path.getmtime(path)
+                    if pc not in newest or m > newest[pc]:
+                        newest[pc] = m
+                except OSError:
+                    pass
+    for pc, m in newest.items():
+        rows[pc]["age_s"] = int(now - m)
+        rows[pc]["last"] = _t.strftime("%H:%M", _t.localtime(m))
     # worst current health severity + collect the recent findings per PC
     order = {"ok": 0, "note": 1, "warning": 2, "critical": 3}
     # Routine Windows housekeeping is informational, not a reason to flag a PC red/amber: the agent now
