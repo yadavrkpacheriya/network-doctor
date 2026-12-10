@@ -228,7 +228,8 @@ class PcLink {
       return Map<String, dynamic>.from(jsonDecode(await rootBundle.loadString('assets/demo_state.json')) as Map);
     }
     try {
-      final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data');
+      final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data',
+          timeout: const Duration(seconds: 20));
       if (r.statusCode != 200) _raiseHttp(r, pc.name);
       final data = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       await _cacheState(pc, data);          // keep the last good view so we can show it when nothing answers
@@ -442,7 +443,8 @@ class PcLink {
   ///    updates the saved address, and retries once.
   /// [build] turns a base URI (already including the path) into the actual GET/POST request.
   static Future<http.Response> _withFallback(
-      Future<http.Response> Function(Uri base) build, PairedPc pc, String path, String what) async {
+      Future<http.Response> Function(Uri base) build, PairedPc pc, String path, String what,
+      {Duration timeout = const Duration(seconds: 6)}) async {
     final lan = Uri.parse('http://${pc.host}:${pc.port}$path');
     final rem = pc.remote.isEmpty ? null : pc.uriVia(path, true);
     final preferRemote = viaRemote.contains(pc.host) && rem != null;
@@ -457,7 +459,7 @@ class PcLink {
     PcError? last;
     for (final t in tries) {
       try {
-        final r = await _send(() => build(t.key), what);
+        final r = await _send(() => build(t.key), what, timeout: timeout);
         if (t.value) {
           viaRemote.add(pc.host);
         } else {
@@ -475,7 +477,7 @@ class PcLink {
     final sb = standbyOf[pc.host] ?? '';
     if (sb.isNotEmpty) {
       try {
-        final r = await _send(() => build(Uri.parse('http://$sb:${pc.port}$path')), what);
+        final r = await _send(() => build(Uri.parse('http://$sb:${pc.port}$path')), what, timeout: timeout);
         onStandby.add(pc.host);
         return r;
       } on PcError catch (e) {
@@ -506,20 +508,23 @@ class PcLink {
           }
         }
         await save(pcs);
-        return await _send(() => build(Uri.parse('http://${pc.host}:${pc.port}$path')), what);
+        return await _send(() => build(Uri.parse('http://${pc.host}:${pc.port}$path')), what, timeout: timeout);
       }
     } catch (_) {}
     throw last ?? PcError('Could not $what.');
   }
 
-  static Future<http.Response> _send(Future<http.Response> Function() f, String what) async {
+  static Future<http.Response> _send(Future<http.Response> Function() f, String what,
+      {Duration timeout = const Duration(seconds: 6)}) async {
     // One quick retry on a transient failure: Wi-Fi drops the odd packet, and without a retry every blip
-    // surfaced as a "disconnected" to the user (Rakesh, 24 Nov). 6s timeout so a blip recovers fast.
+    // surfaced as a "disconnected" to the user (Rakesh, 24 Nov). The default 6s suits small calls; the full
+    // /api/state snapshot is large, so it passes a longer timeout - otherwise a slow transfer looked like a
+    // disconnect and the app showed stale "not reachable" data while the PC was answering (Rakesh, 10 Dec).
     Object? lastErr;
     for (var attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) await Future.delayed(const Duration(milliseconds: 600));
       try {
-        return await f().timeout(const Duration(seconds: 6));
+        return await f().timeout(timeout);
       } on TimeoutException catch (e) {
         lastErr = e;                  // a timeout may be a blip - worth one retry
       } on SocketException catch (e) {
