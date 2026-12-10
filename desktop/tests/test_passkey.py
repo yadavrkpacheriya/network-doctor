@@ -52,10 +52,18 @@ class Parse(unittest.TestCase):
         self.assertIn("no security key", r["detail"])
 
     def test_newest_first_and_a_completed_one_is_marked(self):
+        import time as _t
         xml = (one_request("2026-11-30T04:19:47", tid="A")
                + one_request("2026-11-30T08:20:48", tid="C", code="0x0"))
         rows = PK.parse_log(xml)
-        self.assertEqual([r["when"][-8:] for r in rows], ["08:20:48", "04:19:47"])
+        # Windows event SystemTime is UTC; parse_log shows it in LOCAL time. Compute the expected local strings
+        # from the same UTC inputs so this test passes in any timezone (it used to hardcode IST output and failed
+        # everywhere else).
+        def local_hhmmss(utc_iso):
+            secs = _t.mktime(_t.strptime(utc_iso, "%Y-%m-%dT%H:%M:%S")) - _t.timezone
+            return _t.strftime("%H:%M:%S", _t.localtime(secs))
+        self.assertEqual([r["when"][-8:] for r in rows],
+                         [local_hhmmss("2026-11-30T08:20:48"), local_hhmmss("2026-11-30T04:19:47")])
         self.assertEqual(rows[0]["result"], "ok")
 
     def test_rubbish_in_is_no_crash(self):

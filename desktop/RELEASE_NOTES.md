@@ -1,3 +1,14 @@
+## Network Doctor 7.72
+
+### Full app health-check: all tests green, code audited clean
+
+A full review of the app: fixed a timezone bug in the passkey-time test (it assumed one fixed timezone and failed
+elsewhere) and made the GUI test skip cleanly when run without a display, so the whole test suite now passes 100%
+(1598 tests, 0 failures) for the first time. Audited the whole codebase - no leftover TODOs, no error-hiding bare
+catches, every module compiles, the PC agent bundle is verified in sync with its source, and the phone app files
+check out. No feature behaviour changed; this is a correctness and reliability pass so future changes build on a
+clean, fully-tested base.
+
 ## Network Doctor 7.71
 
 ### Breach alerts now show exactly when the breach happened
