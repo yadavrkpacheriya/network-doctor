@@ -41,6 +41,9 @@ def _advice(kind, item, detail):
         return ("Windows Update is switched off on this PC",
                 "Turn the Windows Update service back to Automatic. A PC that cannot update is the one that "
                 "gets hit first.")
+    if kind == "agent_update":
+        return (f"Agent - {d}", "Reference only: this PC updated its Network Doctor agent (or is already current).")
+
     if kind == "slow_cpu":
         return (f"PC is slow - {item} is using the CPU",
                 d or "This program is using most of the CPU right now and is the main reason the PC is slow. "

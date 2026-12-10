@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.56"
+VERSION = "7.57"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1462,24 +1462,36 @@ class App(tk.Tk):
             live = {(_r.get("pc") or "").upper(): _r for _r in EP.live_pcs(folder)}
         except Exception:  # noqa: BLE001
             live = {}
-        # A PC at or above the self-update floor keeps itself current over the LAN (a PC on 2.6.0 reaches 2.6.1 on
-        # its own within ~2 min) - it does NOT need the admin-share push. Only PCs BELOW the floor (e.g. 2.3.0)
-        # genuinely need pushing, because they cannot self-update. So skip every self-updating PC.
+        # Clicking Update must UPDATE NOW, not after a wait (Rakesh, 10 Dec). Two kinds of PC, both acted on now:
+        #  - A PC on a self-updating agent (>= the floor) can't take the admin-share push on a workgroup, but it
+        #    polls the app every ~60s: so we QUEUE an "update-now" job for it and make sure the newest agent is
+        #    published - it then updates itself within a minute, no credentials or open share needed.
+        #  - A PC on a very old agent (< the floor) can't self-update at all, so it still needs the admin-share push.
+        # Re-publish the newest agent first so there is definitely a newer version for the self-updaters to pull.
+        try:
+            nd_agent.publish(self._settings().get("endpoint_dir") or "")
+        except Exception:  # noqa: BLE001
+            pass
         need, selfupd = [], 0
         for t in targets:
             r = live.get((t.get("name") or "").upper())
             cur = EP._ver_tuple(r.get("agent")) if r and r.get("agent") else None
             if cur is not None and cur >= EP.SELF_UPDATE_FLOOR:
-                selfupd += 1           # self-updates on its own - skip the push
+                selfupd += 1
+                try:
+                    self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s
+                except Exception:  # noqa: BLE001
+                    pass
             else:
-                need.append(t)         # old agent that can't self-update, or unknown - push to it
+                need.append(t)         # old agent that can't self-update, or unknown - push to it over the share
         self._agent_selfupd = selfupd
         if not need:
             if not _from_fix_all:
-                messagebox.showinfo(APP, "All %d online PC(s) run a self-updating agent, so they move to the latest "
-                                    "(%s) by themselves within a couple of minutes - nothing to push from here."
-                                    % (selfupd, nd_agent.AGENT_VERSION))
-            self.livepcs_count.set("All agents self-update themselves - nothing to push.")
+                messagebox.showinfo(APP, "Told all %d online PC(s) to update now - each one applies it within about "
+                                    "a minute (they are already on a self-updating agent, which a workgroup PC can "
+                                    "only update over the LAN, not the admin share). Press Refresh in a minute to "
+                                    "see them on %s." % (selfupd, nd_agent.AGENT_VERSION))
+            self.livepcs_count.set("Told %d PC(s) to update now - applies within ~1 min." % selfupd)
             return
         targets = need
         if _from_fix_all:
@@ -1518,14 +1530,11 @@ class App(tk.Tk):
             self._log_event("info", "Pushed agent %s to %d of %d online PC(s)." %
                             (nd_agent.AGENT_VERSION, ok, len(results)), "Agent")
             selfupd = getattr(self, "_agent_selfupd", 0)
-            self.livepcs_count.set("Agent push finished: %d pushed, %d self-update themselves." % (ok, selfupd))
-            # Be honest: most PCs were SKIPPED because they already run a self-updating agent and move to the latest
-            # on their own - that is success, not failure. We only pushed to the genuinely old PCs that can't.
+            self.livepcs_count.set("Agent update: %d told to update now, %d pushed." % (selfupd, ok))
             parts = []
             if selfupd:
-                parts.append("%d PC(s) already run a self-updating agent, so they move to the latest (%s) by "
-                             "themselves within a couple of minutes - nothing to do there." %
-                             (selfupd, nd_agent.AGENT_VERSION))
+                parts.append("%d PC(s) were told to update now and apply it within about a minute (a workgroup PC on "
+                             "a self-updating agent takes the update over the LAN, not the admin share)." % selfupd)
             parts.append("Updated %d old PC(s) that could not update themselves." % ok if ok else
                          "No old PC needed the push." if not fails else "")
             msg = "\n\n".join(p for p in parts if p)

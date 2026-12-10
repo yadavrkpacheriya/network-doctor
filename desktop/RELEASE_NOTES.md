@@ -1,3 +1,14 @@
+## Network Doctor 7.57
+
+### "Update all agents" now updates every PC immediately
+
+Clicking "Update all agents" now actually updates every online PC straight away, instead of skipping some and
+asking you to wait. PCs that can't take the admin-share push on a workgroup (the usual "request not supported")
+are now told to update over the LAN channel they already use, and they apply it within about a minute - no waiting
+for the background timer, no visiting the PC. Very old agents that can't update themselves are still pushed over
+the admin share as before. The message now tells you plainly how many were told to update now and how many were
+pushed, and if a PC genuinely can't be updated it's reported as a real error, not hidden.
+
 ## Network Doctor 7.56
 
 ### "Update all agents" no longer scares you about PCs that are already fine

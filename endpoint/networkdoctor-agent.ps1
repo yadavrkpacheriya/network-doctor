@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.6.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.6.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2343,11 +2343,21 @@ while ($true) {
     }
     if ($tick % 100 -eq 0) { Send-Auth 6 }               # every ~5 min: failed-login (brute-force) check
     if ($tick % 100 -eq 0) { Send-Passkey 6 }            # every ~5 min: passkey / security-key prompts
-    if ($tick % 40 -eq 0) {                                # every ~2 min: pick up an update the app published
-        if (Update-Self) {                                 # (a published version bump reaches every PC in ~2 min,
-            $mtx.ReleaseMutex()                            #  no per-PC visit, no remote command, no credentials)
-            Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
-            exit
+    # Pick up an update the app published. Normally every ~2 min on its own, BUT if IT clicked "Update all agents"
+    # the app drops an "update-now" request this PC sees within ~60s - so clicking Update really does update now,
+    # not after a wait (Rakesh, 10 Dec: "if I click Update it should update, I'm not waiting for auto-update").
+    if ($tick % 20 -eq 0 -or $tick % 40 -eq 0) {
+        $forced = ($tick % 20 -eq 0) -and (Want "update-now")
+        if ($forced -or ($tick % 40 -eq 0)) {
+            if (Update-Self) {
+                $mtx.ReleaseMutex()
+                Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                exit
+            } elseif ($forced) {
+                # IT asked for an update but there is nothing newer to pull - say so, so the health list isn't silent.
+                Health-Row "agent_update" "ok" "Agent" ("already on the latest agent version ($AgentVersion)")
+                Sync-Http
+            }
         }
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
