@@ -1,3 +1,18 @@
+## Network Doctor 7.69
+
+### The fixer brain now understands security threats and knows the response to each
+
+The app's learning brain previously knew network problems (IP conflicts, DHCP, cameras...). It now also understands
+the security threats the agent detects - rogue/adware programs, fileless/script attacks, suspicious program
+launches, phone-home beacons, new auto-start persistence, containment and failing disks - and knows the right
+response for each: clean, quarantine, rescue data, remove the auto-start, and so on. As before, it learns from what
+actually works and flags anything that keeps coming back, so its advice sharpens over time. Breach responses stay
+reviewed (one click, never automatic), so a false alarm can never cut the office on its own.
+
+Note on mobile: making the phone work fully when the office PC is off or breached needs a cloud relay (the phone
+can't read office data with no path to it). You chose to keep that for later; the phone continues to work through
+the office PC's remote access for now.
+
 ## Network Doctor 7.68
 
 ### Much stronger breach detection - catches the tricks that bypass a normal virus scan (agent 2.7.0)

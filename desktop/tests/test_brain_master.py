@@ -68,5 +68,30 @@ class PatternFinder(unittest.TestCase):
         self.assertFalse(rep[1]["recipe"]["auto"])         # camera reboot is reviewed
 
 
+class SecurityBrain(unittest.TestCase):
+    """Rakesh, 10 Dec: the fixer brain should learn the breach signals and know how to respond to each."""
+
+    def setUp(self):
+        self.kb = BR.blank(); BR.seed(self.kb)
+
+    def test_brain_classifies_the_new_breach_kinds(self):
+        cases = {
+            "powershell -enc running hidden code downloaded from the internet": "fileless",
+            "word started a cmd shell from a macro": "bad_parent",
+            "the pc keeps calling the same outside ip on a steady rhythm": "beacon",
+            "a new scheduled task set itself to run at startup from a temp folder": "new_persist",
+            "unsigned find.exe from a random programdata folder calling out": "rogue_program",
+        }
+        for text, kind in cases.items():
+            self.assertEqual(BR.decide(self.kb, text)["kind"], kind, text)
+
+    def test_breach_responses_are_reviewed_not_auto(self):
+        for kind in ("rogue_program", "fileless", "bad_parent", "beacon", "contained", "new_persist"):
+            r = BR.recipe(kind)
+            self.assertIsNotNone(r, kind)
+            self.assertFalse(r["auto"], kind)      # a breach response is never auto (office never cut on a false alarm)
+            self.assertTrue(r["fix"])              # but the brain knows the response
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -217,8 +217,31 @@ AUTO_SAFE = frozenset({"dhcp_conflict", "ip_conflict", "mtu", "config_changed", 
 # the real wording of this office from there. Phrases are plain language on purpose - that is what alerts and
 # pasted guidance look like. NOTE: several kinds here block, reboot, shape or quarantine a device; those are
 # deliberately NOT in AUTO_SAFE above, so the brain names them but the action stays a reviewed one-click.
-SEED_VERSION = 4   # bumped: added ip_conflict/dhcp_conflict/bogus_mac/random_mac curriculum + fix recipes
+SEED_VERSION = 5   # bumped: added security curriculum (rogue/fileless/bad_parent/beacon/persistence) + recipes
 KNOWLEDGE = {
+    # Security / breach (Rakesh, 10 Dec: the brain should learn these and respond in all conditions)
+    "rogue_program": ["a program is hiding on this pc using the name of a windows program from a random folder",
+                      "unsigned exe in programdata appdata temp calling the internet, deleted while running",
+                      "adware find.exe from a random bolt downloader folder holding a cpu core",
+                      "hidden process no signature beaconing to an outside address"],
+    "fileless": ["powershell running a hidden encoded command that downloads code from the internet",
+                 "mshta rundll32 regsvr32 certutil pulling and running code from a url",
+                 "a trusted windows tool used to run hidden script, window hidden, bypass",
+                 "wscript cscript running a script from appdata temp with obfuscated code"],
+    "bad_parent": ["word excel outlook started powershell or cmd, a macro launching a shell",
+                   "a document or web page spawned a command shell",
+                   "svchost or lsass started by the wrong parent, process hollowing",
+                   "a windows system name launched by a program that is not services.exe"],
+    "beacon": ["the pc keeps connecting to the same outside address on a steady rhythm",
+               "regular phone-home heartbeat to a remote ip every few minutes",
+               "repeated outbound connection pattern to one external address, command and control"],
+    "new_persist": ["a new service scheduled task or wmi subscription was added to start at boot",
+                    "something new set itself to run at startup since the last scan",
+                    "malware persistence new autostart entry pointing into a temp folder"],
+    "contained": ["the pc was auto-contained after a confirmed breach, internet blocked",
+                  "quarantined pc calling an outside beacon, netshield blocked it"],
+    "disk_smart": ["the disk reports trouble, failing ssd, unreadable sectors, worn out drive",
+                   "smart failure disk health not healthy replace the disk"],
     # Access / joining the network
     "arp_block": ["devices cannot connect to wifi even though the password is right",
                   "unbound devices blocked after turning on mac binding",
@@ -326,6 +349,32 @@ RECIPES = {
                       "auto": True, "permanent": True, "where": "router"},
     "camera_down":   {"fix": "restart the frozen camera (ONVIF reboot / PoE cycle) once it still answers ping",
                       "auto": False, "permanent": False, "where": "camline.reboot"},
+    # Security kinds (Rakesh, 10 Dec: the fixer brain should learn these and respond in all conditions). The
+    # response to each is known; a breach response is reviewed (auto=False) so the office is never cut on a false
+    # alarm, while clear unsigned adware with no live call is the one the agent already auto-removes.
+    "rogue_program": {"fix": "if it's unsigned, in a random ProgramData/AppData/Temp folder and NOT calling the "
+                             "internet, the agent auto-removes it and clears its auto-start (reversible); if it IS "
+                             "calling out, quarantine the PC then clean + reboot", "auto": False, "permanent": True,
+                      "where": "fix-security"},
+    "fileless":      {"fix": "a trusted Windows tool (PowerShell/mshta/rundll32...) is running hidden code - quarantine "
+                             "the PC, see what it's calling, run Security clean, then change passwords typed on it",
+                      "auto": False, "permanent": False, "where": "fix-security"},
+    "bad_parent":    {"fix": "a document/web page launched a shell, or a Windows name has the wrong parent - if no "
+                             "one ran a macro on purpose, treat as breached: quarantine, Security clean, reboot",
+                      "auto": False, "permanent": False, "where": "fix-security"},
+    "beacon":        {"fix": "the PC keeps calling one outside address on a steady rhythm - identify the program "
+                             "(See what it's calling); quarantine if it isn't a known business tool", "auto": False,
+                      "permanent": False, "where": "quarantine"},
+    "contained":     {"fix": "the PC is auto-contained after a confirmed breach - clean it over the LAN, then Undo "
+                             "(full internet) or keep Limited until it's clean", "auto": False, "permanent": False,
+                      "where": "uncontain"},
+    "new_persist":   {"fix": "something new set itself to start at boot - if it isn't a program you installed, remove "
+                             "that service/task/startup entry (the deep scan clears a rogue's auto-start)",
+                      "auto": False, "permanent": True, "where": "fix-security"},
+    "disk_smart":    {"fix": "the disk is failing - it can't be fixed in software; rescue the files off it now and "
+                             "plan a replacement", "auto": False, "permanent": False, "where": "evacuate"},
+    "slow_cpu":      {"fix": "free CPU/RAM; if the hog is a rogue, clean it (Security)", "auto": True,
+                      "permanent": False, "where": "fix-cpuram"},
 }
 
 
