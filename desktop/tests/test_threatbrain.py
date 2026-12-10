@@ -141,7 +141,10 @@ class AgentThreatBrain(unittest.TestCase):
 
     def test_brain_never_overrides_the_safe_auto_clean_rules(self):
         clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
-        self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)
+        # critical score still required; an UNCONFIRMED beaconing program is still left for a person. Only a
+        # CONFIRMED-bad one (brain-known / BoltDownloader) is removed while beaconing (Rakesh, 10 Dec).
+        self.assertIn("if ($r.Score -lt 5) { continue }", clean)
+        self.assertIn("if ($r.Beacon -and -not $r.Confirmed) { continue }", clean)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,19 @@
+## Network Doctor 7.92
+
+#### agent version 2.7.6
+
+### BoltDownloader (the real malware) is now auto-removed
+
+The BoltDownloader/find.exe loader on RAHUL-ACCOUNTS was never auto-deleted because the auto-cleaner deliberately
+skips any program that is calling the internet (in case it is legitimate). For a CONFIRMED threat that logic was
+backwards - its internet call is the reason to kill it. Now a confirmed-bad program (one the brain has seen bad
+before, or the known BoltDownloader family by name+path) is removed even while it is beaconing: stopped, then its
+folder plus every registry Run key, Startup shortcut, scheduled task and service that points into it is backed up
+to the quarantine vault and removed (undoable). The deep on-disk scan also removes it even when it is not running.
+Normal signed software and unconfirmed programs are untouched.
+
+---
+
 ## Network Doctor 7.91
 
 #### agent version 2.7.5

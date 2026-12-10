@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -717,8 +717,16 @@ function Scan-Rogue {
         if ($okHit) { continue }                           # central brain / IT confirmed this safe: never flag
         $learnedProcs += $pkey
         # Known-bad memory: a signature the central brain confirmed bad before -> recognise it instantly.
+        $confirmedBad = $false
         foreach ($b in $badSigs) {
-            if ($b -and ($pkey -eq $b -or $low -eq $b)) { $score += 5; $why += "the learning brain has seen this exact thing confirmed bad before"; break }
+            if ($b -and ($pkey -eq $b -or $low -eq $b)) { $score += 5; $confirmedBad = $true; $why += "the learning brain has seen this exact thing confirmed bad before"; break }
+        }
+        # Also treat the known BoltDownloader/find.exe loader family (Rakesh's 1-Dec breach, C:\ProgramData\
+        # BoltDownloader-<guid>\) as confirmed bad by name+path, so it is cleaned even on a PC whose brain hasn't
+        # learned it yet (Rakesh, 10 Dec: why is BoltDownloader not deleted).
+        if ($low -match '\\programdata\\boltdownloader' -or ($nm -eq 'find.exe' -and $low -match '\\boltdownloader')) {
+            $confirmedBad = $true; if ($score -lt 6) { $score = 6 }
+            $why += "known BoltDownloader loader family (confirmed malware)"
         }
         # Novelty: a program never seen on this PC, running from an odd place, after warm-up, is more suspicious.
         if ($brainAge -ge $BrainWarmDays -and $odd -and -not $good -and ($seenProcs -notcontains $pkey)) {
@@ -757,12 +765,14 @@ function Scan-Rogue {
         }
         $beacon = $false
         foreach ($c in @($conns[[int]$p.ProcessId])) {
-            if ($c -and ($knownIps -notcontains $c[0])) { $beacon = $true; $learnedDests += "$($c[0])" }
+            # a connection to a major cloud/DNS provider (AWS/Azure/Google/Acronis/Akamai...) is NORMAL, not a
+            # phone-home beacon, so it must not mark the program as beaconing (Rakesh, 10 Dec).
+            if ($c -and ($knownIps -notcontains $c[0]) -and -not (Is-WellKnownCloud $c[0])) { $beacon = $true; $learnedDests += "$($c[0])" }
         }
         if ($score -gt 0) {
             $sha = ""; if ($ft) { $sha = "$($ft.sha)" }
             $found += [pscustomobject]@{ Score = $score; Name = $p.Name; Path = $exe; Why = $why; Beacon = $beacon;
-                                         Pid = [int]$p.ProcessId; Sha = $sha; Key = $pkey }
+                                         Confirmed = $confirmedBad; Pid = [int]$p.ProcessId; Sha = $sha; Key = $pkey }
         }
     }
     # The brain learns: fold in everything seen this pass (programs that did NOT score high, and their outside
@@ -910,7 +920,13 @@ function Clean-Rogues($found) {
     if (-not $asSystem) { return }                 # needs SYSTEM rights; the background agent has them
     foreach ($r in @($found)) {
         if ($null -eq $r) { continue }
-        if ($r.Score -lt 5 -or $r.Beacon) { continue }
+        if ($r.Score -lt 5) { continue }
+        # A BEACONING program is normally left for a person (it might be legitimate software calling home). BUT a
+        # CONFIRMED-BAD one (the brain has seen it bad before, or it's the known BoltDownloader loader family) is
+        # malware - its beacon is the reason to KILL it, not to spare it. So we remove a confirmed-bad program even
+        # when it is beaconing; an unconfirmed beaconing program still waits for a person (Rakesh, 10 Dec: why is
+        # BoltDownloader not deleted - it was being skipped purely because it was calling out).
+        if ($r.Beacon -and -not $r.Confirmed) { continue }
         $path = "$($r.Path)"; $plow = $path.ToLower()
         $odd = ($plow -like "*\programdata\*" -or $plow -like "*\appdata\*" -or $plow -like "*\temp\*" -or
                 $plow -like "*\users\public\*" -or $plow -like "*\perflogs\*")
@@ -935,24 +951,41 @@ function Clean-Rogues($found) {
         try { Stop-Process -Id $r.Pid -Force -ErrorAction SilentlyContinue; $killed = $true } catch {}
         Start-Sleep -Milliseconds 300
         $removed = $false
-        try {
-            if ($safeToRemoveDir -and (Test-Path -LiteralPath $dir)) {
-                Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-                $removed = -not (Test-Path -LiteralPath $dir)
-            } elseif (Test-Path -LiteralPath $path) {
-                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-                $removed = -not (Test-Path -LiteralPath $path)
+        # A CONFIRMED-BAD threat (e.g. BoltDownloader) is removed from EVERYWHERE - its folder, plus any registry
+        # Run keys, Startup shortcuts, scheduled tasks and services that point into it - all backed up to the
+        # quarantine vault first so it can be undone if needed. An ordinary unconfirmed adware just has its folder
+        # removed as before.
+        if ($r.Confirmed -and $dir) {
+            try { $removed = Quarantine-Rogue $dir $path $r.Name } catch { $removed = $false }
+            if (-not $removed) {
+                try {
+                    if ($safeToRemoveDir -and (Test-Path -LiteralPath $dir)) {
+                        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+                        $removed = -not (Test-Path -LiteralPath $dir)
+                    }
+                } catch {}
             }
-        } catch {}
-        $what = @(); if ($killed) { $what += "stopped it" }; if ($removed) { $what += "removed its folder" }
+        } else {
+            try {
+                if ($safeToRemoveDir -and (Test-Path -LiteralPath $dir)) {
+                    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+                    $removed = -not (Test-Path -LiteralPath $dir)
+                } elseif (Test-Path -LiteralPath $path) {
+                    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                    $removed = -not (Test-Path -LiteralPath $path)
+                }
+            } catch {}
+        }
+        $what = @(); if ($killed) { $what += "stopped it" }; if ($removed) { $what += "removed it from everywhere (backed up to quarantine, undoable)" }
         if ($what.Count) {
             # Teach the brain: record this confirmed-bad signature (its key + hash) so this PC and the central
             # brain recognise it instantly next time and every PC gets smarter from each real catch.
             try { Append ("brainlog-" + $pc + ".csv") "time,pc,key,sha,name,score,action" `
                     (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $r.Key), (Csv $r.Sha), (Csv $r.Name), $r.Score, "auto_removed" -join ",") } catch {}
             try { if ($r.Key) { Add-Content -LiteralPath $BrainBad -Value ("$($r.Key)".ToLower()) -ErrorAction SilentlyContinue } } catch {}
-            Health-Row "auto_removed" "ok" "$($r.Name)  ($path)" ("Adware auto-cleaned: " + ($what -join " and ") +
-                ". No internet call was open, so this was safe to remove automatically [score $($r.Score)].")
+            $tail = if ($r.Confirmed) { "Confirmed malware auto-removed from this PC" + ($(if ($r.Beacon) { " (it was calling the internet - the reason it had to go)" } else { "" })) }
+                    else { "Adware auto-cleaned - no internet call was open, so safe to remove automatically" }
+            Health-Row "auto_removed" "ok" "$($r.Name)  ($path)" (($what -join " and ") + ". $tail [score $($r.Score)].")
             Sync-Http
         } else {
             # couldn't remove it (in use, locked): leave the rogue alert as-is so IT still sees it
@@ -1712,6 +1745,10 @@ function Deep-Scan-Rogues {
                 if ($signed) { continue }                                   # signed => trusted, skip
                 $winName = ($f.Name -in @("svchost.exe","find.exe","taskhost.exe","explorer.exe","rundll32.exe","services.exe","lsass.exe","csrss.exe","winlogon.exe","conhost.exe","dllhost.exe"))
                 $known = ($badSigs -contains $key)
+                # the known BoltDownloader loader family is confirmed malware by name+path, even on a PC whose brain
+                # hasn't learned it yet (Rakesh, 10 Dec: delete BoltDownloader).
+                $confBolt = ($plow -match '\\programdata\\boltdownloader' -or ($f.Name -eq 'find.exe' -and $plow -match '\\boltdownloader'))
+                if ($confBolt) { $known = $true }
                 # suspicious = unsigned AND (uses a Windows program's name OR the brain has confirmed it bad)
                 if (-not ($winName -or $known)) { continue }
                 $hits++
@@ -1726,7 +1763,9 @@ function Deep-Scan-Rogues {
                         }
                     }
                 } catch {}
-                if ($live) {
+                # A live, outside-calling file is normally left for IT - UNLESS it is CONFIRMED bad (brain-known or
+                # the BoltDownloader family), in which case its beacon is the reason to remove it now, not to wait.
+                if ($live -and -not $known) {
                     Health-Row "rogue_program" "critical" "$($f.Name)  ($path)" "found on disk AND calling the internet now - a possible breach. Quarantine this PC and clean it (IT decision)."
                     continue
                 }

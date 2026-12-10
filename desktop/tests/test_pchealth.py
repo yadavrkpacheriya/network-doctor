@@ -173,7 +173,10 @@ class AgentScript(unittest.TestCase):
         self.assertIn("function Clean-Rogues", a)
         self.assertIn("Clean-Rogues $found", a)                       # wired into the detection pass
         clean = a[a.index("function Clean-Rogues"):a.index("function NetShield-Wanted")]
-        self.assertIn("if ($r.Score -lt 5 -or $r.Beacon) { continue }", clean)   # only critical AND no live call
+        self.assertIn("if ($r.Score -lt 5) { continue }", clean)      # still only critical-scored rogues
+        # a beaconing program is skipped UNLESS it is CONFIRMED bad (brain-known / BoltDownloader) - a confirmed
+        # threat's beacon is the reason to remove it, not to spare it (Rakesh, 10 Dec: delete BoltDownloader)
+        self.assertIn("if ($r.Beacon -and -not $r.Confirmed) { continue }", clean)
         self.assertIn('"$($s.Status)" -eq "Valid"', clean)           # signed files are never auto-removed
         self.assertIn("auto_removed", clean)                         # reports what it cleaned
         # a beaconing process (possible breach) must NOT be auto-removed here - it belongs to the breach flow
@@ -379,3 +382,30 @@ class OfficeCloudBeaconsAreFalse(unittest.TestCase):
         v = PH.judge_alert("rogue_program", "find.exe",
                            "deleted while running from C:\\ProgramData\\BoltDownloader talks to 46.8.127.244")["verdict"]
         self.assertEqual(v, "genuine")
+
+
+class ConfirmedBadIsRemovedEvenWhenBeaconing(unittest.TestCase):
+    """10 Dec (Rakesh: why is BoltDownloader not deleted). A CONFIRMED-bad threat (brain-known, or the known
+    BoltDownloader loader family) must be auto-removed even while it is beaconing - its beacon is the reason to
+    kill it. An unconfirmed beaconing program is still left for a person."""
+    @classmethod
+    def setUpClass(cls):
+        import nd_agent
+        cls.AGENT = nd_agent.FILES["networkdoctor-agent.ps1"]
+
+    def test_scan_marks_boltdownloader_confirmed(self):
+        a = self.AGENT
+        self.assertIn("boltdownloader", a.lower())                    # recognised by name+path
+        self.assertIn("$confirmedBad = $true", a)
+        self.assertIn("Confirmed = $confirmedBad", a)                 # carried on the finding
+
+    def test_clean_removes_confirmed_beaconing_via_quarantine(self):
+        clean = self.AGENT[self.AGENT.index("function Clean-Rogues"):self.AGENT.index("function NetShield-Wanted")]
+        self.assertIn("if ($r.Beacon -and -not $r.Confirmed) { continue }", clean)   # confirmed bypasses the beacon skip
+        self.assertIn("Quarantine-Rogue $dir $path $r.Name", clean)   # confirmed -> full recoverable removal
+
+    def test_deep_scan_removes_confirmed_boltdownloader_even_if_live(self):
+        a = self.AGENT
+        deep = a[a.index("function Deep-Scan-Rogues"):]
+        self.assertIn("if ($live -and -not $known)", deep)           # a confirmed live threat is NOT left for IT
+        self.assertIn("boltdownloader", deep.lower())
