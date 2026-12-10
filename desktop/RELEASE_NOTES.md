@@ -1,3 +1,13 @@
+## Network Doctor 7.95
+
+### Fixed the release build (was stuck on 7.88)
+
+Releases stopped publishing after 7.88 because one test (test_offline_mode) still expected the old 'Fixer' section
+name after it was merged into the single 'Fixer AI' menu - the Windows build failed on it and never produced a
+release, so 7.89-7.94 never reached the app. Fixed the test. All the fixes from 7.89-7.94 now release together.
+
+---
+
 ## Network Doctor 7.94
 
 #### agent version 2.7.8

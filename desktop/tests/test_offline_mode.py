@@ -33,7 +33,7 @@ class OnlinePages(unittest.TestCase):
     def test_offline_section_set_is_short_and_core(self):
         # offline keeps the menu to a few sections: cameras, computers, scan, live PCs, fixes, setup
         self.assertLessEqual(len(T.OFFLINE_SECTIONS), 6)   # Computers (now incl. Live PCs) reads local agent files, offline-safe
-        for key in ("cameras_s", "computers_s", "devices_s", "fix_s"):
+        for key in ("cameras_s", "computers_s", "devices_s", "alerts_s"):   # alerts_s = merged Fixer AI menu
             self.assertIn(key, T.OFFLINE_SECTIONS)
 
     def test_offline_sections_all_exist(self):
