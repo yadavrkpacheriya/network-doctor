@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -761,15 +761,24 @@ function Advanced-Threat-Scan {
                          Where-Object { $_.Name -match '^(powershell|pwsh|cmd|mshta|wscript|cscript|regsvr32|rundll32|certutil|bitsadmin|installutil|msbuild)\.exe$' })) {
             $cl = "$($p.CommandLine)".ToLower()
             if (-not $cl) { continue }
+            # Never flag Network Doctor's OWN agent: it legitimately runs PowerShell hidden + bypass from its
+            # ProgramData install folder, which used to score 2 and fire a "Hidden-code attack" on every PC at once
+            # (Rakesh, 10 Dec: 160+ false P1 powershell alerts). Skip our own agent and our own helper scripts.
+            if ($cl -match 'networkdoctor-agent\.ps1' -or $cl -match '\\networkdoctor\\') { continue }
             if (& $okHit $cl) { continue }
-            $why = @()
-            if ($cl -match '-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}') { $why += "runs a hidden (encoded) PowerShell command" }
-            if ($cl -match 'frombase64string|[char]\s*\d|-join') { $why += "builds code at run time to hide it" }
-            if ($cl -match 'downloadstring|downloadfile|invoke-webrequest|iwr |net\.webclient|start-bitstransfer|certutil.*-urlcache|bitsadmin.*/transfer|mshta\s+https?://|regsvr32.*/i:http') { $why += "downloads and runs code from the internet" }
-            if ($cl -match '-w(indowstyle)?\s+hidden|-nop|-noni|bypass') { $why += "hides its window / bypasses safety" }
-            if ($cl -match '\\(appdata|programdata|temp|users\\public)\\.*\.(ps1|vbs|js|hta|bat)') { $why += "runs a script from a folder malware hides in" }
-            if ($why.Count -ge 2) {
-                Health-Row "fileless" "critical" "$($p.Name)" ("a trusted Windows tool is being used to run hidden code - " + ($why -join ", ") + ". This is how malware bypasses a normal virus scan. Check this PC.")
+            # Signals split into STRONG (download/encode/build-at-runtime - the actual fileless tells) and WEAK
+            # (hidden window / bypass / script-from-odd-folder - common in benign admin scripts too). We only alarm
+            # when at least one STRONG signal is present; weak-only never fires, which stops the mass false positives.
+            $strong = @(); $weak = @()
+            if ($cl -match '-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}') { $strong += "runs a hidden (encoded) command" }
+            if ($cl -match 'frombase64string|convert\]::frombase64|iex\s*\(|invoke-expression') { $strong += "builds/executes code at run time to hide it" }
+            if ($cl -match 'downloadstring|downloadfile|invoke-webrequest|iwr\s|net\.webclient|start-bitstransfer|certutil.*-urlcache|bitsadmin.*/transfer|mshta\s+https?://|regsvr32.*/i:http') { $strong += "downloads and runs code from the internet" }
+            if ($cl -match '-w(indowstyle)?\s+hidden|-nop\b|-noni\b|executionpolicy\s+bypass|-ep\s+bypass') { $weak += "hides its window / bypasses safety" }
+            if ($cl -match '\\(appdata|temp|users\\public)\\.*\.(ps1|vbs|js|hta|bat)') { $weak += "runs a script from a folder malware hides in" }
+            # fire on: a strong signal, OR a strong + weak combo. Weak-only (e.g. a hidden admin script) is ignored.
+            if ($strong.Count -ge 1) {
+                $sev2 = if ($strong.Count -ge 2 -or ($strong.Count -ge 1 -and $weak.Count -ge 1)) { "critical" } else { "warning" }
+                Health-Row "fileless" $sev2 "$($p.Name)" ("a trusted Windows tool is being used to run hidden code - " + (@($strong + $weak) -join ", ") + ". This is how malware bypasses a normal virus scan. Check this PC.")
             }
         }
     } catch {}

@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.75"
+VERSION = "7.76"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2060,8 +2060,10 @@ class App(tk.Tk):
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Run root cause analysis", style="Big.TButton", command=self.run_rca).pack(side="left")
-        ttk.Label(top, text="Combines the scan, the live monitor timeline, router log and traffic data. "
-                            "Leave the monitor running so intermittent problems (like ether2 restarting) are captured.",
+        ttk.Button(top, text="Fixer summary & patterns", command=self.run_fix_summary).pack(side="left", padx=6)
+        ttk.Button(top, text="Full screen", command=self._rca_fullscreen).pack(side="right")
+        ttk.Label(top, text="Combines the scan, live monitor, router log and traffic, PLUS what the auto-fixer has "
+                            "solved and the appearance patterns of each alert across all PCs.",
                   foreground="#667085").pack(side="left", padx=10)
         self.trca = text_box(f)
 
@@ -5297,6 +5299,89 @@ class App(tk.Tk):
             for m in missing:
                 t.insert("end", f"  - {m}\n", "warn")
         t.configure(state="disabled")
+
+    def _fix_summary_data(self, now=None):
+        """Gather the fixer+pattern summary from the shared folder's health history and the app's fix history."""
+        rows = []
+        try:
+            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+            rows = EP.read_health(folder, since_days=14, now=now)
+        except Exception:  # noqa: BLE001
+            rows = []
+        return EP.fixer_summary(rows, self._fix_history(), self._fix_stats(), now=now)
+
+    def run_fix_summary(self):
+        """Root cause -> what the auto-fixer solved, what's still open, which alerts are mass false-alarms, and the
+        appearance pattern of every signal across all PCs (Rakesh, 10 Dec)."""
+        d = self._fix_summary_data()
+        t = self.trca
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.insert("end", f"Fixer summary & appearance patterns - {time.strftime('%d-%b-%Y %H:%M')}\n", "h1")
+        t.insert("end", f"Across {d['total_pcs']} PCs:  {d['total_signals']} distinct signals   "
+                        f"| fixer auto-solved {d['solved']}   | {d['open']} need a look   "
+                        f"| {d['false']} look like false alarms\n\n", "mute")
+
+        if d["false"]:
+            t.insert("end", "Likely FALSE alarms (same signal on many PCs at once - not real breaches)\n", "h")
+            for s in d["signals"]:
+                if s["verdict"] != "likely_false":
+                    continue
+                t.insert("end", f"  - {s['kind']}: {s['item']}  ", "mono")
+                t.insert("end", f"on {s['pc_count']} PCs, {s['count']}x, {s['first']} -> {s['last']}"
+                                f"{'  (burst: '+str(s['burst'])+' PCs in one minute)' if s['burst']>1 else ''}\n", "mute")
+            t.insert("end", "\n")
+
+        genuine = [s for s in d["signals"] if s["verdict"] != "likely_false"]
+        if genuine:
+            t.insert("end", "Needs attention (real or unconfirmed)\n", "h")
+            for s in genuine:
+                tag = "crit" if s["verdict"] == "genuine" else "warn"
+                t.insert("end", f"  {'[REAL] ' if s['verdict']=='genuine' else '[CHECK] '}", tag)
+                t.insert("end", f"{s['kind']}: {s['item']}  ", "mono")
+                t.insert("end", f"on {s['pc_count']} PC(s), {s['count']}x, {s['first']} -> {s['last']}\n", "mute")
+                if s["pc_count"] <= 6 and s["pcs"]:
+                    t.insert("end", f"       PCs: {', '.join(s['pcs'])}\n", "mute")
+            t.insert("end", "\n")
+
+        if d["fixer"]:
+            t.insert("end", "Auto-fixer track record (what it has learned)\n", "h")
+            for r in d["fixer"]:
+                t.insert("end", f"  - {r['kind']}: tried {r['tries']}, solved {r['ok']}, undone {r['undone']}, "
+                                f"confidence {r['confidence']}%\n", "mono")
+            t.insert("end", "\n")
+        if d["fixer_recent"]:
+            t.insert("end", "Recent auto-fixes\n", "h")
+            for r in d["fixer_recent"]:
+                t.insert("end", f"  - {r['at']}  {r['kind']}: {r['title']}  [{r['status']}]\n", "mono")
+        if not d["signals"] and not d["fixer_recent"]:
+            t.insert("end", "\nNothing collected yet. The agents report through the day (PCs are off at night).\n", "ok")
+        t.configure(state="disabled")
+
+    def _rca_fullscreen(self):
+        """Open the current Root cause / fixer text in a full-screen window so Rakesh can read the whole list at
+        once (Rakesh, 10 Dec: everything in a single full screen)."""
+        import tkinter as tk
+        w = tk.Toplevel(self)
+        w.title("Root cause - full screen")
+        try:
+            w.state("zoomed")
+        except tk.TclError:
+            w.attributes("-fullscreen", True)
+        w.bind("<Escape>", lambda _e: w.destroy())
+        bar = ttk.Frame(w, padding=6)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Run root cause", command=lambda: (self.run_rca(), _copy())).pack(side="left")
+        ttk.Button(bar, text="Fixer summary & patterns", command=lambda: (self.run_fix_summary(), _copy())).pack(side="left", padx=6)
+        ttk.Button(bar, text="Close (Esc)", command=w.destroy).pack(side="right")
+        big = text_box(w)
+
+        def _copy():
+            big.configure(state="normal")
+            big.delete("1.0", "end")
+            big.insert("end", self.trca.get("1.0", "end"))
+            big.configure(state="disabled")
+        _copy()
 
     # ---------------------------------------------------------------- device actions
     def _sel(self, _=None):

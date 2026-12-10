@@ -252,6 +252,27 @@ def job_state(issues, job, pc, asked_at=None):
     return "waiting"
 
 
+def mass_signature(kind, item):
+    """A fleet-wide fingerprint for an alert, used to spot the SAME signal firing on many PCs at once (which means
+    an environmental false alarm, not many real breaches). Only security/health kinds that can realistically be
+    identical across PCs get a signature; machine-specific facts (a specific disk serial, low disk space) return ''
+    so they are never grouped. The item is normalised to its program/tool name, dropping times, PIDs and paths so
+    'powershell.exe at 10 Dec 13:45' and 'powershell.exe' collapse to one signature."""
+    import re
+    k = (kind or "").lower()
+    GROUPABLE = {"fileless", "bad_parent", "beacon", "new_persist", "rogue_program", "breach", "crashes",
+                 "power_loss", "slow_startup", "windows_update"}
+    if k not in GROUPABLE:
+        return ""
+    it = (item or "").lower().strip()
+    it = re.split(r"\s+at\s+\d|\s+\(|\s+-\s", it)[0].strip()   # drop "at <time>", "(path...)", " - detail"
+    m = re.search(r"([a-z0-9_.-]+\.exe)", it)                  # prefer the executable name if present
+    if m:
+        it = m.group(1)
+    it = it.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]            # basename only
+    return (k + "|" + it) if it else k
+
+
 def judge_alert(kind, item, detail):
     """Let the APP decide whether a PC-health alert is a GENUINE problem or a LIKELY FALSE alarm, and say WHY
     (Rakesh, 10 Dec: the app should check the real reason itself, not me). Returns:

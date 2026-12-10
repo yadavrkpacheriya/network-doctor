@@ -1,3 +1,30 @@
+## Network Doctor 7.76
+
+#### agent version 2.7.2
+
+### No more mass false "Hidden-code attack" alerts
+
+The threat scanner was flagging Network Doctor's **own** agent as a fileless PowerShell attack - it runs PowerShell
+hidden + bypass from its ProgramData folder, which tripped two rules and fired a P1 "Hidden-code attack: powershell.exe"
+on every PC at once (160+ false alerts). The scanner now (a) skips its own agent and helper scripts, and (b) only
+alarms when a **strong** signal is present (downloads/encodes/builds code at run time) - a merely hidden or bypass
+window no longer counts on its own. Real tells like the `find.exe` beacon on RAHUL-ACCOUNTS still fire.
+
+### Same signal on many PCs = flagged as a false alarm, automatically
+
+A real breach does not land on many standalone PCs in the same minute. When the identical signal appears on 5+ PCs
+(and 40%+ of the fleet), the app now marks those findings "Likely FALSE alarm - environmental", calms the PCs back
+down from red, and keeps them out of the P1 pile - so you only see the genuine ones.
+
+### Root cause now shows what the fixer did, and the patterns
+
+New **Fixer summary & patterns** button (and **Full screen**): one page listing every signal with its appearance
+pattern across all PCs (how many PCs, how often, same-minute bursts, first/last seen), what the auto-fixer has solved
+vs what still needs you, likely-false vs genuine, the fixer's learned track record per kind, and the most recent
+auto-fixes. This is the data the fixer brain uses to learn better logic.
+
+---
+
 ## Network Doctor 7.75
 
 ### The app now tells you itself whether an alert is genuine or a false alarm

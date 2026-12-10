@@ -545,6 +545,49 @@ def live_pcs(folder, now=None):
                 rows[pc]["findings"].append({"when": h.get("when", ""), "sev": sev, "kind": kind,
                                              "item": h.get("item", ""), "detail": h.get("detail", ""),
                                              "title": _title, "fix": _fix})
+    # MASS-SIGNAL DOWN-RANKING (Rakesh, 10 Dec: 160+ identical "Hidden-code attack: powershell.exe" P1 alerts on
+    # every PC at once). A real breach does NOT land on many standalone PCs in the same window - identical behaviour
+    # across the fleet means an environmental/software pattern (e.g. a management script, the agent itself, a pushed
+    # update), i.e. almost certainly a false alarm. Count how many distinct PCs show the same (kind, item-signature);
+    # when that's a large share of the fleet, mark those findings likely_false so they drop out of the P1 pile and
+    # the Root cause view can explain the pattern instead of 15 duplicate "breaches".
+    try:
+        import nd_pchealth as _PH2
+        total_pcs = max(1, len(rows))
+        sig_pcs = {}
+        for r in rows.values():
+            seen = set()
+            for f in r.get("findings", []):
+                sig = _PH2.mass_signature(f.get("kind", ""), f.get("item", ""))
+                if sig and sig not in seen:
+                    seen.add(sig)
+                    sig_pcs.setdefault(sig, set()).add(r["pc"])
+        # "mass" = the same signal on at least 5 PCs AND at least 40% of the fleet
+        mass = {sig for sig, pcs in sig_pcs.items() if len(pcs) >= 5 and len(pcs) >= 0.40 * total_pcs}
+        if mass:
+            for r in rows.values():
+                had_mass = False
+                for f in r.get("findings", []):
+                    sig = _PH2.mass_signature(f.get("kind", ""), f.get("item", ""))
+                    if sig in mass:
+                        n = len(sig_pcs[sig])
+                        f["verdict"] = "likely_false"
+                        f["verdict_reason"] = ("the same signal is firing on %d PCs at once - a real breach does not "
+                                               "hit many standalone PCs together, so this is almost certainly an "
+                                               "environmental false alarm, not %d separate breaches." % (n, n))
+                        f["mass"] = n
+                        if order.get(f.get("sev"), 0) >= order["warning"]:
+                            f["sev"] = "note"
+                        had_mass = True
+                # if a PC's only reason for being red was a mass false alarm, calm its worst back down
+                if had_mass:
+                    worst = "ok"
+                    for f in r.get("findings", []):
+                        if order.get(f.get("sev"), 0) > order.get(worst, 0):
+                            worst = f.get("sev")
+                    r["worst"] = worst
+    except Exception:  # noqa: BLE001
+        pass
     for c in contained_pcs(folder, now=now):
         pc = (c.get("pc") or "").upper()
         if pc in rows:
@@ -719,6 +762,100 @@ def contained_pcs(folder, since_days=3, now=None):
             out.append({"pc": pc, "state": "full" if sev == "critical" else "limited",
                         "when": r.get("when"), "detail": r.get("detail", "")})
     out.sort(key=lambda x: x["pc"])
+    return out
+
+
+def fixer_summary(health_rows, fix_history=None, fix_stats=None, now=None):
+    """Build the Root-cause 'what the fixer did + appearance patterns' summary (Rakesh, 10 Dec: Root cause should
+    list every issue, its fix, how many solved vs not, and the data/patterns of their appearance, so the fixer
+    brain can learn better logic). Pure: takes the health rows (from read_health), the app's fix_history and
+    fix_stats, and returns a plain dict the UI renders. Never raises.
+
+    Returns:
+      {"total_signals", "solved", "open", "false",
+       "signals": [ per (kind,item-signature):
+          {kind, item, pcs:[...], pc_count, count, first, last, span_min, burst (max same-minute across PCs),
+           verdict ('likely_false'|'genuine'|'check'), sample_detail} ],
+       "fixer": [ per kind: {kind, tries, ok, undone, confidence} ],
+       "fixer_recent": [ last applied fixes: {at, kind, title, status} ] }"""
+    import time as _t
+    import nd_pchealth as _PH
+    now = now or _t.time()
+    health_rows = health_rows or []
+    # group by fleet signature; machine-specific kinds (disk serial, low space) get their own per-(kind,item) group
+    groups = {}
+    for r in health_rows:
+        kind = (r.get("kind") or "").lower()
+        if kind in ("contained",) or (r.get("severity") or "").lower() not in ("warning", "critical"):
+            # keep only the alert-worthy rows; notes/ok are not "issues"
+            if (r.get("severity") or "").lower() not in ("warning", "critical"):
+                continue
+        sig = _PH.mass_signature(kind, r.get("item", "")) or (kind + "|" + (r.get("item", "") or "")[:40].lower())
+        g = groups.setdefault(sig, {"kind": kind, "item": (r.get("item", "") or ""), "pcs": {}, "count": 0,
+                                    "first": r.get("t"), "last": r.get("t"), "minutes": {},
+                                    "sample_detail": r.get("detail", "")})
+        g["count"] += 1
+        pc = (r.get("pc") or "").upper()
+        g["pcs"][pc] = g["pcs"].get(pc, 0) + 1
+        t = r.get("t") or now
+        g["first"] = min(g["first"] or t, t)
+        g["last"] = max(g["last"] or t, t)
+        # count how many distinct PCs hit in the same minute (clustering = environmental/false tell)
+        minute = int(t // 60)
+        g["minutes"].setdefault(minute, set()).add(pc)
+
+    total_pcs = len({(r.get("pc") or "").upper() for r in health_rows if r.get("pc")}) or 1
+    signals = []
+    for sig, g in groups.items():
+        pc_count = len(g["pcs"])
+        burst = max((len(s) for s in g["minutes"].values()), default=0)
+        mass = pc_count >= 5 and pc_count >= 0.40 * total_pcs
+        # verdict: reuse judge_alert, but a mass signal overrides to likely_false
+        try:
+            jv = _PH.judge_alert(g["kind"], g["item"], g["sample_detail"]).get("verdict", "check")
+        except Exception:  # noqa: BLE001
+            jv = "check"
+        verdict = "likely_false" if mass else jv
+        span_min = int(((g["last"] or 0) - (g["first"] or 0)) / 60)
+        signals.append({"kind": g["kind"], "item": g["item"], "pcs": sorted(g["pcs"].keys()),
+                        "pc_count": pc_count, "count": g["count"],
+                        "first": _t.strftime("%d %b %H:%M", _t.localtime(g["first"])) if g["first"] else "",
+                        "last": _t.strftime("%d %b %H:%M", _t.localtime(g["last"])) if g["last"] else "",
+                        "span_min": span_min, "burst": burst, "mass": mass,
+                        "verdict": verdict, "sample_detail": g["sample_detail"]})
+    # worst first: genuine before check before likely_false, then by PC count
+    vrank = {"genuine": 0, "check": 1, "likely_false": 2}
+    signals.sort(key=lambda s: (vrank.get(s["verdict"], 1), -s["pc_count"], -s["count"]))
+
+    solved = open_ = false = 0
+    for s in signals:
+        if s["verdict"] == "likely_false":
+            false += 1
+        else:
+            open_ += 1
+
+    fixer = []
+    for row in (_fixer_stats_rows(fix_stats) if fix_stats else []):
+        fixer.append(row)
+    solved = sum(r.get("ok", 0) for r in fixer)
+
+    recent = []
+    for e in sorted(fix_history or [], key=lambda x: x.get("at", 0), reverse=True)[:15]:
+        recent.append({"at": _t.strftime("%d %b %H:%M", _t.localtime(e.get("at", now))),
+                       "kind": e.get("kind", ""), "title": e.get("title", ""), "status": e.get("status", "")})
+
+    return {"total_signals": len(signals), "solved": solved, "open": open_, "false": false,
+            "signals": signals, "fixer": fixer, "fixer_recent": recent, "total_pcs": total_pcs}
+
+
+def _fixer_stats_rows(stats):
+    """Per-kind fixer track record (mirror of nd_autofix.stats_summary without importing a circular dep)."""
+    out = []
+    for k, v in sorted((stats or {}).items()):
+        tries = v.get("tries", 0) or 0
+        undone = v.get("undone", 0) or 0
+        conf = 100 if not tries else max(0, round(100 * (1 - undone / tries)))
+        out.append({"kind": k, "tries": tries, "ok": v.get("ok", 0) or 0, "undone": undone, "confidence": conf})
     return out
 
 

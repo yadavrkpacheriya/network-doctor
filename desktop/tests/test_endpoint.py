@@ -294,3 +294,57 @@ def test_live_pcs_state_matches_pc_health(tmp_path):
     assert rows["OK"]["worst"] == "ok"           # no problem -> not flagged (PC health is empty for it too)
     issues = {i["pc"] for i in PH.rows_to_issues(EP.read_health(str(tmp_path), since_days=30))}
     assert "HR" in issues and "OK" not in issues  # exactly matches Live PCs
+
+
+def test_mass_identical_signal_is_downranked(tmp_path):
+    """10 Dec (Rakesh: 160+ identical 'Hidden-code attack: powershell.exe' P1 alerts on every PC at once). The same
+    signal on many standalone PCs is an environmental false alarm, not many breaches - live_pcs must mark it
+    likely_false and calm the PCs back down from critical."""
+    import nd_endpoint as EP, json, time
+    now = time.time()
+    recent = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 120))
+    pcs = ["RAHUL", "MAYANK", "HITESH", "SUMIT", "MUKESH", "RAJANI", "BRIJESH", "SANDEEP"]
+    for p in pcs:
+        (tmp_path / f"pc-{p}.json").write_text(json.dumps({"hostname": p, "ip": "192.168.0.1", "agent": "2.7.2"}), "utf-8")
+        (tmp_path / f"health-{p}-202612.csv").write_text(
+            "time,pc,kind,severity,item,detail\n" + recent + f",{p},fileless,critical,powershell.exe,hidden code\n", "utf-8")
+    rows = {r["pc"]: r for r in EP.live_pcs(str(tmp_path))}
+    # every PC's fileless finding is now likely_false and no longer keeps the PC critical
+    for p in pcs:
+        f = next((x for x in rows[p]["findings"] if x["kind"] == "fileless"), None)
+        assert f is not None and f["verdict"] == "likely_false", (p, f)
+        assert rows[p]["worst"] != "critical"
+
+
+def test_single_pc_breach_stays_genuine(tmp_path):
+    """A real beacon on ONE PC must NOT be down-ranked by the mass rule."""
+    import nd_endpoint as EP, json, time
+    now = time.time()
+    recent = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 120))
+    (tmp_path / "pc-RAHUL.json").write_text(json.dumps({"hostname": "RAHUL", "ip": "192.168.0.70", "agent": "2.7.2"}), "utf-8")
+    (tmp_path / "health-RAHUL-202612.csv").write_text(
+        "time,pc,kind,severity,item,detail\n" + recent + ",RAHUL,beacon,warning,find.exe,keeps calling the internet beacon phone-home\n", "utf-8")
+    rows = {r["pc"]: r for r in EP.live_pcs(str(tmp_path))}
+    f = next((x for x in rows["RAHUL"]["findings"] if x["kind"] == "beacon"), None)
+    assert f is not None and f.get("verdict") != "likely_false"
+
+
+def test_fixer_summary_counts_and_patterns(tmp_path):
+    """Root-cause fixer summary: mass signal -> false, single beacon -> genuine, fixer track record surfaced."""
+    import nd_endpoint as EP, time
+    now = time.time()
+    rows = []
+    for p in ["A", "B", "C", "D", "E", "F"]:
+        rows.append({"t": now - 60, "when": "x", "pc": p, "kind": "fileless",
+                     "severity": "critical", "item": "powershell.exe", "detail": "hidden"})
+    rows.append({"t": now - 90, "when": "y", "pc": "A", "kind": "beacon", "severity": "warning",
+                 "item": "find.exe", "detail": "keeps calling the internet beacon phone-home"})
+    stats = {"dhcp_full": {"tries": 3, "ok": 3, "undone": 0}}
+    hist = [{"at": now - 300, "kind": "dhcp_full", "title": "Widened DHCP", "status": "ok"}]
+    d = EP.fixer_summary(rows, hist, stats, now=now)
+    sigs = {(s["kind"], s["verdict"]) for s in d["signals"]}
+    assert ("fileless", "likely_false") in sigs
+    assert ("beacon", "genuine") in sigs
+    assert d["false"] == 1 and d["open"] == 1
+    assert d["fixer"] and d["fixer"][0]["confidence"] == 100
+    assert d["fixer_recent"] and d["fixer_recent"][0]["kind"] == "dhcp_full"
