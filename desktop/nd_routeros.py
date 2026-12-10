@@ -548,23 +548,43 @@ class RouterOS:
         if not pc_ip:
             return "No PC IP to forward to."
         p = int(pub_port); ip = str(pc_ip); dp = int(pc_port)
+        # Find the WAN interface to scope the rule to (so the forward applies only to internet-side traffic). The
+        # user's WAN is PPPoE, so prefer a pppoe-out interface; else the interface that carries the default route.
+        wan = ""
+        try:
+            for r in self.cmd("/interface/print"):
+                nm = (r.get("name") or "")
+                if "pppoe" in nm.lower() or (r.get("type") or "").lower() == "pppoe-out":
+                    wan = nm
+                    break
+        except Exception:  # noqa: BLE001
+            wan = ""
+        if not wan:
+            try:
+                for r in self.cmd("/ip/route/print"):
+                    if (r.get("dst-address") or "") in ("0.0.0.0/0", "0.0.0.0/0 ") and (r.get("gateway") or ""):
+                        g = (r.get("gateway") or "").split("%")[-1].split(",")[0].strip()
+                        if g and not g.replace(".", "").isdigit():
+                            wan = g  # gateway given as an interface name
+                            break
+            except Exception:  # noqa: BLE001
+                wan = ""
+        iface = (' in-interface=' + ros_quote(wan)) if wan else ''
+        natadd = ('/ip firewall nat add chain=dstnat protocol=tcp dst-port=' + str(p) + iface +
+                  ' action=dst-nat to-addresses=' + ip + ' to-ports=' + str(dp) + ' comment=$cmt')
         src = (
             ':local cmt "ND REMOTE";'
-            # dst-nat: traffic arriving on the WAN to this port goes to the PC's app port.
-            ':if ([:len [/ip firewall nat find comment=$cmt]]=0) do={'
-            '/ip firewall nat add chain=dstnat protocol=tcp dst-port=' + str(p) + ' in-interface-list=WAN '
-            'action=dst-nat to-addresses=' + ip + ' to-ports=' + str(dp) + ' comment=$cmt} '
+            ':if ([:len [/ip firewall nat find comment=$cmt]]=0) do={' + natadd + '} '
             'else={/ip firewall nat set [find comment=$cmt] dst-port=' + str(p) + ' to-addresses=' + ip + ' to-ports=' + str(dp) + '};'
-            # accept that forwarded connection in the forward chain (place before any drop).
             ':if ([:len [/ip firewall filter find comment=$cmt]]=0) do={'
             '/ip firewall filter add chain=forward protocol=tcp dst-address=' + ip + ' dst-port=' + str(dp) + ' '
             'action=accept comment=$cmt place-before=0};'
         )
         err = self.run_script(src)
-        if err and "WAN" in err:
-            # some routers have no "WAN" interface-list: fall back to matching the PPPoE/ether1 out interface by
-            # dropping the in-interface-list constraint (still only this one port).
-            src2 = src.replace(" in-interface-list=WAN", "")
+        # If the router rejected the interface match (no such interface / interface-list), retry with NO interface
+        # constraint - still only this one app port is forwarded, so it stays safe.
+        if err and ("interface" in err.lower() or "WAN" in err):
+            src2 = src.replace(iface, "")
             err = self.run_script(src2)
         return err
 

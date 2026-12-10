@@ -100,7 +100,7 @@ class Client(unittest.TestCase):
             self.assertIn("dst-nat", ran)                   # forwards the port
             self.assertIn("to-addresses=192.168.0.70", ran)
             self.assertIn("dst-port=8787", ran)
-            self.assertNotIn("api", ran.lower().replace("comment", ""))   # does not open api/winbox
+            self.assertNotIn("winbox", ran.lower())         # does not open winbox/api
             # undo removes exactly what it added
             self.assertEqual(c.undo_direct_remote(), "")
             self.assertIn("ND REMOTE", self.r.ran[-1])

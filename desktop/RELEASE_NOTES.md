@@ -1,3 +1,12 @@
+## Network Doctor 7.54
+
+### Direct remote access now works on routers without a "WAN" list
+
+"Turn on direct remote access" failed on some routers with "input does not match any value of interface-list"
+because it assumed a WAN interface-list that your router didn't have. It now finds your actual internet interface
+(PPPoE or the default-route interface) and scopes the port-forward to it, and if that can't be matched it safely
+retries forwarding just the one app port with no interface constraint. One click sets it up as before.
+
 ## Network Doctor 7.53
 
 ### Remote access without Tailscale - nothing to install on the phone
