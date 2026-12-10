@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.78"
+VERSION = "7.79"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3413,6 +3413,7 @@ class App(tk.Tk):
             mine = {self.lip} if getattr(self, "lip", "") else set()
             cands = [ip for ip in ips if ip not in mine]
             standby_ip = BP.elect_standby(cands)
+            self._standby_ip = standby_ip        # cached so _snapshot can read it without re-scanning the share
             # phone tokens + report key come from the share server's store (may be absent if the phone never paired)
             tokens, rkey = [], ""
             try:
@@ -5338,14 +5339,22 @@ class App(tk.Tk):
         t.configure(state="disabled")
 
     def _fix_summary_data(self, now=None):
-        """Gather the fixer+pattern summary from the shared folder's health history and the app's fix history."""
+        """Gather the fixer+pattern summary from the shared folder's health history and the app's fix history.
+        Reads 14 days of health CSVs across every PC, so it is cached for 30s - the phone polls far more often
+        than this data changes, and an uncached read on every snapshot made each phone poll slow (Rakesh, 10 Dec:
+        'not connecting properly')."""
+        c = getattr(self, "_fixsum_cache", None)
+        if c and time.time() - c[0] < 30:
+            return c[1]
         rows = []
         try:
             folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
             rows = EP.read_health(folder, since_days=14, now=now)
         except Exception:  # noqa: BLE001
             rows = []
-        return EP.fixer_summary(rows, self._fix_history(), self._fix_stats(), now=now)
+        out = EP.fixer_summary(rows, self._fix_history(), self._fix_stats(), now=now)
+        self._fixsum_cache = (time.time(), out)
+        return out
 
     def run_fix_summary(self):
         """Root cause -> what the auto-fixer solved, what's still open, which alerts are mass false-alarms, and the
@@ -9327,7 +9336,32 @@ class App(tk.Tk):
         return hint
 
     def _snapshot(self):
-        """Everything the phone app shows. Runs on the phone-link thread: reads data only, never Tk."""
+        """Everything the phone app shows. Runs on the phone-link thread: reads data only, never Tk.
+
+        CACHED for a few seconds: building the snapshot reads every PC's health/report files, the device
+        inventory (up to 600), the network map and the fixer summary - several seconds of disk work. The phone
+        polls every ~6s and the brain-pack publisher calls this too, so without a cache each poll rebuilt the lot
+        inside the HTTP thread and timed out, which showed as 'office PC not reachable' while the PC was fine
+        (Rakesh, 10 Dec). A 4s cache means rapid/concurrent calls get the last build instantly; the data is still
+        effectively live. The cache is held under a lock so two threads never build at once."""
+        import threading as _th
+        now0 = time.time()
+        lock = getattr(self, "_snap_lock", None)
+        if lock is None:
+            lock = self._snap_lock = _th.Lock()
+        cached = getattr(self, "_snap_cache", None)
+        if cached and (now0 - cached[0]) < 4.0:
+            return cached[1]
+        with lock:
+            cached = getattr(self, "_snap_cache", None)      # another thread may have just built it
+            if cached and (time.time() - cached[0]) < 4.0:
+                return cached[1]
+            snap = self._snapshot_build()
+            self._snap_cache = (time.time(), snap)
+            return snap
+
+    def _snapshot_build(self):
+        """The actual (uncached) snapshot build. See _snapshot for why this is wrapped in a short cache."""
         mon = self.mon
         rates = mon.traffic.rates(120) if mon and mon.last_flow else {}
         devs = []
@@ -9429,16 +9463,10 @@ class App(tk.Tk):
             pass
         snap["livepcs"] = livepcs
         # Standby-brain hint: tell the phone the IP of the agent PC that will answer if THIS PC goes offline, so the
-        # phone can fail over to it automatically (Rakesh, 10 Dec: don't rely on the PC). The phone saves this and
-        # tries it when the main address stops answering. Shown here from the same election the brain-pack uses.
-        try:
-            share0 = self._settings().get("endpoint_dir") or ""
-            if share0:
-                ips0 = sorted(EP.recent_agent_ips(EP.default_dirs(share0), hours=24, min_version=(2, 7, 3)))
-                mine0 = {self.lip} if getattr(self, "lip", "") else set()
-                snap["standby"] = BP.elect_standby([ip for ip in ips0 if ip not in mine0])
-        except Exception:  # noqa: BLE001
-            snap["standby"] = ""
+        # phone can fail over to it automatically (Rakesh, 10 Dec: don't rely on the PC). The election scans the
+        # share, so we DON'T redo it on every snapshot - the brain-pack publisher computes it once a minute and
+        # stashes it in _standby_ip; we just read that here. Keeps the snapshot (and so each phone poll) fast.
+        snap["standby"] = getattr(self, "_standby_ip", "")
         # Fixer summary & appearance patterns for the phone (Rakesh, 10 Dec: "what about the mobile app"). Same data
         # the desktop Root cause 'Fixer summary & patterns' shows - which signals are mass false alarms, which are
         # genuine, the fixer's track record, and recent auto-fixes - so the phone can show it too.

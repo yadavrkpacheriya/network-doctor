@@ -1,3 +1,16 @@
+## Network Doctor 7.79
+
+### Fixed: phone showing "office PC not reachable" while the PC was fine
+
+The phone data screen was flapping to "Last-known data … the office PC is not reachable now" even on the office
+Wi-Fi with the PC running. Cause: the PC rebuilt the entire phone snapshot (every PC's health history, the device
+inventory, the network map, the fixer summary) from disk on **every** phone poll - several seconds each time -
+so polls timed out. Now the snapshot is cached for 4 seconds (the fixer summary for 30s, and the standby election
+is reused instead of re-scanned), so each poll is answered instantly. Pair this with the phone update that gives
+the data fetch a longer timeout.
+
+---
+
 ## Network Doctor 7.78
 
 #### agent version 2.7.3
