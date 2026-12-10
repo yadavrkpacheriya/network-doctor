@@ -1,3 +1,20 @@
+## Network Doctor 7.94
+
+#### agent version 2.7.8
+
+### Only REAL issues now show in the alert list (false alarms are hidden)
+
+With hundreds of false alarms it was impossible to find the 2-3 real problems. Fixed:
+- The Alerts list now DEFAULTS to "Real issues only" - likely-false alarms (a warm SSD, a signed business app, a
+  cloud/DNS "beacon", power-cut restarts, a browser opening a command window) are hidden. The header shows
+  "N REAL issues need you | M likely false alarms hidden", and you can switch to "Likely false alarms" or "All
+  alerts" any time. The phone app does the same.
+- Chrome/Edge are no longer flagged as a virus. A browser starting cmd.exe is normal (updates, file handlers) - it
+  only alarms now if that shell runs hidden/encoded/downloaded code.
+- More normal cloud ranges whitelisted (Meta 57.144.x, Microsoft 150.171.x, OVHcloud 148.113.x).
+
+---
+
 ## Network Doctor 7.93
 
 #### agent version 2.7.7

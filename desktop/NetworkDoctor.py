@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.93"
+VERSION = "7.94"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9758,12 +9758,18 @@ class App(tk.Tk):
                 "pchealth": self._pchealth_snapshot(), "cleaning": self._cleaning_snapshot()}
         snap["checklist"] = list(getattr(self, "_checklist_cache", []))
         alerts = []
+        import nd_pchealth as _PHv
         for x in self.alert_log.recent(80):
             r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
+            try:
+                verdict = _PHv.judge_alert(r["kind"], x.get("ip", ""), x["text"]).get("verdict", "check")
+            except Exception:  # noqa: BLE001
+                verdict = "check"
             alerts.append({"id": x["id"], "t": x["t"], "last": x["last"], "prio": x["prio"],
                            "prio_text": AL.PRIO[x["prio"]], "text": x["text"], "title": r["title"], "why": r["why"],
                            "fix": x["fix"], "status": x.get("status", ""), "count": x.get("count", 1),
                            "kind": r["kind"],                         # so the phone can group/filter by type
+                           "verdict": verdict,                        # genuine / likely_false / check - for the phone's real-only view
                            "autofix": x.get("autofix", ""),           # "", "trying", "done" - brain handling state
                            "auto_note": x.get("auto_note", ""),       # e.g. "needs a router login to self-fix"
                            "auto_safe": r["kind"] in AL.AUTO_SAFE,    # the brain CAN auto-fix this kind

@@ -203,7 +203,9 @@ class _AlertsTabState extends State<AlertsTab> {
       case _AlertFilter.auto:
         return a['status'] != 'fixed' && _isAuto(a);
       case _AlertFilter.needsYou:
-        return a['status'] == 'open' && !_isAuto(a);
+        // real issues only: hide likely-false alarms (warm SSD, signed app, cloud 'beacon', power-cut restarts)
+        // so the few that truly need you aren't buried (Rakesh, 10 Dec).
+        return a['status'] == 'open' && !_isAuto(a) && a['verdict'] != 'likely_false';
     }
   }
 
@@ -214,7 +216,7 @@ class _AlertsTabState extends State<AlertsTab> {
     final t = Theme.of(context).textTheme;
     final all = _ms(widget.s['alerts']);
     final open = all.where((a) => a['status'] == 'open').toList();
-    final needsYou = open.where((a) => !_isAuto(a)).length;
+    final needsYou = open.where((a) => !_isAuto(a) && a['verdict'] != 'likely_false').length;
     final autoCount = all.where((a) => a['status'] != 'fixed' && _isAuto(a)).length;
     final fixedCount = all.where((a) => a['status'] == 'fixed').length;
 

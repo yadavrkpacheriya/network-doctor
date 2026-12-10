@@ -277,9 +277,11 @@ _CLOUD_PREFIXES = (
     "2.16.", "2.17.", "2.18.", "2.19.", "2.20.", "2.21.", "2.22.", "2.23.", "23.", "88.221.", "95.100.", "104.64.",
     "104.65.", "104.66.", "104.67.", "104.68.", "104.69.", "104.70.", "104.71.", "104.72.", "104.73.", "104.74.",
     "104.75.", "104.76.", "104.77.", "104.78.", "104.79.", "111.91.",
-    # Fastly, Apple, Meta
+    # Microsoft extra (150.171.x), OVHcloud (148.113.x India)
+    "150.171.", "148.113.",
+    # Fastly, Apple, Meta (incl. newer Meta/WhatsApp 57.144.x)
     "151.101.", "199.232.", "17.",
-    "31.13.", "66.220.", "69.63.", "69.171.", "157.240.", "173.252.", "179.60.", "185.60.", "204.15.")
+    "31.13.", "57.144.", "66.220.", "69.63.", "69.171.", "157.240.", "173.252.", "179.60.", "185.60.", "204.15.")
 
 
 def _is_well_known_cloud(text):
@@ -392,6 +394,14 @@ def judge_alert(kind, item, detail):
             return {"verdict": "likely_false", "reason": "This address belongs to a major cloud / DNS provider "
                     "(Google, Microsoft, AWS, Cloudflare and the like) that every PC talks to normally - not a "
                     "phone-home. A real breach calls an obscure, random address."}
+        # A browser (or Office) launching a plain shell is normal unless the shell runs HIDDEN/DOWNLOADED code.
+        # Chrome/Edge legitimately start cmd.exe for updates and file handlers (Rakesh, 10 Dec: Chrome flagged as a
+        # virus). Only a shell running hidden/encoded/downloaded code is the real attack.
+        if k == "bad_parent" and any(b in blob for b in ("chrome", "msedge", "edge.exe", "firefox", "brave")):
+            if not any(s in d for s in ("hidden", "encoded", "download", "base64", "running hidden")):
+                return {"verdict": "likely_false", "reason": "A web browser starting a command window is normal - "
+                        "Chrome and Edge do this for updates, file types and background tasks. It would only matter "
+                        "if that shell were running hidden or downloaded code, which this is not."}
         if "signed by microsoft" in d or "validly signed" in d or "signed program" in d:
             return {"verdict": "likely_false", "reason": "A validly signed program is almost never a threat - likely a false match."}
         if ("calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d

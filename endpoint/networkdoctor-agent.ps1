@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -615,9 +615,10 @@ function Is-WellKnownCloud($ip) {
         "3.","15.","16.","18.","43.","54.","65.","96.","99.","13.126.","13.127.","13.200.","13.201.","13.202.","13.203.","13.204.","13.232.","13.233.","13.234.","13.235.","15.206.","15.207.","35.154.","163.70.","163.71.",  # AWS (incl. Mumbai ap-south-1 65.x/43.x/96.x/99.x/163.70.x)
         "104.16.","104.17.","104.18.","104.19.","104.20.","104.21.","104.22.","104.23.","104.24.","104.25.","104.26.","104.27.","104.28.","172.64.","172.65.","172.66.","172.67.","131.0.72.","162.158.","198.41.","207.241.180.","207.241.181.",  # Cloudflare (also fronts Acronis backup 207.241.180.x)
         "23.","2.16.","2.17.","2.18.","2.19.","2.20.","2.21.","2.22.","2.23.","88.221.","95.100.","96.16.","104.64.","104.65.","104.66.","104.67.","104.68.","104.69.","104.70.","104.71.","104.72.","104.73.","104.74.","104.75.","104.76.","104.77.","104.78.","104.79.","111.91.","184.24.","184.25.","184.26.","184.27.","184.28.","184.29.","184.30.","184.31.","184.50.","184.51.",  # Akamai (incl. 23.63.x, 111.91.x)
+        "150.171.","148.113.",  # Microsoft extra, OVHcloud India
         "151.101.","199.232.",  # Fastly
         "17.",  # Apple
-        "31.13.","66.220.","69.63.","69.171.","157.240.","173.252.","179.60.","185.60.","204.15.")) {  # Meta/Facebook/Instagram/WhatsApp
+        "31.13.","57.144.","66.220.","69.63.","69.171.","157.240.","173.252.","179.60.","185.60.","204.15.")) {  # Meta/Facebook/Instagram/WhatsApp (incl. 57.144.x)
         if ($ip.StartsWith($pre)) { return $true }
     }
     return $false
@@ -842,7 +843,16 @@ function Advanced-Threat-Scan {
             $pn = if ($par) { "$($par.Name)".ToLower() } else { "" }
             if ($shells -contains $nm -and ($office -contains $pn -or $browsers -contains $pn)) {
                 if (& $okHit ($pn + '>' + $nm)) { continue }
-                Health-Row "bad_parent" "critical" "$pn -> $($p.Name)" ("$pn started $($p.Name) - a document or web page launching a command shell is a very common attack. If nobody ran a macro on purpose, treat this PC as breached.")
+                # A browser or Office launching a plain shell is NOT by itself an attack - Chrome/Edge legitimately
+                # start cmd.exe for updates, file handlers and background tasks (Rakesh, 10 Dec: Chrome flagged as a
+                # virus). The attack is when the shell runs HIDDEN / ENCODED / DOWNLOADING code. Only alarm when the
+                # child shell's OWN command line is actually suspicious; a bare cmd.exe is ignored.
+                $ccl = "$($p.CommandLine)".ToLower()
+                $suspicious = ($ccl -match '-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}' -or
+                               $ccl -match 'frombase64|downloadstring|downloadfile|invoke-webrequest|iwr\s|net\.webclient|-w(indowstyle)?\s+hidden|bitsadmin|certutil.*-urlcache|mshta\s+https?://|regsvr32.*/i:http')
+                if ($suspicious) {
+                    Health-Row "bad_parent" "critical" "$pn -> $($p.Name)" ("$pn started $($p.Name) and it is running hidden/downloaded code - a document or web page launching a command shell to run hidden code is a common attack. Treat this PC as breached unless someone ran this on purpose.")
+                }
             }
             # a core Windows service name whose parent is NOT services.exe/wininit (classic process hollowing)
             if (($nm -eq "svchost.exe" -or $nm -eq "lsass.exe" -or $nm -eq "services.exe") -and $pn -and $pn -notin @("services.exe","wininit.exe")) {

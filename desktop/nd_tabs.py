@@ -2148,9 +2148,12 @@ class AlertsTab:
         top = ttk.Frame(parent, padding=(0, 6))
         top.pack(fill="x")
         ttk.Label(top, text="Show:").pack(side="left")
-        self.var_show = tk.StringVar(value="Open alerts")
-        cb = ttk.Combobox(top, textvariable=self.var_show, state="readonly", width=16,
-                          values=["Open alerts", "All alerts", "Fixed"])
+        # DEFAULT to real issues only, so hundreds of likely-false alarms (a warm SSD, a signed app, a cloud
+        # 'beacon', power-cut restarts) never bury the 2-3 that actually need you (Rakesh, 10 Dec: "if false alarms
+        # show in huge numbers, how do I find the real ones"). The other views are still one click away.
+        self.var_show = tk.StringVar(value="Real issues only")
+        cb = ttk.Combobox(top, textvariable=self.var_show, state="readonly", width=18,
+                          values=["Real issues only", "Open alerts", "Likely false alarms", "All alerts", "Fixed"])
         cb.pack(side="left", padx=4)
         cb.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         ttk.Label(top, text="Priority:").pack(side="left", padx=(8, 0))
@@ -2203,11 +2206,39 @@ class AlertsTab:
     def names(self):
         return {d.get("ip"): (d.get("tag") or {}).get("name") or d.get("name") or "" for d in self.app.devices}
 
+    def _verdict_of(self, x):
+        """genuine / likely_false / check for an alert, from the app's own judge. Cached per alert id so the list
+        doesn't re-judge 3000 rows on every redraw."""
+        cache = getattr(self, "_verdict_cache", None)
+        if cache is None:
+            cache = self._verdict_cache = {}
+        key = (x.get("id"), x.get("last"))
+        if key in cache:
+            return cache[key]
+        v = "check"
+        try:
+            import nd_pchealth as _PH
+            r = AL.explain(x["text"], x.get("sev", "warning"), self.app.lip, self.app.gw, self.app.net)
+            v = _PH.judge_alert(r.get("kind", ""), x.get("ip", ""), x["text"]).get("verdict", "check")
+        except Exception:  # noqa: BLE001
+            v = "check"
+        cache[key] = v
+        return v
+
     def items(self):
         show, prio, q = self.var_show.get(), self.var_prio.get(), self.var_q.get().strip().lower()
         out = []
         for x in self.app.alert_log.recent(3000):
-            if show == "Open alerts" and x.get("status") != "open" or show == "Fixed" and x.get("status") != "fixed":
+            # verdict-based views so hundreds of false alarms never bury the real issues (Rakesh, 10 Dec)
+            if show in ("Real issues only", "Likely false alarms"):
+                if x.get("status") != "open":
+                    continue
+                v = self._verdict_of(x)
+                if show == "Real issues only" and v == "likely_false":
+                    continue
+                if show == "Likely false alarms" and v != "likely_false":
+                    continue
+            elif show == "Open alerts" and x.get("status") != "open" or show == "Fixed" and x.get("status") != "fixed":
                 continue
             if prio != "All" and AL.PRIO[x["prio"]] != prio:
                 continue
@@ -2253,9 +2284,12 @@ class AlertsTab:
                 tv.selection_add(i)
         allx = self.app.alert_log.recent(3000)
         op = [x for x in allx if x.get("status") == "open"]
+        real = [x for x in op if self._verdict_of(x) != "likely_false"]
+        false_n = len(op) - len(real)
         more = f"  |  showing first {CAP} of {total}" if total > CAP else ""
-        self.var_sum.set(f"{len(op)} open  |  P1 fix now: {sum(x['prio'] == 1 for x in op)}  |  "
-                         f"P2 today: {sum(x['prio'] == 2 for x in op)}  |  {len(allx)} alerts kept{more}  |  "
+        self.var_sum.set(f"{len(real)} REAL issue(s) need you  |  {false_n} likely false alarm(s) hidden  |  "
+                         f"P1 fix now: {sum(x['prio'] == 1 for x in real)}  |  "
+                         f"P2 today: {sum(x['prio'] == 2 for x in real)}{more}  |  "
                          "the same alert within an hour is counted, not repeated")
 
     def selected(self):
