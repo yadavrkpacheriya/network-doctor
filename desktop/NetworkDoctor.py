@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.82"
+VERSION = "7.83"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4846,7 +4846,20 @@ class App(tk.Tk):
             tv.delete("wait")
         rates = mon.traffic.rates(120)
         names = {d["ip"]: d for d in self.devices if d.get("online")}
-        top = sorted(rates.items(), key=lambda x: -(x[1]["down_bps"] + x[1]["up_bps"]))[:30]
+        # Only show devices that are ACTUALLY using bandwidth right now or in the last 10 min. The router's flow
+        # table keeps an IP after its device leaves, so without this filter a phone that went offline (e.g. an
+        # ex-employee's) lingered on the list with a stale total and no name (Rakesh, 10 Dec: "app caches all
+        # devices, not updating usage properly, a device without name is in it"). An IP with no current rate AND
+        # no traffic in the last 10 min is gone - drop it.
+        active = []
+        for ip, r in rates.items():
+            if (r["down_bps"] + r["up_bps"]) > 0:
+                active.append((ip, r))
+            else:
+                u10, d10 = mon.traffic.window_total(ip, 600)
+                if u10 + d10 > 0:
+                    active.append((ip, r))
+        top = sorted(active, key=lambda x: -(x[1]["down_bps"] + x[1]["up_bps"]))[:30]
         cache = getattr(self, "_app_cache", {})
         now = time.time()
         keep = set()
@@ -4870,12 +4883,26 @@ class App(tk.Tk):
             _, main, risk, bad, risky, main_site = c
             u10, d10 = mon.traffic.window_total(ip, 600)
             d = names.get(ip)
+            # Skip a leftover that is neither online NOR moving data now - a device that left (e.g. an ex-employee's
+            # phone) whose flow row the router still holds (Rakesh, 10 Dec). The active filter above catches most;
+            # this is the belt-and-braces guard, placed before keep.add so the stale row is also removed from view.
+            if not d and (r["down_bps"] + r["up_bps"]) == 0 and (u10 + d10) == 0:
+                continue
             tag = ("critical",) if bad else ("warning",) if risky else ("hot",) if r["down_bps"] + r["up_bps"] > 1.25e6 else ()
             iid = "t" + ip
             keep.add(iid)
             vals = (ip, M.fmt_rate(r["down_bps"]), M.fmt_rate(r["up_bps"]), M.fmt_bytes(u10 + d10), main, main_site,
                     risk)
-            text = d["name"] if d and d["name"] else "-"
+            # Name it from the current online scan. A device SENDING traffic that isn't in the current scan is an
+            # unknown device on the network - show that plainly (and flag it) rather than a bare "-" (Rakesh, 10 Dec).
+            if d and d.get("name"):
+                text = d["name"]
+            elif d:
+                text = ip                                  # online but un-named - show its IP, not a dash
+            else:
+                text = "unknown device %s (not in last scan)" % ip
+                if not tag:
+                    tag = ("warning",)                     # a talker not seen in the scan is worth a look
             if tv.exists(iid):
                 # tv.item bypasses the Sr auto-number wrapper (only tv.insert has it), so set the data columns by
                 # NAME here - never pass a raw values tuple to tv.item on an Sr table, or it overwrites the Sr
@@ -9681,8 +9708,19 @@ class App(tk.Tk):
             snap["inventory"] = []
         if mon:
             names = {d["ip"]: d.get("name", "") for d in devs}
-            talk = sorted(rates.items(), key=lambda x: -(x[1]["down_bps"] + x[1]["up_bps"]))[:15]
+            online_ips = {d["ip"] for d in devs if d.get("online")}
+            # Same active-only filter as the desktop Live monitor: drop a device that is neither online nor moving
+            # data now, so an ex-employee's offline phone doesn't linger on the phone's usage list either, and an
+            # unknown active talker is labelled instead of blank (Rakesh, 10 Dec).
+            talk = []
+            for ip, r in rates.items():
+                active = (r["down_bps"] + r["up_bps"]) > 0 or sum(mon.traffic.window_total(ip, 600)) > 0
+                if active or ip in online_ips:
+                    talk.append((ip, r))
+            talk = sorted(talk, key=lambda x: -(x[1]["down_bps"] + x[1]["up_bps"]))[:15]
             cache = dict(getattr(self, "_app_cache", {}))  # main app / website per device (Live monitor)
+            def talk_name(ip):
+                return names.get(ip) or (ip if ip in online_ips else "unknown device %s (not in last scan)" % ip)
             snap["monitor"] = {
                 "status": mon.feed_status(), "running": mon.running,
                 "samples": [[round(t), b, m] for t, b, m in mon.samples_copy(now - 600)][::2],
@@ -9690,7 +9728,7 @@ class App(tk.Tk):
                            for e in mon.events_copy()[-150:] if e["sev"] != "debug"][::-1],
                 "links_down": {k: [t for t, st in v if st == "down" and t > now - 3600]
                                for k, v in mon.links_copy().items()},
-                "talkers": [{"ip": ip, "name": names.get(ip, ""), "down_bps": r["down_bps"], "up_bps": r["up_bps"],
+                "talkers": [{"ip": ip, "name": talk_name(ip), "down_bps": r["down_bps"], "up_bps": r["up_bps"],
                              "last10": sum(mon.traffic.window_total(ip, 600)),
                              "app": (cache.get(ip) or ("", ""))[1], "site": (cache.get(ip) or ("",) * 6)[5],
                              "risk": (cache.get(ip) or ("",) * 3)[2]} for ip, r in talk]}

@@ -1,3 +1,16 @@
+## Network Doctor 7.83
+
+### Top bandwidth users shows only who's actually active now (no stale/nameless leftovers)
+
+The bandwidth list was showing devices that had already left the network (the router keeps an IP's flow row for a
+while after its device goes), including rows with no name. Now a device appears only if it is online or actually
+moving data in the last 10 minutes - a phone that went offline (e.g. someone who left the company) drops off once
+it stops using data. A device that IS sending traffic but wasn't seen in the last scan is labelled "unknown device
+<ip> (not in last scan)" and flagged, instead of a blank "-", so an unfamiliar device on the network stands out.
+The same fix applies to the phone app's usage list.
+
+---
+
 ## Network Doctor 7.82
 
 ### Permanent devices now auto-pinned to fixed IPs (no more daily IP conflicts)
