@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.69"
+VERSION = "7.70"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1043,6 +1043,8 @@ class App(tk.Tk):
                    command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Deep scan + clean ALL PCs",
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Auto-quarantine breaches",
+                   command=self._toggle_auto_quarantine).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Back up all PCs now",
                    command=self._backup_all).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Restore files",
@@ -1121,6 +1123,17 @@ class App(tk.Tk):
         tv.delete(*tv.get_children())
         self._livepcs_rows = {}
         self._livepcs_last = rows        # kept for the per-PC double-click window to reuse
+        # If office-wide auto-quarantine is on, make sure every PC (incl. ones that just joined) is armed.
+        if self._settings().get("auto_quarantine_all"):
+            armed = self._settings().setdefault("_armed_pcs", {})
+            for r in rows:
+                pc = r.get("pc")
+                if pc and pc not in armed:
+                    try:
+                        self.queue_agent_want(pc, "netshield-arm")
+                        armed[pc] = True
+                    except Exception:  # noqa: BLE001
+                        pass
         bad = 0
         for r in rows:
             self._livepcs_rows[r["pc"]] = r
@@ -1510,6 +1523,47 @@ class App(tk.Tk):
         t.pack(fill="both", expand=True)
         t.insert("1.0", "\n".join(lines))
         t.configure(state="disabled")
+
+    def _toggle_auto_quarantine(self):
+        """One office-wide switch (Rakesh, 10 Dec: quarantine a breached PC in time). When ON, every PC's agent
+        auto-blocks its own internet the moment it confirms a breach (score>=6 + a live outside beacon - never on
+        one weak signal), keeping the LAN so you can still reach it to clean it. Off by default, because a wrong
+        auto-cut could disrupt the office - so turning it on is a deliberate, reviewed choice."""
+        from tkinter import messagebox
+        st = self._settings()
+        on_now = bool(st.get("auto_quarantine_all"))
+        rows = getattr(self, "_livepcs_last", []) or []
+        pcs = [r.get("pc") for r in rows if r.get("pc")]
+        if not on_now:
+            if not messagebox.askyesno(APP, "Turn ON auto-quarantine for ALL PCs?\n\nEvery PC will cut its OWN "
+                                       "internet by itself the moment it confirms a real breach (a hidden program "
+                                       "scoring high AND calling out) - stopping the breach in seconds, even at "
+                                       "night when you're away. The office LAN is kept, so you can still reach the "
+                                       "PC to clean it, and you get a phone alert with a one-tap Undo.\n\nIt only "
+                                       "fires on a high-confidence breach, never a weak signal - but it is still an "
+                                       "automatic network action. Turn it on?"):
+                return
+            for pc in pcs:
+                try:
+                    self.queue_agent_want(pc, "netshield-arm")
+                    self.queue_agent_want(pc, "netshield-off", on=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            st["auto_quarantine_all"] = True
+            self._save_settings()
+            messagebox.showinfo(APP, "Auto-quarantine is ON for all %d PC(s). A confirmed breach now gets blocked "
+                                "automatically and buzzes your phone. New PCs that join are armed too." % len(pcs))
+        else:
+            for pc in pcs:
+                try:
+                    self.queue_agent_want(pc, "netshield-off")
+                    self.queue_agent_want(pc, "netshield-arm", on=False)
+                except Exception:  # noqa: BLE001
+                    pass
+            st["auto_quarantine_all"] = False
+            self._save_settings()
+            messagebox.showinfo(APP, "Auto-quarantine is OFF. PCs will report a breach and buzz your phone, but "
+                                "won't cut internet on their own - you quarantine from the app or phone.")
 
     def _backup_all(self):
         """Ask every online PC to back its files up to the IT PC now (Rakesh, 10 Dec: all PCs should have this).
@@ -3347,6 +3401,47 @@ class App(tk.Tk):
         self._pch_busy = False
         for a in found:
             self._record_alert_plain(a["sev"], a["text"], "PC health")
+        # A BREACH must reach Rakesh's phone AT ONCE, not wait for the next poll (Rakesh, 10 Dec: alert me
+        # immediately when a breach is found). Push the worst new breach as a high-priority phone notification.
+        try:
+            self._push_breach_alerts(found)
+        except Exception:  # noqa: BLE001 - a push failure must never break the health check
+            pass
+
+    _BREACH_WORDS = ("breach", "quarantin", "contain", "rogue", "hidden code", "calling out",
+                     "phone-home", "malware", "auto-protect is off")
+
+    def _push_breach_alerts(self, found):
+        """Fire an immediate high-priority phone push for any NEW breach finding, so IT is alerted the moment the
+        agent reports it - even when the app and phone are not being watched. De-duped so one breach buzzes once."""
+        st = self._settings()
+        topic = st.get("push_topic")
+        if not topic:
+            return
+        seen = st.setdefault("_breach_pushed", {})
+        now = time.time()
+        # prune old marks (anything older than a day)
+        for k in [k for k, t in seen.items() if now - t > 86400]:
+            seen.pop(k, None)
+        import nd_push as PUSH
+        fired = False
+        for a in found:
+            txt = (a.get("text") or "")
+            low = txt.lower()
+            is_breach = (a.get("sev") == "critical") and any(w in low for w in self._BREACH_WORDS)
+            if not is_breach:
+                continue
+            key = txt[:120]
+            if key in seen:
+                continue
+            seen[key] = now
+            try:
+                PUSH.send(topic, "⚠ Possible breach detected", txt, priority="urgent", tag="rotating_light")
+                fired = True
+            except Exception:  # noqa: BLE001
+                pass
+        if fired:
+            self._save_settings()
 
     def _passkey_check(self):
         """Watch who asks for passkeys on this PC and on every PC running the agent, and alert on anything
@@ -4063,7 +4158,10 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
                 self._pk_t = time.time()
                 threading.Thread(target=self._passkey_check, daemon=True).start()
-            if time.time() - getattr(self, "_pch_t", 0) > 1800:       # what the agents found on the office PCs
+            # Check every ~2 min (was 30) so a BREACH is seen and pushed to the phone quickly, not up to half an
+            # hour later (Rakesh, 10 Dec: alert me immediately). The read is on a worker thread, so it never
+            # freezes the window; _record_alert_plain already de-dupes so nothing is raised twice.
+            if time.time() - getattr(self, "_pch_t", 0) > 120:        # what the agents found on the office PCs
                 self._pch_t = time.time()
                 threading.Thread(target=self._pchealth_check, daemon=True).start()
             if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed

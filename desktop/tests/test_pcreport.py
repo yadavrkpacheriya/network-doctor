@@ -372,6 +372,33 @@ class LiveMetricsAndFreshness(unittest.TestCase):
         self.assertEqual(EP.recent_agent_ips(d, min_version=EP.SELF_UPDATE_FLOOR), {"192.168.0.90"})
 
 
+class BreachAlertAndQuarantine(unittest.TestCase):
+    """Rakesh, 10 Dec: alert me immediately on a breach, and auto-quarantine the PC in time."""
+
+    def setUp(self):
+        self.src = open("NetworkDoctor.py", encoding="utf-8").read()
+
+    def test_breach_fires_an_immediate_phone_push(self):
+        self.assertIn("def _push_breach_alerts", self.src)
+        self.assertIn("_push_breach_alerts(found)", self.src)      # called from the health-alert handler
+        blk = self.src[self.src.index("def _push_breach_alerts"):self.src.index("def _passkey_check")]
+        self.assertIn("PUSH.send", blk)
+        self.assertIn('priority="urgent"', blk)                   # high-priority so the phone sounds
+        self.assertIn("_breach_pushed", blk)                      # de-duped so one breach buzzes once
+
+    def test_health_check_runs_often_enough_to_catch_a_breach(self):
+        # must be minutes, not the old 30 min, or a breach sits unseen too long
+        self.assertIn("_pch_t\", 0) > 120", self.src)
+
+    def test_office_wide_auto_quarantine_toggle(self):
+        self.assertIn("def _toggle_auto_quarantine", self.src)
+        self.assertIn("auto_quarantine_all", self.src)
+        blk = self.src[self.src.index("def _toggle_auto_quarantine"):self.src.index("def _backup_all")]
+        self.assertIn('queue_agent_want(pc, "netshield-arm")', blk)   # arms every PC
+        # new PCs that join get armed too
+        self.assertIn('self.queue_agent_want(pc, "netshield-arm")', self.src[self.src.index("_armed_pcs"):])
+
+
 class UpdateAllAgentsButton(unittest.TestCase):
     """Rakesh, 2 Dec: 'update all agent at once'. A one-click Live PCs button must push the newest agent to
     every online Windows PC over the admin share, independent of the auto-deploy opt-in."""

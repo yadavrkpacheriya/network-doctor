@@ -1,3 +1,17 @@
+## Network Doctor 7.70
+
+### A breach now alerts your phone at once, and can quarantine the PC by itself
+
+Two changes so a breach is caught and contained in time, not half an hour later:
+- Immediate phone alert: the moment a PC reports a possible breach, your phone gets an urgent notification (sound +
+  vibrate) - even when the app and phone are closed. The app now also checks the PCs every ~2 minutes instead of
+  every 30, so a breach is noticed within a couple of minutes.
+- One-switch auto-quarantine: a new "Auto-quarantine breaches" button arms every PC at once (and any PC that joins
+  later). When on, a PC cuts its OWN internet automatically the moment it confirms a real breach - a hidden program
+  scoring high AND calling out, never a single weak signal - stopping it in seconds even at night. The office LAN is
+  kept so you can still reach the PC to clean it, and you get a phone alert with a one-tap Undo. It stays OFF by
+  default, because an automatic network cut is a deliberate choice; turn it on when you want the extra protection.
+
 ## Network Doctor 7.69
 
 ### The fixer brain now understands security threats and knows the response to each
