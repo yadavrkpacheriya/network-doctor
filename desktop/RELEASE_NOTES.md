@@ -1,6 +1,6 @@
-## Network Doctor 7.55 (agent 2.6.1)
+## Network Doctor 7.55
 
-### Now tells you WHY a PC is slow - and whether it's the same as a security problem
+### Now tells you WHY a PC is slow - and whether it's the same as a security problem (agent 2.6.1)
 
 Before, a slow-but-otherwise-healthy PC showed nothing on the PC health tab, and "Fix my PC" only flushed DNS and
 restarted the desktop - so you couldn't see the cause. The agent now diagnoses the real reason a PC is slow and
