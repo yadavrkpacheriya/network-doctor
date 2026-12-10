@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.89"
+VERSION = "7.90"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6706,8 +6706,6 @@ class App(tk.Tk):
             self.q.put(("call", lambda n=done: self._health_log(
                 "Fixed IPs", "info", "Pinned %d permanent device(s) to a fixed IP on the router (cameras, NVR/DVR, "
                 "switches, printers) - they keep the same IP after every power cut, so no more IP conflicts." % n)))
-        self._log_event("info", "Auto-fix - " + msg, "Auto-fix")
-        self._save_settings()
 
     def _dhcp_after(self, u):
         """Any thread: remember the latest pool measurement and close DHCP alerts once there is room again."""

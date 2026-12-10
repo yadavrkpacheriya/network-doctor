@@ -1,3 +1,14 @@
+## Network Doctor 7.90
+
+### Full re-check: fixed a crash in the new auto-reserve
+
+A thorough pass over every fixer (old and new) found one real bug: the automatic fixed-IP reservation ended with a
+stray line referencing an undefined value, which would have crashed it on every run. Removed. Everything else -
+the genuine-vs-false verdicts, the alert "fix" routing, the Guest list, the standby brain, the recurring-issue
+filter, "Fix all", and the merged Fixer AI menu - verified working, with all 1630 tests passing.
+
+---
+
 ## Network Doctor 7.89
 
 ### One "Fixer AI" menu + a "Fix all" button
