@@ -355,10 +355,17 @@ def judge_alert(kind, item, detail):
         bsod = num(r"(\d+)\s+blue screen")
         powercuts = num(r"(\d+)\s+of them were power cuts")
         crashes = num(r"(\d+)\s+crash restart")
+        restarts = num(r"(\d+)\s+unexpected restart")
         if bsod and bsod > 0:
             return {"verdict": "genuine", "reason": "There are real blue screens - a genuine fault (usually memory, disk or heat). Run the memory test first."}
         if powercuts and crashes in (None, 0):
             return {"verdict": "likely_false", "reason": "All %d restarts were power cuts, not crashes - the PC is fine; the office power is dropping." % int(powercuts)}
+        # The OLD agent reports "N unexpected restart(s) and 0 blue screen(s)" without splitting out power cuts.
+        # With ZERO blue screens in this office (router not on a UPS, frequent power cuts) these are almost
+        # certainly power losses, not PC faults - a real crash leaves a blue screen (Rakesh, 10 Dec: SSD/crash
+        # false alarms keep coming back). So 0 blue screens => likely false, whatever the restart count.
+        if bsod == 0 and (restarts or crashes):
+            return {"verdict": "likely_false", "reason": "No blue screens - these restarts are almost certainly power cuts (the office power drops and the router/PC isn't on a UPS), not a PC fault. A real crash leaves a blue screen."}
         if crashes and crashes >= 3:
             return {"verdict": "genuine", "reason": "Several real (non-power-cut) crash restarts - worth checking memory and disk."}
         return {"verdict": "check", "reason": "A few restarts; keep an eye on it."}

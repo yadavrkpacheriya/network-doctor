@@ -1,3 +1,17 @@
+## Network Doctor 7.87
+
+### False alarms are now filtered the moment they're raised (no more flooding back after Clear)
+
+Clearing the alerts only emptied the list - the same false SSD, "program hiding" and crash alerts came straight
+back on the next check. Now the app checks its own genuine-vs-false verdict as each PC-health alert arrives and
+simply does NOT raise a likely-false one (a warm-but-clean SSD, a signed business app like OneDrive/Tally/WPS, a
+cloud/DNS "beacon", restarts with no blue screen). The finding still appears in Computers with its verdict, so
+nothing real is hidden - only the noise is kept out. This works right away, without waiting for the PC agents to
+update. Also: restarts with zero blue screens are now treated as power cuts (the office power drops and nothing is
+on a UPS), not PC crashes.
+
+---
+
 ## Network Doctor 7.86
 
 ### Alert "Fix" buttons now go where the fix actually is

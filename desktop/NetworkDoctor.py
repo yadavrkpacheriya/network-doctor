@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.86"
+VERSION = "7.87"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3589,7 +3589,10 @@ class App(tk.Tk):
     def _pchealth_alerts(self, found):
         self._pch_busy = False
         for a in found:
-            self._record_alert_plain(a["sev"], a["text"], "PC health")
+            # pass the kind + the text (which carries the specifics judge_alert reads: temp, power cuts, the IP, the
+            # program) so a likely-false alarm is filtered out before it floods the alert list (Rakesh, 10 Dec).
+            self._record_alert_plain(a["sev"], a["text"], "PC health",
+                                     kind=a.get("pc_kind", ""), item=a.get("pc", ""), detail=a["text"])
         # A BREACH must reach Rakesh's phone AT ONCE, not wait for the next poll (Rakesh, 10 Dec: alert me
         # immediately when a breach is found). Push the worst new breach as a high-priority phone notification.
         try:
@@ -7312,9 +7315,21 @@ class App(tk.Tk):
                 self._log_event("info", f"Auto-defense released {v.get('name') or key} after the time limit.",
                                 "Auto-defense")
 
-    def _record_alert_plain(self, sev, text, source):
-        """Log an alert WITHOUT re-running the defense engine (avoids a loop)."""
+    def _record_alert_plain(self, sev, text, source, kind="", item="", detail=""):
+        """Log an alert WITHOUT re-running the defense engine (avoids a loop). A PC-health alert the app judges a
+        LIKELY FALSE alarm (a warm-but-clean SSD, clean power cuts, a signed business app, a cloud/DNS 'beacon')
+        is NOT raised as an open alert at all - it just floods the list and comes straight back after a Clear
+        (Rakesh, 10 Dec: cleared 3000, back to 754 with the same false SSD / 'program hiding' alerts). The finding
+        still shows in Computers with its verdict, so nothing real is hidden - only the false noise is kept out."""
         try:
+            if source == "PC health":
+                try:
+                    import nd_pchealth as _PH
+                    v = _PH.judge_alert(kind, item, detail or text).get("verdict")
+                    if v == "likely_false":
+                        return                     # don't raise a known false alarm
+                except Exception:  # noqa: BLE001
+                    pass
             self.alert_log.add(sev, text, source, self.lip, self.gw)
             self._alerts_touched()  # debounced save + refresh (see _record_alert)
         except Exception:
