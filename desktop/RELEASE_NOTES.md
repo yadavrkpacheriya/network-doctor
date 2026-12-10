@@ -1,3 +1,16 @@
+## Network Doctor 7.84
+
+### New: automatic Guest list (Scan & Devices > Guests)
+
+A self-filling list of every phone, tablet and smart device that connected to the office Wi-Fi but is NOT an
+office PC, camera or recorder and that you haven't named. No tagging needed - it builds itself on every scan. You
+just glance through it; if a device shouldn't be there, select it and press Block (one click - it loses internet
+until you Unblock it, and can still reconnect later, so it's right for people who come and go). Naming a device
+(Tag...) removes it from the list for good. Shows each guest's maker, type, when it first appeared, and whether
+it's online or blocked right now.
+
+---
+
 ## Network Doctor 7.83
 
 ### Top bandwidth users shows only who's actually active now (no stale/nameless leftovers)

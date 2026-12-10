@@ -3063,7 +3063,7 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     ("assist_s", "Assistant", "#0e7490", "#cffafe", [("assist", "Fix Assistant")]),
     # IP scan + the devices it finds
     ("devices_s", "Scan & Devices", "#1d4ed8", "#dbeafe", [("devices", "All devices"), ("map", "Network map"),
-                                                           ("sweep", "Login sweep")]),
+                                                           ("sweep", "Login sweep"), ("guests", "Guests")]),
     # the asset register
     ("inventory_s", "Inventory", "#4338ca", "#e0e7ff", [("inventory", "Inventory"), ("binding", "IP-MAC binding")]),
     # everything about the CCTV cameras / recorders in one place

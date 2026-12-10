@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.83"
+VERSION = "7.84"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -720,6 +720,7 @@ class App(tk.Tk):
         self._tab_slow()
         self._tab_bandwidth()
         self._tab_sweep()
+        self._tab_guests()
         self._tab_pccare()
         self._tab_rca()
         self._tab_problems()
@@ -818,6 +819,92 @@ class App(tk.Tk):
     def _tab_sweep(self):
         f = self.nav.page("sweep")
         self.sweep_tab = nd_sweeptab.SweepPage(self, f)
+
+    def _tab_guests(self):
+        """Auto guest list: every personal device (phone/tablet/IoT) that Rakesh hasn't named, filled by itself
+        with no tagging, with one-click Block / Unblock per row (Rakesh, 10 Dec). He only reviews it; if a device
+        isn't a real guest he blocks it here in one click, and unblocks when needed."""
+        f = self.nav.page("guests")
+        self._page_header(f, "guests", "Guests - devices that just connect (no office PC / camera)")
+        bar = ttk.Frame(f, padding=(0, 6))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Refresh", command=self._refresh_guests).pack(side="left")
+        self.var_guest_block = ttk.Button(bar, text="Block selected", command=lambda: self._guest_block_toggle(True))
+        self.var_guest_block.pack(side="left", padx=6)
+        ttk.Button(bar, text="Unblock selected", command=lambda: self._guest_block_toggle(False)).pack(side="left")
+        self.var_guests = tk.StringVar(value="")
+        ttk.Label(bar, textvariable=self.var_guests, foreground="#047857",
+                  font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="These are phones, tablets and smart devices that connected to the office Wi-Fi but are "
+                          "NOT office PCs, cameras or recorders, and that you have not named. The list fills itself "
+                          "- just glance through it. If one shouldn't be here, select it and press Block (it can't "
+                          "use the internet until you Unblock it). Naming a device (Tag...) removes it from here.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        self.tv_guests = make_tree(f, ("ip", "vendor", "cat", "first", "state"),
+                                   ("IP", "Maker", "Type", "First seen", "Status"),
+                                   (120, 160, 130, 150, 150), first=("Device", 240), sr=True)
+        self.tv_guests.tag_configure("blocked", foreground="#b91c1c")
+        self.tv_guests.tag_configure("offline", foreground="#94a3b8")
+        self.guest_rows = {}
+        self.tv_guests.bind("<Double-1>", lambda _e: self._guest_block_toggle(None))
+
+    def _blocked_macs(self):
+        """MACs currently blocked on the router by the app's device-block rule (comment 'ND phone block <mac>').
+        Cached ~20s so opening the Guest tab doesn't hammer the router; returns a set of normalised MACs."""
+        c0 = getattr(self, "_blocked_cache", None)
+        if c0 and time.time() - c0[0] < 20:
+            return c0[1]
+        out = set()
+        c = self.router_client(ask=False)
+        if c:
+            try:
+                with c:
+                    for r in c.cmd("/ip/firewall/filter/print"):
+                        cm = r.get("comment") or ""
+                        if cm.startswith("ND phone block "):
+                            out.add(core.norm_mac(cm.split("ND phone block ", 1)[1].strip()))
+            except Exception:  # noqa: BLE001
+                pass
+        self._blocked_cache = (time.time(), out)
+        return out
+
+    def _refresh_guests(self):
+        import nd_guests as GU
+        if not hasattr(self, "tv_guests"):
+            return
+        self._blocked_cache = None                         # force a fresh read of the router's block rules
+        rows = GU.guest_rows(list(self.devices), self.db.get("tags") or {}, self._blocked_macs())
+        tv = self.tv_guests
+        tv.delete(*tv.get_children())
+        self.guest_rows = {}
+        for r in rows:
+            tags = []
+            if r["blocked"]:
+                tags.append("blocked")
+            if not r["online"]:
+                tags.append("offline")
+            state = ("BLOCKED" if r["blocked"] else ("online" if r["online"] else "offline"))
+            typ = "Phone / tablet" if "Phone" in r["category"] else "Smart TV / IoT"
+            iid = tv.insert("", "end", text=r["name"] or r["mac"],
+                            values=(r["ip"], r["vendor"][:22], typ, (r["first_seen"] or "")[:16], state),
+                            tags=tuple(tags))
+            self.guest_rows[iid] = r
+        s = GU.summary(rows)
+        self.var_guests.set("%d guest device(s) - %d online now, %d blocked" % (s["total"], s["online"], s["blocked"]))
+
+    def _guest_block_toggle(self, block):
+        """Block or unblock the selected guest in one click. block=True block, False unblock, None toggle."""
+        sel = self.tv_guests.selection()
+        r = self.guest_rows.get(sel[0]) if sel else None
+        if not r:
+            from tkinter import messagebox
+            messagebox.showinfo(APP, "Select a device in the list first.")
+            return
+        want_block = (not r["blocked"]) if block is None else block
+        self._remote_cmd("block", {"mac": r["mac"], "ip": r["ip"], "on": want_block})
+        self._log_event("info", "%s guest device %s (%s) from the Guests list."
+                        % ("Blocked" if want_block else "Unblocked", r["name"] or r["mac"], r["ip"]), "Guests")
+        self.after(1500, self._refresh_guests)             # let the router apply, then reflect the new state
 
     def _tab_pccare(self):
         f = self.nav.page("pccare")
@@ -5303,6 +5390,10 @@ class App(tk.Tk):
         tree_resort(tv)        # a column the user sorted by (IP, name...) stays sorted after every redraw
         for k in getattr(self, "_cat", {}):   # keep the Cameras / Computers pages in sync with each scan
             self._fill_category(k)
+        try:
+            self._refresh_guests()            # the auto guest list fills itself on every scan (Rakesh, 10 Dec)
+        except Exception:  # noqa: BLE001
+            pass
 
     def fill_problems(self):
         tv = self.tp
