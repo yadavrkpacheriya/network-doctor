@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../net/notify.dart';
 import '../net/pc_link.dart';
 import 'common.dart';
 
@@ -233,6 +234,19 @@ class _AlertsTabState extends State<AlertsTab> {
             subtitle: Text(needsYou > 0
                 ? 'The brain is handling the rest automatically.'
                 : 'The brain is handling everything it can on its own.'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        // Notification history - the alerts that were pushed to this phone, viewable even when the office PC is
+        // off or unreachable (Rakesh, 10 Dec: couldn't see notification history on mobile).
+        Card(
+          child: ListTile(
+            leading: Icon(Icons.history, color: Colors.indigo.shade400),
+            title: const Text('Notification history'),
+            subtitle: const Text('Every alert this phone was notified about'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showModalBottomSheet(
+                context: context, isScrollControlled: true, builder: (_) => const _NotifHistorySheet()),
           ),
         ),
         const SizedBox(height: 8),
@@ -1656,6 +1670,102 @@ class PcHealthTab extends StatelessWidget {
             ),
         ],
       ]),
+    );
+  }
+}
+
+/// Bottom sheet listing every push notification this phone received, newest first. Works even when the office PC
+/// is off or unreachable, because it reads from the phone's own saved history (Rakesh, 10 Dec).
+class _NotifHistorySheet extends StatefulWidget {
+  const _NotifHistorySheet();
+  @override
+  State<_NotifHistorySheet> createState() => _NotifHistorySheetState();
+}
+
+class _NotifHistorySheetState extends State<_NotifHistorySheet> {
+  List<Map<String, dynamic>> _items = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final h = await NotifyService.history();
+    if (mounted) setState(() { _items = h; _loading = false; });
+  }
+
+  String _when(dynamic ts) {
+    final n = (ts is num) ? ts.toInt() : int.tryParse('$ts') ?? 0;
+    if (n <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(n).toLocal();
+    final now = DateTime.now();
+    final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final hm = '${two(d.hour)}:${two(d.minute)}';
+    if (sameDay) return 'Today $hm';
+    const mon = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${d.day} ${mon[d.month]} $hm';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.75,
+      maxChildSize: 0.95,
+      builder: (ctx, sc) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
+            child: Row(children: [
+              const Icon(Icons.history),
+              const SizedBox(width: 10),
+              Expanded(child: Text('Notification history', style: t.titleMedium)),
+              if (_items.isNotEmpty)
+                TextButton(
+                  onPressed: () async {
+                    await NotifyService.clearHistory();
+                    await _load();
+                  },
+                  child: const Text('Clear'),
+                ),
+            ]),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : _items.isEmpty
+                    ? ListView(controller: sc, children: const [
+                        SizedBox(height: 40),
+                        Center(child: Text('No notifications yet.')),
+                      ])
+                    : ListView.separated(
+                        controller: sc,
+                        itemCount: _items.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final m = _items[i];
+                          final title = (m['title'] ?? '').toString();
+                          final body = (m['body'] ?? '').toString();
+                          final breach = title.contains('⚠') || title.toLowerCase().contains('breach');
+                          return ListTile(
+                            leading: Icon(breach ? Icons.gpp_maybe : Icons.notifications,
+                                color: breach ? Colors.red.shade600 : Colors.indigo.shade400),
+                            title: Text(title.isEmpty ? '(no title)' : title),
+                            subtitle: body.isEmpty ? null : Text(body),
+                            trailing: Text(_when(m['ts']), style: t.bodySmall),
+                            isThreeLine: body.length > 60,
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
     );
   }
 }

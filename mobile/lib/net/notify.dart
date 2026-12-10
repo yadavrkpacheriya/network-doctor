@@ -29,24 +29,59 @@ const _bgTask = 'nd-alert-poll';
 final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
 bool _inited = false;
 
+const _historyKey = 'nd_notif_history';   // stored list of past notifications (newest first), JSON strings
+const _pendingTapKey = 'nd_notif_tapped'; // set when a notification is tapped, read by the UI to open Alerts
+
+/// A tapped notification sets this so the app can jump straight to the alert when it opens (Rakesh, 10 Dec).
+@pragma('vm:entry-point')
+void _onTap(NotificationResponse resp) {
+  // runs in the UI isolate when the app is open; for a cold start we also read launchNotificationResponse.
+  final payload = resp.payload ?? '';
+  SharedPreferences.getInstance().then((p) => p.setString(_pendingTapKey, payload));
+  NotifyService.onTap?.call(payload);
+}
+
+@pragma('vm:entry-point')
+void _onTapBg(NotificationResponse resp) {
+  // background isolate (app closed): just record it so the UI opens the alert on next launch.
+  SharedPreferences.getInstance().then((p) => p.setString(_pendingTapKey, resp.payload ?? ''));
+}
+
 Future<void> _ensureInited() async {
   if (_inited) return;
   const android = AndroidInitializationSettings('@mipmap/ic_launcher');
   const ios = DarwinInitializationSettings();
-  await _plugin.initialize(const InitializationSettings(android: android, iOS: ios));
+  await _plugin.initialize(const InitializationSettings(android: android, iOS: ios),
+      onDidReceiveNotificationResponse: _onTap,
+      onDidReceiveBackgroundNotificationResponse: _onTapBg);
   _inited = true;
+}
+
+/// Save a shown notification to the on-phone history so the app can list past alerts (Rakesh, 10 Dec: couldn't
+/// see notification history). Keeps the last 200, newest first.
+Future<void> _saveToHistory(String title, String body, int ts) async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    final list = p.getStringList(_historyKey) ?? <String>[];
+    list.insert(0, jsonEncode({'title': title, 'body': body, 'ts': ts}));
+    if (list.length > 200) list.removeRange(200, list.length);
+    await p.setStringList(_historyKey, list);
+  } catch (_) {}
 }
 
 Future<void> _show(String title, String body) async {
   await _ensureInited();
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  final id = (nowMs ~/ 1000) & 0x7fffffff;   // seconds-based notification id
+  await _saveToHistory(title, body, nowMs);  // history stores millis (the UI reads it as millis)
   const details = NotificationDetails(
     android: AndroidNotificationDetails('nd_alerts', 'Network Doctor alerts',
         channelDescription: 'Serious network alerts (breach, internet/router down)',
         importance: Importance.high, priority: Priority.high),
     iOS: DarwinNotificationDetails(),
   );
-  await _plugin.show(
-      DateTime.now().millisecondsSinceEpoch ~/ 1000 & 0x7fffffff, title, body, details);
+  // payload = the alert text, so tapping can open the right alert (title|body).
+  await _plugin.show(id, title, body, details, payload: '$title\n$body');
 }
 
 /// Pull any alerts newer than [since] from the ntfy topic (poll mode). Returns the newest timestamp seen.
@@ -78,6 +113,54 @@ Future<int> _pollOnce(String topic, int since) async {
 class NotifyService {
   static StreamSubscription? _sub;
   static http.Client? _client;
+
+  /// The app sets this to be told (text payload) when a notification is tapped, so it can open the Alerts screen.
+  static void Function(String payload)? onTap;
+
+  /// Past notifications shown on this phone, newest first: each is {title, body, ts}. For the in-app history list.
+  static Future<List<Map<String, dynamic>>> history() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      return (p.getStringList(_historyKey) ?? <String>[])
+          .map((s) {
+            try {
+              return jsonDecode(s) as Map<String, dynamic>;
+            } catch (_) {
+              return <String, dynamic>{};
+            }
+          })
+          .where((m) => m.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<void> clearHistory() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove(_historyKey);
+    } catch (_) {}
+  }
+
+  /// If the app was opened by tapping a notification (cold start or background), return its payload once.
+  static Future<String?> takePendingTap() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final v = p.getString(_pendingTapKey);
+      if (v != null) await p.remove(_pendingTapKey);
+      // also check the launch-from-notification details for a true cold start
+      if (v == null) {
+        final d = await _plugin.getNotificationAppLaunchDetails();
+        if (d?.didNotificationLaunchApp ?? false) {
+          return d?.notificationResponse?.payload ?? '';
+        }
+      }
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Called once at startup and whenever the topic changes. Registers the background poller and, if the app is
   /// open, starts the live stream. Safe to call repeatedly.

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 
 import '../net/model.dart';
+import '../net/notify.dart';
 import '../net/pc_link.dart';
 import '../net/probe.dart';
 import '../net/telemetry.dart';
@@ -268,6 +269,19 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
   Timer? _ka;                  // keep-alive: a cheap /api/hello every 3s so the link never idles out
   bool _slowConnect = false;   // first connect is taking a while - show a hint + Retry instead of a bare spinner
   Timer? _slowTimer;
+  TabController? _tabs;        // captured from DefaultTabController so a notification tap can jump to Alerts
+  bool _wantAlerts = false;    // a notification was tapped - jump to the Alerts tab once the controller is ready
+
+  // Tapping a push notification should land on the Alerts tab, not just open the app on Home
+  // (Rakesh, 10 Dec: "clicked on a notification its only opening the app not the notified alert").
+  void _jumpToAlerts() {
+    _wantAlerts = true;
+    final c = _tabs;
+    if (c != null && c.index != 1) {
+      c.animateTo(1);
+      _wantAlerts = false;
+    }
+  }
 
   @override
   void initState() {
@@ -276,6 +290,12 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
     PcLink.current = widget.pc;
     _load();
     _startPolling();
+    // live tap (app already open) -> jump to Alerts
+    NotifyService.onTap = (_) { if (mounted) _jumpToAlerts(); };
+    // cold start: the app was launched by tapping a notification
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (await NotifyService.takePendingTap() != null && mounted) _jumpToAlerts();
+    });
     // If the very first connect is still spinning after 8s, stop showing a bare spinner and offer a Retry +
     // a hint - so the screen never sits on an endless "connecting" circle with no explanation (Rakesh, 24 Nov).
     _slowTimer = Timer(const Duration(seconds: 8), () {
@@ -296,6 +316,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
     _timer?.cancel();
     _ka?.cancel();
     _slowTimer?.cancel();
+    NotifyService.onTap = null;
     super.dispose();
   }
 
@@ -627,6 +648,12 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
       length: 6,
       child: Builder(builder: (ctx) {
         final ctl = DefaultTabController.of(ctx);
+        _tabs = ctl;
+        // a notification tap arrived before the controller existed - honour it now
+        if (_wantAlerts && ctl.index != 1) {
+          _wantAlerts = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) ctl.animateTo(1); });
+        }
         return AnimatedBuilder(
           animation: ctl,
           builder: (ctx, _) {
