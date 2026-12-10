@@ -519,7 +519,8 @@ def live_pcs(folder, now=None):
                                          "item": g.get("item", ""), "detail": g.get("detail", ""),
                                          # the fix/advice for this exact issue, so the merged Computers view shows
                                          # issue AND its fix together (Rakesh, 10 Dec)
-                                         "fix": g.get("what", ""), "title": g.get("title", "")})
+                                         "fix": g.get("what", ""), "title": g.get("title", ""),
+                                         "verdict": g.get("verdict", ""), "verdict_reason": g.get("verdict_reason", "")})
     # Breach/containment rows are the most important findings and must ALWAYS show in Live PCs, even though
     # rows_to_issues (the health-problem list) doesn't treat them as ordinary health items. Add them directly so
     # a contained/breached PC still shows Critical with its reason (and matches why it's flagged).

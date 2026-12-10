@@ -76,6 +76,36 @@ class Issues(unittest.TestCase):
         self.assertEqual(PH.rows_to_issues([]), [])
 
 
+class JudgeAlert(unittest.TestCase):
+    """Rakesh, 10 Dec: the app itself should decide if an alert is a genuine problem or a false alarm, with the
+    real reason - not leave it to Claude."""
+
+    def test_warm_nvme_is_a_false_alarm(self):
+        j = PH.judge_alert("disk_smart", "SAMSUNG", "running at 69 C; powered on 0 days")
+        self.assertEqual(j["verdict"], "likely_false")
+        self.assertIn("normally runs", j["reason"])
+
+    def test_real_disk_failures_are_genuine(self):
+        self.assertEqual(PH.judge_alert("disk_smart", "X", "3 unreadable sector(s)")["verdict"], "genuine")
+        self.assertEqual(PH.judge_alert("disk_smart", "X", "SSD life used 88%")["verdict"], "genuine")
+
+    def test_power_cuts_are_false_crashes_count_genuine(self):
+        self.assertEqual(PH.judge_alert("power_loss", "Power", "6 power-cut restart(s)")["verdict"], "likely_false")
+        self.assertEqual(PH.judge_alert("crashes", "Windows", "2 crash restart(s) and 3 blue screen(s)")["verdict"], "genuine")
+
+    def test_beaconing_program_is_genuine(self):
+        self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "calling out to the internet")["verdict"], "genuine")
+
+    def test_issues_carry_the_verdict(self):
+        import time
+        now = time.time()
+        rows = [{"t": now - 60, "pc": "RUBI", "kind": "disk_smart", "severity": "warning",
+                 "item": "SAMSUNG", "detail": "running at 68 C"}]
+        g = PH.rows_to_issues(rows, now=now)[0]
+        self.assertEqual(g["verdict"], "likely_false")
+        self.assertTrue(g["verdict_reason"])
+
+
 class SafeSummary(unittest.TestCase):
     def test_safe_matches_normal_on_good_rows(self):
         now = time.time()

@@ -1,3 +1,15 @@
+## Network Doctor 7.75
+
+### The app now tells you itself whether an alert is genuine or a false alarm
+
+Every PC-health issue now carries the app's own verdict - "GENUINE problem", "Likely FALSE alarm", or "Worth
+checking" - with the real reason in plain words, shown right under the issue in the PC window. You no longer have to
+guess (or ask) whether something is real: the app applies the engineering knowledge itself. For example a warm NVMe
+SSD (around 69 C) is labelled a likely false alarm because that temperature is normal, while unreadable sectors or
+high SSD wear are marked genuine; clean power-cut restarts are a false alarm, real crashes with blue screens are
+genuine; and a program calling out to the internet is a genuine breach. The alert is never hidden - it's just
+labelled so you know how seriously to take it at a glance.
+
 ## Network Doctor 7.74
 
 ### Fixed two false alarms, and "Fix" now shows the result for a solved issue

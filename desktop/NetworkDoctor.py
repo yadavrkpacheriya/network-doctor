@@ -81,7 +81,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.74"
+VERSION = "7.75"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1407,6 +1407,15 @@ class App(tk.Tk):
                 col = "#b91c1c" if sev == "CRITICAL" else "#b45309"
                 ttk.Label(box, text="[%s] %s" % (sev, head), foreground=col,
                           font=("Segoe UI", 10, "bold")).pack(anchor="w")
+                # The app's own verdict: is this genuine or a likely false alarm, and why (Rakesh, 10 Dec).
+                verdict = (x.get("verdict") or "")
+                if verdict:
+                    vlabel = {"genuine": "✔ GENUINE problem", "likely_false": "⚠ Likely FALSE alarm",
+                              "check": "• Worth checking"}.get(verdict, "")
+                    vcol = {"genuine": "#b91c1c", "likely_false": "#64748b", "check": "#b45309"}.get(verdict, "#334155")
+                    if vlabel:
+                        ttk.Label(box, text="%s - %s" % (vlabel, x.get("verdict_reason", "")), foreground=vcol,
+                                  wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
                 if x.get("detail"):
                     ttk.Label(box, text=x["detail"], foreground="#334155", wraplength=760, justify="left").pack(anchor="w", padx=(12, 0))
                 if x.get("fix"):

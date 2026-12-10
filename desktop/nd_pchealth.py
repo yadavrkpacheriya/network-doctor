@@ -185,7 +185,9 @@ def rows_to_issues(rows, now=None, stale_days=STALE_DAYS):
     out = []
     for g in by.values():
         title, what = _advice(g["kind"], g["item"], g["detail"])
-        out.append(dict(g, title=title, what=what, current=(now - g["last"]) <= stale_days * 86400))
+        j = judge_alert(g["kind"], g["item"], g["detail"])   # app decides: genuine / likely-false / check
+        out.append(dict(g, title=title, what=what, verdict=j["verdict"], verdict_reason=j["reason"],
+                        current=(now - g["last"]) <= stale_days * 86400))
     out.sort(key=lambda g: (not g["current"], SEV.get(g["sev"], 1), -g["last"]))
     return out
 
@@ -248,6 +250,75 @@ def job_state(issues, job, pc, asked_at=None):
         if g["pc"] == pc and g["kind"] == kind and g["last"] >= asked_at - 60:
             return "done"
     return "waiting"
+
+
+def judge_alert(kind, item, detail):
+    """Let the APP decide whether a PC-health alert is a GENUINE problem or a LIKELY FALSE alarm, and say WHY
+    (Rakesh, 10 Dec: the app should check the real reason itself, not me). Returns:
+        {"verdict": "genuine" | "likely_false" | "check", "reason": "<plain words>"}
+    This encodes the real-world knowledge an engineer would apply - e.g. a warm NVMe SSD is normal, a clean power
+    cut is not a PC crash - so an obviously-false alert is labelled instead of worrying the user. It is advisory:
+    it never hides the alert, it just tells the user how seriously to take it."""
+    import re
+    k = (kind or "").lower()
+    d = (detail or "").lower()
+
+    def num(pat, default=None):
+        m = re.search(pat, d)
+        try:
+            return float(m.group(1)) if m else default
+        except (TypeError, ValueError):
+            return default
+
+    # --- disks ---
+    if k in ("disk_smart", "disk_health"):
+        read_err = num(r"(\d+)\s+unreadable")
+        wear = num(r"life used\s+(\d+)")
+        temp = num(r"(\d+)\s*c\b")
+        if read_err and read_err > 0:
+            return {"verdict": "genuine", "reason": "The disk has unreadable sectors - a real, worsening failure. Rescue the data and replace it."}
+        if wear is not None and wear >= 80:
+            return {"verdict": "genuine", "reason": "The SSD has used %d%% of its write life - genuinely near end of life. Plan a replacement." % int(wear)}
+        if temp is not None and (read_err in (None, 0)) and wear in (None, 0):
+            if temp < 75:
+                return {"verdict": "likely_false", "reason": "This is only a temperature reading (%d C). An NVMe SSD normally runs 55-75 C under load - that is not a fault. The disk's wear and error counters are clean." % int(temp)}
+            return {"verdict": "check", "reason": "The disk is running hot (%d C) but has no wear or read errors yet. Improve airflow / check the fan; not failing today." % int(temp)}
+        return {"verdict": "check", "reason": "Watch this disk; the signs are mild."}
+
+    # --- restarts / crashes ---
+    if k in ("crashes", "power_loss"):
+        if k == "power_loss":
+            return {"verdict": "likely_false", "reason": "These restarts were clean power losses, not crashes - the PC hardware is fine. A UPS would stop the restarts."}
+        bsod = num(r"(\d+)\s+blue screen")
+        powercuts = num(r"(\d+)\s+of them were power cuts")
+        crashes = num(r"(\d+)\s+crash restart")
+        if bsod and bsod > 0:
+            return {"verdict": "genuine", "reason": "There are real blue screens - a genuine fault (usually memory, disk or heat). Run the memory test first."}
+        if powercuts and crashes in (None, 0):
+            return {"verdict": "likely_false", "reason": "All %d restarts were power cuts, not crashes - the PC is fine; the office power is dropping." % int(powercuts)}
+        if crashes and crashes >= 3:
+            return {"verdict": "genuine", "reason": "Several real (non-power-cut) crash restarts - worth checking memory and disk."}
+        return {"verdict": "check", "reason": "A few restarts; keep an eye on it."}
+
+    # --- security kinds: a live outside call is the strongest 'genuine' signal ---
+    if k in ("breach", "rogue_program", "fileless", "bad_parent", "beacon", "contained"):
+        if "calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d:
+            return {"verdict": "genuine", "reason": "This program is calling out to the internet - the strongest sign of a real breach. Quarantine and clean the PC."}
+        if "signed by microsoft" in d or "signed" in d:
+            return {"verdict": "likely_false", "reason": "A validly signed program is almost never a threat - likely a false match."}
+        return {"verdict": "check", "reason": "Suspicious but not confirmed calling out - look at what it is before acting."}
+
+    # --- disk space: a hard fact, always genuine ---
+    if k == "disk_space":
+        return {"verdict": "genuine", "reason": "Low free space is a measured fact, not a guess - clean up or add space."}
+
+    # housekeeping / notes are not problems
+    if k in ("auto_care", "auto_removed", "backup", "agent_update", "deep_scan", "undo",
+             "new_dest", "ram_module", "slow_startup"):
+        return {"verdict": "likely_false", "reason": "Informational - not a fault."}
+
+    # default: we can't auto-judge this kind; let the user look
+    return {"verdict": "check", "reason": "Review this one - the app can't automatically tell if it's genuine."}
 
 
 def alerts_for(issues):
