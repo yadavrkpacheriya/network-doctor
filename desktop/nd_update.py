@@ -93,6 +93,21 @@ def daily_due(last_check, now=None, hour=DAILY_HOUR):
     return (last_check or 0) < last_daily(now, hour)
 
 
+# Rakesh, 11 Dec: "update of agent is still too much slow". The once-a-day 15:00 check meant a fix released after
+# 15:00 only reached the IT PC the NEXT day, and agents only move after the IT PC app does - so fixes took a day+
+# to appear. Check HOURLY during office hours so a new release is picked up within ~1 h automatically, with no
+# button press. (The daily 15:00 check stays as a catch-all for a PC that was off, and is what reaches a PC outside
+# office hours on its next start.)
+UPDATE_INTERVAL = 3600  # seconds between automatic update checks (hourly)
+
+
+def interval_due(last_check, now=None, interval=UPDATE_INTERVAL):
+    """True when the last automatic check was more than `interval` seconds ago - an hourly top-up on the daily one
+    so a fix released any time of day reaches the PC within about an hour, not the next day."""
+    now = time.time() if now is None else now
+    return (now - (last_check or 0)) >= interval
+
+
 def is_frozen():
     return bool(getattr(sys, "frozen", False))
 

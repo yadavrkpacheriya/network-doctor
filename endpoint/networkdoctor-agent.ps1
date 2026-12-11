@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3160,8 +3160,25 @@ function Self-Heal {
         # go through wscript, (re)create it in the hidden form. "Task-IsHidden" reads the task's current action.
         Ensure-HiddenLauncher
         $bgLine = Agent-RunLine "background"
-        if (-not (Task-UsesHiddenLauncher $BgName))   { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
+        $wasOldVisibleTask = (-not (Task-UsesHiddenLauncher $BgName))
+        if ($wasOldVisibleTask) { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
         if (-not (Task-UsesHiddenLauncher $BootName)) { schtasks /Create /TN $BootName /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null }
+        # If the background task was still the OLD visible form, THIS running process was itself launched the old
+        # (window-flashing) way - upgrading the task alone does not stop the flashing, because this process keeps
+        # running with its visible console. Relaunch ONCE through the hidden launcher and let this copy go, so the
+        # flashing stops now rather than at the next reboot (Rakesh, 11 Dec: on 2.8.6 and still flickering). One-shot,
+        # guarded by a stamp so it can never loop.
+        if ($wasOldVisibleTask) {
+            $relaunchStamp = Join-Path $local "relaunched-hidden.txt"
+            if (-not (Test-Path -LiteralPath $relaunchStamp)) {
+                try { Set-Content -LiteralPath $relaunchStamp -Value (Get-Date).ToString("s") -Encoding ASCII } catch {}
+                try {
+                    Start-Process wscript.exe -ArgumentList '//B','//Nologo',"`"$LaunchVbs`"",'background' -WindowStyle Hidden -ErrorAction SilentlyContinue
+                    $mtx.ReleaseMutex()
+                    exit
+                } catch {}
+            }
+        }
         # Watchdog: run it hidden too (a bare "cmd /c watchdog.cmd" every 10 min flashed a window). Write a tiny
         # VBS that runs the watchdog with no window, and point the task at it.
         $wd = Join-Path $DST "watchdog.cmd"

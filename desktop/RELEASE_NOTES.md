@@ -1,6 +1,18 @@
-## Network Doctor 8.16
+## Network Doctor 8.17
 
-#### agent version 2.8.6
+#### agent version 2.8.7
+
+### Flickering fix that actually reaches the running agent + much faster updates
+
+Two things were keeping the flickering alive even on PCs already updated to the latest agent:
+
+- **The fix wasn't reaching the running agent.** The update made the agent start itself without a window, but a PC
+  already running kept its old window-flashing copy alive until the next restart. Now, the moment the agent sees it
+  was started the old way, it restarts itself the new hidden way immediately (once) — so the flickering stops right
+  away, no reboot needed.
+- **Updates were too slow.** The app only checked for a new version once a day (3 PM). It now checks every hour, so
+  a fix reaches the IT PC within about an hour of release — and the office PCs' agents follow within a couple of
+  minutes — instead of waiting until the next day. You can still press "Update" to check immediately.
 
 ### "Fix all" now really clears everything except a real breach/virus
 

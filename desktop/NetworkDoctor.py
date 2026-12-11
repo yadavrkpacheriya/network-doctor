@@ -83,7 +83,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.16"
+VERSION = "8.17"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4875,7 +4875,7 @@ class App(tk.Tk):
         try:
             if self.nav.current() == "home":
                 self.home.refresh()
-            if time.time() - getattr(self, "_upd_tick_t", 0) > 60:  # daily 15:00 update check
+            if time.time() - getattr(self, "_upd_tick_t", 0) > 60:  # hourly + daily-15:00 update check
                 self._upd_tick_t = time.time()
                 self._daily_update()
             if time.time() - getattr(self, "_self_inv_t", 0) > 86400:
@@ -10652,8 +10652,12 @@ class App(tk.Tk):
     UPDATE_EVERY = 6 * 3600  # (old) seconds between automatic checks - now once a day at 15:00, see _daily_update
 
     def _daily_update(self):
-        """Automatic update check every day at 15:00 (and at start-up when the PC was off at 15:00)."""
-        if self._update_mode(True) != "off" and U.daily_due(self._settings().get("last_check", 0)) \
+        """Automatic update check: hourly (so a fix reaches this PC within ~1 h of release, not the next day -
+        Rakesh, 11 Dec: updates too slow), plus the daily 15:00 catch-all for a PC that was off. Either being due
+        triggers a check."""
+        last = self._settings().get("last_check", 0)
+        due = U.daily_due(last) or U.interval_due(last)
+        if self._update_mode(True) != "off" and due \
                 and not getattr(self, "_checking", False) and time.time() - getattr(self, "_upd_fail_t", 0) > 1800:
             self.check_updates(True)
 

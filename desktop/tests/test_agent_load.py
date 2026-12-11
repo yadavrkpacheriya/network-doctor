@@ -133,6 +133,19 @@ class NoConsoleFlashFromTasks(unittest.TestCase):
         self.assertIn("Task To Run", fn)
         self.assertIn("wscript", fn)
 
+    def test_running_agent_relaunches_hidden_when_task_was_old(self):
+        # On a PC already running 2.8.6 that was launched by the OLD visible task, upgrading the task alone does not
+        # stop the flashing - the live process keeps its visible console. Self-Heal must relaunch ONCE through the
+        # hidden launcher and exit, guarded by a stamp so it can never loop (Rakesh, 11 Dec: on 2.8.6, still flickering).
+        heal = self.a[self.a.index("function Self-Heal"):]
+        heal = heal[:heal.index("function ", 10)]
+        self.assertIn("$wasOldVisibleTask", heal)
+        self.assertIn("relaunched-hidden.txt", heal)          # one-shot stamp
+        self.assertIn("Start-Process wscript.exe", heal)      # relaunch through the hidden launcher
+        # the relaunch is inside the "was old visible task" branch AND guarded by the stamp (no loop)
+        rb = heal[heal.index("$wasOldVisibleTask = "):]
+        self.assertIn("if (-not (Test-Path -LiteralPath $relaunchStamp))", rb)
+
 
 class LongRun(unittest.TestCase):
     def setUp(self):
