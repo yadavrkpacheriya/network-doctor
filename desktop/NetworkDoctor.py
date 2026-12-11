@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.95"
+VERSION = "7.96"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1036,6 +1036,32 @@ class App(tk.Tk):
         self.var_status.set("Fix all: %d fixed, %d false closed, %d need you." % (fixed, false_closed, needs_you))
         messagebox.showinfo(APP, "\n\n".join(parts) or "Nothing to do - all alerts are already handled.")
 
+    def _auto_close_false(self):
+        """Every 5 min, silently close any OPEN alert the app can see is a false alarm (warm-but-healthy disk, a
+        signed/known business program not calling out, a cloud 'beacon', power-cut restarts). This keeps the Alerts
+        list holding only REAL issues at all times, without the user ever pressing 'Fix all' (Rakesh, 11 Dec: it
+        should auto-fix most issues and remove them from the alert list, not just hide them behind a filter).
+        Runs on a worker thread; only touches status, never the network. New alerts are already filtered at source
+        by _record_alert_plain - this mops up the backlog raised before that filter, and anything re-raised."""
+        import nd_pchealth as _PH
+        try:
+            open_alerts = [x for x in self.alert_log.recent(3000) if x.get("status") == "open"]
+            closed = 0
+            for x in open_alerts:
+                try:
+                    r = AL.explain(x["text"], x.get("sev", "warning"), self.lip, self.gw, self.net)
+                    v = _PH.judge_alert(r.get("kind", ""), x.get("ip", ""), x["text"]).get("verdict", "")
+                except Exception:  # noqa: BLE001
+                    v = ""
+                if v == "likely_false":
+                    self.alert_log.set_status([x["id"]], "fixed", by="auto-closed: false alarm (app-judged)")
+                    closed += 1
+            if closed:
+                self.alert_log.save()
+                self.q.put(("call", self._refresh_alerts))
+        except Exception:  # noqa: BLE001 - a background mop-up must never crash the tick
+            pass
+
     def _tab_inventory(self):
         f = self.nav.page("inventory")
         self.tools._build_inventory(f)
@@ -1225,13 +1251,33 @@ class App(tk.Tk):
         self.livepcs_tv.bind("<<TreeviewSelect>>", self._livepcs_pick)
         self.livepcs_tv.bind("<Double-1>", self._livepcs_open_window)   # double-click: full PC window
         b = ttk.Frame(pv, padding=(2, 6)); pv.add(b, weight=2)
-        self.livepcs_detail = tk.Text(b, height=8, wrap="word", font=("Segoe UI", 9),
-                                      relief="flat", background="#f8fafc")
-        self.livepcs_detail.pack(fill="both", expand=True)
+        # The 'Fix this PC' action buttons MUST always be visible. Packing the detail text with expand=True first made
+        # it eat the whole pane and push the buttons off the bottom with no way to reach them (Rakesh, 11 Dec: "opened
+        # pc full options are not properly visible below the pc list and no scrolling"). So reserve the action row at
+        # the BOTTOM first (side="bottom"), inside its own horizontally-scrollable strip in case there are many
+        # buttons, THEN let the detail text fill whatever is left above it.
+        act_wrap = ttk.Frame(b)
+        act_wrap.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Label(act_wrap, text="Fix this PC:", font=("Segoe UI", 9, "bold")).pack(side="top", anchor="w")
+        act_canvas = tk.Canvas(act_wrap, height=40, highlightthickness=0, background=self.cget("background"))
+        act_hbar = ttk.Scrollbar(act_wrap, orient="horizontal", command=act_canvas.xview)
+        act_canvas.configure(xscrollcommand=act_hbar.set)
+        act_canvas.pack(side="top", fill="x")
+        act_hbar.pack(side="top", fill="x")
+        self.livepcs_actions = ttk.Frame(act_canvas)
+        act_canvas.create_window((0, 0), window=self.livepcs_actions, anchor="nw")
+        self.livepcs_actions.bind(
+            "<Configure>", lambda e, c=act_canvas: c.configure(scrollregion=c.bbox("all")))
+        detail_wrap = ttk.Frame(b)
+        detail_wrap.pack(side="top", fill="both", expand=True)
+        dsb = ttk.Scrollbar(detail_wrap, orient="vertical")
+        self.livepcs_detail = tk.Text(detail_wrap, height=8, wrap="word", font=("Segoe UI", 9),
+                                      relief="flat", background="#f8fafc", yscrollcommand=dsb.set)
+        dsb.config(command=self.livepcs_detail.yview)
+        dsb.pack(side="right", fill="y")
+        self.livepcs_detail.pack(side="left", fill="both", expand=True)
         self.livepcs_detail.insert("1.0", "Select a PC to see its latest findings.")
         self.livepcs_detail.configure(state="disabled")
-        self.livepcs_actions = ttk.Frame(b)
-        self.livepcs_actions.pack(fill="x", pady=(4, 0))
         self._livepcs_rows = {}
         self._livepcs_refresh()
         if not getattr(self, "_livepcs_auto_on", False):
@@ -1393,32 +1439,31 @@ class App(tk.Tk):
         d.insert("1.0", "\n".join(lines))
         d.configure(state="disabled")
         pc = r["pc"]
-        ttk.Button(self.livepcs_actions, text="Quick scan this PC",
-                   command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
-        ttk.Button(self.livepcs_actions, text="Full scan this PC",
-                   command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
-        # A second row: the fix buttons Rakesh asked for (2.4.0) - single fixes plus "Fix everything on this PC".
-        fixrow = ttk.Frame(self.livepcs_actions.master)
-        fixrow.pack(fill="x", pady=(4, 0))
-        ttk.Label(fixrow, text="Fix this PC:", foreground="#334155").pack(side="left", padx=(0, 6))
+        # Every per-PC button goes into the one scrollable action strip (self.livepcs_actions, inside the horizontal
+        # canvas) in a SINGLE row, so none of them is ever pushed off the bottom and the row scrolls sideways if it
+        # is wider than the pane (Rakesh, 11 Dec: options below the PC list were cut off with no scrolling). The
+        # strip's own "Fix this PC:" label is drawn once above it, so it is not repeated here.
+        a = self.livepcs_actions
+        ttk.Button(a, text="Quick scan",
+                   command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 4))
+        ttk.Button(a, text="Full scan",
+                   command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 10))
         for label, job in (("Free CPU/RAM", "fix-cpuram"), ("Free & check disk", "fix-disk"),
                            ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
                            ("Blue-screen repair", "fix-crash")):
-            ttk.Button(fixrow, text=label,
+            ttk.Button(a, text=label,
                        command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
-        ttk.Button(fixrow, text="Fix everything on this PC",
-                   command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 0))
-        # Browser history + app usage for this PC (2.5.0): what ran (CPU/RAM/time) and what was visited, with a
-        # work vs non-work split - to find hang/CPU/RAM causes and gauge productivity (Rakesh, 9 Dec).
-        ttk.Button(fixrow, text="History & usage",
-                   command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(8, 0))
+        ttk.Button(a, text="Fix everything on this PC",
+                   command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 4))
+        ttk.Button(a, text="History & usage",
+                   command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 4))
         if r.get("contained"):
-            ttk.Button(self.livepcs_actions, text="Undo - full internet",
-                       command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(0, 6))
-            ttk.Button(self.livepcs_actions, text="Limited - block only the bad address",
-                       command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=6)
-            ttk.Button(self.livepcs_actions, text="Turn off auto-protect here",
-                       command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=6)
+            ttk.Button(a, text="Undo - full internet",
+                       command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(10, 4))
+            ttk.Button(a, text="Limited - block only the bad address",
+                       command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=4)
+            ttk.Button(a, text="Turn off auto-protect here",
+                       command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=4)
 
     # Map an issue's kind to the one fix command that resolves it, so each issue can carry its own single-fix
     # button in the per-PC window (Rakesh, 10 Dec: "single fix and all-fix at once, clickable").
@@ -2265,6 +2310,10 @@ class App(tk.Tk):
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
         ttk.Button(top, text="Run root cause analysis", style="Big.TButton", command=self.run_rca).pack(side="left")
+        # Rakesh, 11 Dec: "root cause do not have fix option till now". The fixer lives here now - one button auto-fixes
+        # every safe alert, closes the false ones, and leaves only the real ones (same engine as the Alerts tab).
+        ttk.Button(top, text="Fix everything now", style="Big.TButton",
+                   command=self.fix_all_alerts).pack(side="left", padx=6)
         ttk.Button(top, text="Fixer summary & patterns", command=self.run_fix_summary).pack(side="left", padx=6)
         ttk.Button(top, text="Full screen", command=self._rca_fullscreen).pack(side="right")
         ttk.Label(top, text="Combines the scan, live monitor, router log and traffic, PLUS what the auto-fixer has "
@@ -4446,6 +4495,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pch_t", 0) > 120:        # what the agents found on the office PCs
                 self._pch_t = time.time()
                 threading.Thread(target=self._pchealth_check, daemon=True).start()
+            if time.time() - getattr(self, "_falsesweep_t", 0) > 300:  # every 5 min: auto-close alerts the app can
+                self._falsesweep_t = time.time()                       # see are false alarms, so the list only ever
+                threading.Thread(target=self._auto_close_false, daemon=True).start()  # holds REAL issues (Rakesh 11Dec)
             if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed
                 self._brain_t = time.time()                           # threats into one office-wide brain and
                 threading.Thread(target=self._brain_publish, daemon=True).start()  # publish it for the agents

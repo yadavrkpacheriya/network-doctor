@@ -1,3 +1,23 @@
+## Network Doctor 7.96
+
+### The fixer now clears false alarms by itself, and Root cause has a Fix button
+
+Four things you reported, fixed together:
+
+- **"100+ issues" that were really normal apps are gone.** Alerts like "a program is hiding - OneDrive / WPS /
+  Tally / Office / Chrome" are now recognised as everyday business/Windows programs and marked false - unless the
+  program is actually calling an unknown outside address or is a known-bad one. So the big pile shrinks to the few
+  REAL issues, and the "N REAL issues need you" count now matches what the list shows.
+- **The app auto-closes false alarms every 5 minutes** - you no longer have to press "Fix all" to clear them. The
+  Alerts list holds only real issues at all times; the false ones move to "Fixed" on their own.
+- **Root cause now has a "Fix everything now" button** - one click auto-fixes every safe alert, closes the false
+  ones, and leaves only the ones that need you. Breach / slow-PC / score alerts now open the right PC with its own
+  fix, instead of a dead-end "Open Root cause".
+- **The "Fix this PC" buttons under the computer list are no longer cut off.** They sit in one strip that scrolls
+  sideways, and the findings text above it scrolls on its own - everything stays reachable.
+
+---
+
 ## Network Doctor 7.95
 
 ### Fixed the release build (was stuck on 7.88)

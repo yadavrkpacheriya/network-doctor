@@ -580,3 +580,25 @@ class L2tpVpnSetupIsSafeAndReversible(unittest.TestCase):
     def test_public_ip_prefers_the_pppoe_wan_address(self):
         r = self._router()
         self.assertEqual(r.public_ip(), "103.42.10.5")   # the public PPPoE address, not the LAN 192.168.0.1
+
+
+class BreachAndSlowRouteToFixNotRootCause(unittest.TestCase):
+    """11 Dec (Rakesh: 'root cause do not have fix option till now'). A scored breach, a 'Possible breach' finding
+    and a 'PC is slow' alert must open the right PC with its own Fix button (livepcs), not the empty Root cause tab."""
+
+    def test_possible_breach_routes_to_livepcs(self):
+        r = AL.recipe("RAHUL-ACCOUNTS: Possible breach find.exe score 13 is calling out to 46.8.127.244")
+        self.assertEqual(r["app"][1], "livepcs")
+        self.assertEqual(r["prio"], 1)            # calling out -> P1
+
+    def test_scored_office_breach_routes_to_livepcs(self):
+        r = AL.recipe("PLANT-HEAD: Possible breach OfficeClickToRun.exe score 6")
+        self.assertEqual(r["app"][1], "livepcs")
+
+    def test_pc_slow_routes_to_livepcs(self):
+        r = AL.recipe("RAHUL-ACCOUNTS: PC is slow")
+        self.assertEqual(r["app"][1], "livepcs")
+
+    def test_no_breach_or_slow_alert_falls_to_rca_blindly(self):
+        # a generic unknown still falls through to Root cause - but breach/slow no longer do.
+        self.assertEqual(AL.recipe("Something nobody has a recipe for")["app"][1], "rca")

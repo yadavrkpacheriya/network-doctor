@@ -427,3 +427,42 @@ class OrphanedPersistenceIsCleaned(unittest.TestCase):
         self.assertIn("Remove-ItemProperty", d)                       # orphan Run keys removed
         self.assertIn("Unregister-ScheduledTask", d)                  # orphan tasks removed
         self.assertIn("sc.exe delete", d)                             # orphan services removed
+
+
+class BusinessProgramsAreFalse(unittest.TestCase):
+    """11 Dec (Rakesh: 100+ 'a program is hiding - OneDrive/WPS/Tally/Office/Chrome' alerts buried the 4 real ones).
+    A known business/Windows program in its normal install folder, NOT calling out and NOT confirmed-bad, is a false
+    match - judge it likely_false so the auto-close sweep clears it and the REAL-count matches the list."""
+    import nd_pchealth as _PH
+
+    def v(self, detail, item=""):
+        return self._PH.judge_alert("rogue_program", item, detail)["verdict"]
+
+    def test_known_apps_in_program_files_are_false(self):
+        for d in (
+            r"A program is hiding on this PC - OneDrive.exe (C:\Program Files\Microsoft OneDrive\OneDrive.exe)",
+            r"A program is hiding on this PC - wps.exe (C:\Program Files\WPS Office\wps.exe)",
+            r"A program is hiding on this PC - tally.exe (C:\Program Files\TallyPrime\tally.exe)",
+            r"PLANT-HEAD: Possible breach OfficeClickToRun.exe score 6",
+            r"A program is hiding on this PC - chrome.exe (C:\Program Files\Google\Chrome\Application\chrome.exe)",
+        ):
+            self.assertEqual(self.v(d), "likely_false", d)
+
+    def test_real_system_exe_in_system32_is_false(self):
+        self.assertEqual(self.v(r"A program is hiding on this PC - svchost.exe (C:\Windows\System32\svchost.exe)"),
+                         "likely_false")
+
+    def test_calling_out_wins_over_safe_name(self):
+        # find.exe is a real BoltDownloader on RAHUL-ACCOUNTS - a genuine outbound call must stay genuine.
+        self.assertEqual(self.v("RAHUL-ACCOUNTS: Possible breach find.exe score 13 is calling out to 46.8.127.244"),
+                         "genuine")
+
+    def test_fake_name_in_temp_is_not_dismissed(self):
+        # a fake "svchosts.exe" in AppData\Temp must NOT be auto-dismissed just because the name resembles svchost.
+        self.assertNotEqual(
+            self.v(r"A program is hiding on this PC - svchosts.exe (C:\Users\x\AppData\Local\Temp\svchosts.exe)"),
+            "likely_false")
+
+    def test_unknown_in_programdata_is_surfaced(self):
+        self.assertNotEqual(self.v(r"A program is hiding on this PC - zzq.exe (C:\ProgramData\zzq.exe)"),
+                            "likely_false")

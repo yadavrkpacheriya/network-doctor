@@ -859,6 +859,32 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "Well-known cloud/DNS address: ignore. Obscure address: find the program and Quarantine it."],
                     app=("Open this PC", "livepcs"))
 
+    # "Possible breach: <program> (score N) is calling out / was found" - the agent's scored rogue finding. This
+    # IS a real, actionable security item with a fix on the PC, so route it to Computers (its 'Fix this now' /
+    # Quarantine), NOT the empty Root cause tab (Rakesh, 11 Dec: "root cause do not have fix option"). A high score
+    # or "calling out" is genuine; a low-score signed app is a likely-false match the Computers screen marks.
+    if "possible breach" in low or ("score" in low and ("calling" in low or "breach" in low or ".exe" in low)):
+        return _fix(1 if ("calling" in low or "score 1" in low or "score 2" in low or "high" in low) else 2,
+                    "rogue_program", t[:80],
+                    "A scored security finding on this PC. A high score or one calling an unknown outside address is "
+                    "a real threat; a low-score signed business app (Office, WPS, Tally) is a false match.",
+                    "Open Computers, pick this PC, and use 'Fix this now' (or Quarantine if it is calling out) on "
+                    "this finding. Press 'Fix all alerts' to clear every false match in one go.",
+                    ["Open Computers > this PC > the finding shows its verdict (REAL / likely FALSE) and its fix.",
+                     "Calling an unknown address or high score: use Quarantine, then change passwords typed on it.",
+                     "Low score + signed business app: it is a false match - safe to ignore / close."],
+                    app=("Open this PC", "livepcs"))
+    if " is slow" in low or "pc is slow" in low or "running slow" in low or "high cpu" in low or "high memory" in low:
+        return _fix(2, "slow_pc", t[:80],
+                    "This PC is running slow - usually one heavy program, low free disk, or too many startup apps. "
+                    "Rarely, a hidden program eating CPU points at the same breach the security findings would show.",
+                    "Open Computers > this PC to see what is using the CPU/RAM and the top startup apps, and end or "
+                    "disable the heavy one from there. Also check its security findings for anything calling out.",
+                    ["Open Computers > this PC > see top CPU/RAM users and startup apps.",
+                     "End or uninstall the heavy program; disable unneeded startup apps.",
+                     "Check this PC's security findings too - a hidden miner can show up only as 'slow'."],
+                    app=("Open this PC", "livepcs"))
+
     prio = SEV_PRIO.get(sev, 3)
     return _fix(prio, "other", t[:80], "See the root-cause analysis for the details.",
                 "Open Root cause for the most likely cause and its fix.",

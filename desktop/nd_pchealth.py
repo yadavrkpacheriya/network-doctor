@@ -296,6 +296,56 @@ def _is_well_known_cloud(text):
     return False
 
 
+# Programs the office runs every day. A "a program is hiding" finding naming one of these, with no outbound call and
+# no confirmed-bad marker, is a false match on a legitimate business/OS app - not a breach (Rakesh, 11 Dec: 100+
+# "a program is hiding - OneDrive/WPS/Tally/Office/Chrome" alerts, all normal apps, burying the 4 real issues).
+_SAFE_PROG_NAMES = (
+    "onedrive", "wps", "wpscloudsvr", "wpscenter", "ksomisc", "et.exe", "wpp.exe", "wps.exe",
+    "tally", "tallyupdate", "tallygateserver",
+    "winword", "excel", "powerpnt", "outlook", "msaccess", "onenote", "officeclicktorun", "clicktorun",
+    "ms-teams", "teams", "msedge", "msedgewebview2", "chrome", "firefox", "brave", "iexplore",
+    "explorer", "svchost", "dllhost", "taskhostw", "runtimebroker", "sihost", "searchapp", "searchhost",
+    "ctfmon", "conhost", "fontdrvhost", "dwm", "lsass", "csrss", "wininit", "services", "spoolsv",
+    "securityhealthservice", "securityhealthsystray", "msmpeng", "nissrv", "mpcmdrun",
+    "acronis", "truimage", "anydesk", "teamviewer", "ultraviewer", "zoom", "whatsapp",
+    "adobe", "acrobat", "acrord32", "reader", "notepad", "mspaint", "calc", "winrar", "7zg", "7zfm",
+    "googledrivefs", "backupandsync", "gupdate", "googleupdate", "setup.exe",
+)
+# Standard install locations. A program living here, with no outbound call and no confirmed marker, is almost
+# certainly legitimate - malware hides in user temp/appdata/programdata roots, not in Program Files or Windows.
+_SAFE_PROG_PATHS = (
+    "c:\\program files", "c:\\windows\\system32", "c:\\windows\\syswow64",
+    "\\program files\\", "\\windows\\system32\\", "\\windows\\syswow64\\",
+)
+
+
+# Malware hides HERE - a user-writable temp/appdata/programdata root. A program running from one of these is NOT
+# safe even if its name copies a Windows one (e.g. a fake "svchosts.exe" in \AppData\Local\Temp).
+_UNSAFE_PROG_PATHS = (
+    "\\appdata\\", "\\local\\temp\\", "\\temp\\", "\\programdata\\", "\\users\\public\\", "\\downloads\\",
+    "\\roaming\\", "\\recycle", "\\windows\\temp\\", "\\$recycle",
+)
+
+
+def _is_safe_program(text):
+    """True if an 'a program is hiding' finding names a known business/OS program running from a standard install
+    path (Program Files / Windows\\System32). Advisory only - overridden by a real outbound call or a confirmed-bad
+    marker in the caller. A program running from a user temp/appdata/programdata folder is NEVER treated as safe,
+    even if its name copies a Windows one (fake 'svchosts.exe' in \\AppData) - that is exactly where malware hides."""
+    import re
+    t = (text or "").lower()
+    if any(p in t for p in _UNSAFE_PROG_PATHS):
+        return False
+    # whole-word name match: "svchost" must not match "svchosts"; match foo, foo.exe, \foo, - foo, name at end.
+    for n in _SAFE_PROG_NAMES:
+        nm = re.escape(n[:-4] if n.endswith(".exe") else n)
+        if re.search(r"(?:^|[\s\\/\-(])%s(?:\.exe)?(?:$|[\s\\/)\],])" % nm, t):
+            return True
+    if any(p in t for p in _SAFE_PROG_PATHS):
+        return True
+    return False
+
+
 def mass_signature(kind, item):
     """A fleet-wide fingerprint for an alert, used to spot the SAME signal firing on many PCs at once (which means
     an environmental false alarm, not many real breaches). Only security/health kinds that can realistically be
@@ -404,8 +454,17 @@ def judge_alert(kind, item, detail):
                         "if that shell were running hidden or downloaded code, which this is not."}
         if "signed by microsoft" in d or "validly signed" in d or "signed program" in d:
             return {"verdict": "likely_false", "reason": "A validly signed program is almost never a threat - likely a false match."}
-        if ("calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d
-                or "talks to" in d or "connecting to" in d):
+        # A real outbound call, or an explicitly confirmed-bad finding, always wins over the safe-program list below.
+        calling = ("calling" in d or "internet" in d or "beacon" in d or "phone-home" in d or "outside" in d
+                   or "talks to" in d or "connecting to" in d)
+        confirmed = ("confirmed" in d or "known bad" in d or "boltdownloader" in d or "virtucontainer" in d
+                     or "score 1" in d or "score 2" in d or "score 9" in d or "high risk" in d)  # high-score / named-bad
+        if not calling and not confirmed and _is_safe_program(blob):
+            return {"verdict": "likely_false", "reason": "This is a known business / Windows program (Office, "
+                    "OneDrive, WPS, Tally, Chrome, Acronis and the like) in its normal install folder, not calling "
+                    "out - a false match, not a hidden threat. A real threat runs from a temp/appdata folder and "
+                    "calls an outside address."}
+        if calling:
             return {"verdict": "genuine", "reason": "This program is calling out to an unknown outside address - the strongest sign of a real breach. Quarantine and clean the PC."}
         return {"verdict": "check", "reason": "Suspicious but not confirmed calling out - look at what it is before acting."}
 
