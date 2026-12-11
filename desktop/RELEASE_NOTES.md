@@ -1,5 +1,4 @@
-<<<<<<< HEAD
-## Network Doctor 8.17 (PC agent 2.8.7)
+## Network Doctor 8.18 (PC agent 2.8.8)
 
 - **Real PC problems now repair themselves.** When an office PC reports a disk or SSD error, or malware / a rogue
   program, Network Doctor now sends that PC's agent the repair on its own, at most once a day per PC, and writes
@@ -15,12 +14,9 @@
     someone's work. Set `auto_pc_fix` to false in settings.json to turn automatic repairs off.
 - **Fixed:** the disk repair started `chkdsk /f /r /x` straight away on a data drive (for example D:), which
   force-dismounted it and cut off files open on it. It now only marks the drive for Windows' check at the next
-  restart (agent 2.8.7, also in "Fix my PC").
+  restart (agent 2.8.8, also in "Fix my PC").
 
-## Network Doctor 8.16
-=======
 ## Network Doctor 8.17
->>>>>>> origin/main
 
 #### agent version 2.8.7
 
