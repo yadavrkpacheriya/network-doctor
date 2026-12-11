@@ -363,7 +363,10 @@ class CloudBeaconFalsePositives(unittest.TestCase):
         self.assertEqual(v, "likely_false")
 
     def test_obscure_c2_address_stays_genuine(self):
-        self.assertEqual(PH.judge_alert("beacon", "46.8.127.244", "keeps connecting phone-home")["verdict"], "genuine")
+        # a bare address on a rhythm, with no program tied to it, is a lead ("check"), not a confirmed breach
+        self.assertEqual(PH.judge_alert("beacon", "46.8.127.244", "keeps connecting phone-home")["verdict"], "check")
+        self.assertEqual(PH.judge_alert("beacon", "find.exe", "keeps calling the internet beacon phone-home")["verdict"], "genuine")
+        self.assertEqual(PH.judge_alert("beacon", "46.8.127.244", "confirmed BoltDownloader phone-home")["verdict"], "genuine")
         self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "talks to 46.8.127.244 [score 13]")["verdict"], "genuine")
 
 
