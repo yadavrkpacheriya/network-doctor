@@ -109,15 +109,27 @@ class AgentActivityAndScreen(unittest.TestCase):
         # Rakesh, 11 Dec: the user must not be able to see or delete the screenshots / monitoring logs - they live
         # on the IT PC only, never on the user's own machine.
         cap = self.A[self.A.index("function Capture-Screen"):self.A.index("function Write-SelfReport")]
-        # the shot is written straight to the central share, and dropped (never kept local) when the share is down
+        start = self.A.index('if ($Mode -eq "shot")')
+        shot = self.A[start:self.A.index("\n}\n", start)]
+        # 2.9.0: taken in the user's session (a SYSTEM service only sees a blank screen), encoded in memory there,
+        # passed over a local pipe, and sent to the IT PC over the LAN port (or the share) - never saved locally
+        self.assertIn("MemoryStream", shot)
+        self.assertIn("NamedPipeClientStream", shot)
+        for bad in ("WriteAllBytes", "Out-File", "Set-Content", "Join-Path"):
+            self.assertNotIn(bad, shot)
+        self.assertIn("NamedPipeServerStream", cap)
+        self.assertIn("Post-Private", cap)
         self.assertIn("Join-Path $Central", cap)
-        self.assertIn("MemoryStream", cap)                 # encoded in memory, no local file
         self.assertNotIn("foreach ($d in (Dirs))", cap)    # must NOT fan out to $local
+        self.assertNotIn("Join-Path $local", cap)
         self.assertIn("function Append-Central", self.A)
-        # the per-minute activity timeline uses the central-only writer
+        # the per-minute activity timeline uses the IT-PC-only writer, which keeps rows in memory, never on disk
         samp = self.A[self.A.index("function Sample-Activity"):self.A.index("function Capture-Screen")]
-        self.assertIn("Append-Central", samp)
+        self.assertIn("Append-Private", samp)
         self.assertNotIn("Append $logName", samp)
+        ap = self.A[self.A.index("function Append-Private"):self.A.index("function Post-Private")]
+        self.assertNotIn("$local", ap)
+        self.assertNotIn("Set-Content", ap)
 
 
 class FixerPatternEngine(unittest.TestCase):

@@ -729,9 +729,10 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
                   MaterialBanner(
                     backgroundColor: Colors.indigo.shade50,
                     leading: const Icon(Icons.backup, color: Colors.indigo),
+                    // dark text: the theme's light text was unreadable on this light background (11 Dec)
                     content: const Text('Standby mode — your main office PC is off, so a backup PC is answering. '
                         'You can see everything and run scans / quarantine. Router changes and deep fixes need the '
-                        'main PC back on.'),
+                        'main PC back on.', style: TextStyle(color: Colors.black87)),
                     actions: [TextButton(onPressed: _load, child: const Text('Refresh'))],
                   ),
                 // Showing the last data this phone saw because nothing is reachable right now (PC off, no
@@ -742,8 +743,11 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
                     leading: const Icon(Icons.history, color: Colors.brown),
                     content: Text('Last-known data' +
                         (((s['_cached_at'] ?? '') as String).isNotEmpty ? ' from ${_ago(s['_cached_at'] as String)}' : '') +
-                        ' - the office PC is not reachable now. Turn on remote access on the PC, or reconnect.'),
-                    actions: [TextButton(onPressed: _load, child: const Text('Try now'))],
+                        ' - the office PC is not reachable now. Turn on remote access on the PC, or reconnect.',
+                        // Rakesh's screenshot, 11 Dec: light text on this amber banner could not be read.
+                        style: const TextStyle(color: Colors.black87)),
+                    actions: [TextButton(onPressed: _load,
+                        child: const Text('Try now', style: TextStyle(color: Colors.brown)))],
                   ),
                 if (s != null && s['scanning'] == true) LinearProgressIndicator(color: col),
                 Expanded(

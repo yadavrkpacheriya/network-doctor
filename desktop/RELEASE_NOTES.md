@@ -1,3 +1,33 @@
+## Network Doctor 8.20
+
+#### agent version 2.9.0 · phone 1.82.1
+
+### Lighter agents, screenshots that reach you, real firewall and antivirus checks, no more repeat login alerts
+
+- **The agent no longer slows the PC.** It used to ask Windows' WMI for USB drives every 3 seconds, ask the IT PC
+  for jobs about ten times a minute, and re-check every running program's signature every 5 minutes. Now: USB
+  drives are read without WMI, all jobs come in one request a minute, signatures and address look-ups are
+  remembered, and the deep start-up/persistence scan runs every 30 minutes instead of 5.
+- **Screenshots now reach the IT PC and the phone.** They were taken in the background service, where Windows
+  only gives a blank screen, and sent only to the shared folder that never worked here. The agent now takes the
+  screenshot in the signed-in user's session and sends it over the app's network port, together with the day
+  timeline and browsing log. All of them are kept only in the IT PC's owner-only private folder.
+- **Firewall and antivirus are really checked, every hour.** Defender's real-time, behaviour and download
+  protection, virus definition age, threats found but not cleaned, adware blocking, risky exclusions, every
+  firewall profile, old SMBv1 sharing, UAC and the last Windows update. Each gap shows on the PC and the app
+  repairs it once a day. **Security** now also updates definitions, turns on cloud and adware protection, sends
+  uncleaned threats to Defender's quarantine (restorable) and keeps scans light on the CPU. The old settings are
+  saved first: **Undo security** in the PC's window puts them back.
+- **Cleared failed-login alerts stay cleared.** The cleared list was kept only in memory and only by two buttons,
+  so a restart (the hourly update), a phone clear or Fix all brought the same old attempt back. A new attempt
+  still alerts.
+- **No more flickering pop-ups.** Alerts raised together show in one refresh, the same alert pops at most once in
+  30 minutes, and no console window flashes when the app runs a Windows tool.
+- **Two PC health checks that never ran now work** (driver problems and low disk space), and the phone's
+  "last-known data" banner is readable.
+
+---
+
 ## Network Doctor 8.19
 
 #### agent version 2.8.9

@@ -907,6 +907,7 @@ class AlertLog:
         self.path, self.keep = path, keep
         self.lock = threading.Lock()
         self.items = []
+        self.on_close = None          # app hook: called with each alert the user closes or clears (8.20)
         try:
             with open(path, encoding="utf-8") as f:
                 self.items = [x for x in json.load(f) if isinstance(x, dict)][-keep:]
@@ -940,9 +941,19 @@ class AlertLog:
         """Remove every alert at once (the 'reset all alerts' action)."""
         with self.lock:
             n = len(self.items)
+            gone = self.items
             self.items = []
+        self._closed(gone)
         self.save()
         return n
+
+    def _closed(self, xs):
+        if self.on_close:
+            for x in xs:
+                try:
+                    self.on_close(x)
+                except Exception:  # noqa: BLE001 - a hook must never break clearing
+                    pass
 
     def save(self):
         try:
@@ -1027,12 +1038,16 @@ class AlertLog:
         return n
 
     def set_status(self, ids, status, by="you"):
+        done = []
         with self.lock:
             for x in self.items:
                 if x["id"] in ids:
                     x["status"] = status
                     x["fixed_t"] = time.time() if status == "fixed" else None
                     x["fixed_by"] = by if status == "fixed" else ""
+                    if status != "open":
+                        done.append(x)
+        self._closed(done)
 
     def get(self, aid):
         return next((x for x in self.items if x["id"] == aid), None)

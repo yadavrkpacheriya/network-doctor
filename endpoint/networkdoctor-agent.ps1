@@ -5,9 +5,9 @@
 #                       Network Doctor PC is off, and copy it to the share when the share is back
 # It sends only to the IT PC: its shared folder and (since 1.5.0) the Network Doctor app's own LAN port, for
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
-param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
+param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -19,6 +19,63 @@ $MinCopyKB = 1
 
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference    = "SilentlyContinue"
+
+# ================================ SCREENSHOT HELPER (-Mode shot) ================================
+# Rakesh, 11 Dec: "I can't see screenshot in my phone till now". The background agent runs as SYSTEM in session 0,
+# which has no desktop: a screen copy taken there is blank and the window title is empty, so no screenshot ever
+# existed. The picture has to be taken INSIDE the signed-in user's session. The SYSTEM agent starts this mode there
+# through the "NetworkDoctor Screen" task (runs as the logged-on user, hidden), and this copy hands the picture
+# straight back over a local named pipe. Nothing is written to the user's disk, and nothing is compiled (no flicker).
+if ($Mode -eq "shot") {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $app = ""; $title = ""
+        try {
+            Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+            Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue
+            $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+            $root = [System.Windows.Automation.AutomationElement]::RootElement
+            $walk = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $win = $el
+            for ($i = 0; $win -and $i -lt 30; $i++) {          # climb to the top-level window: its name is the title
+                $up = $walk.GetParent($win)
+                if (-not $up -or $up -eq $root) { break }
+                $win = $up
+            }
+            if ($win) {
+                $title = "$($win.Current.Name)"
+                if ($win.Current.ProcessId) { $app = (Get-Process -Id $win.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName }
+            }
+        } catch {}
+        $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        if (-not $b -or $b.Width -le 0) { exit }
+        $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
+        $scale = [math]::Min(1.0, 1280.0 / $b.Width)
+        $w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
+        $small = New-Object System.Drawing.Bitmap $w, $h
+        $g2 = [System.Drawing.Graphics]::FromImage($small); $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
+        $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $bytes = $null
+        foreach ($q in @(55, 40, 28)) {                          # the IT PC takes pieces up to 512 KB
+            $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+            $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]$q)
+            $ms = New-Object System.IO.MemoryStream
+            $small.Save($ms, $enc, $ep); $bytes = $ms.ToArray(); $ms.Dispose()
+            if ($bytes.Length -le 480KB) { break }
+        }
+        $small.Dispose()
+        $hdr = [System.Text.Encoding]::UTF8.GetBytes((($app -replace "[`t`r`n]", " ") + "`t" + ($title -replace "[`t`r`n]", " ")))
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", "NetworkDoctorShot", [System.IO.Pipes.PipeDirection]::Out)
+        $pipe.Connect(8000)
+        $bw = New-Object System.IO.BinaryWriter($pipe)
+        $bw.Write([int]$hdr.Length); $bw.Write($hdr); $bw.Write([int]$bytes.Length); $bw.Write($bytes); $bw.Flush()
+        $pipe.Dispose()
+    } catch {}
+    exit
+}
 $pc    = $env:COMPUTERNAME
 $user  = $env:USERNAME
 $local = Join-Path $env:ProgramData "NetworkDoctor\agent"
@@ -274,7 +331,7 @@ function Get-PcHealth {
             31 { "Windows cannot load its driver (code 31)" }
             default { "not working (code $code)" }
         }
-        Health-Row "driver" (if ($code -eq 28) { "warning" } else { "warning" }) $d.FriendlyName `
+        Health-Row "driver" "warning" $d.FriendlyName `   # 2.9.0: was "(if ...)", which PowerShell cannot run as an argument - the row was never sent
                    "$what - class $($d.Class)"
         $found++
     }
@@ -284,7 +341,7 @@ function Get-PcHealth {
         $pct = [math]::Round(100 * $v.FreeSpace / $v.Size)
         $gb = [math]::Round($v.FreeSpace / 1GB, 1)
         if ($pct -le 10) {
-            Health-Row "disk_space" (if ($pct -le 5) { "critical" } else { "warning" }) $v.DeviceID `
+            Health-Row "disk_space" $(if ($pct -le 5) { "critical" } else { "warning" }) $v.DeviceID `   # 2.9.0: $(...), not (...)
                        "only $gb GB free ($pct% of the drive)"
             $found++
         }
@@ -325,6 +382,7 @@ function Get-PcHealth {
     $found += $bad
     $found += Backup-Check
     $found += Slow-Cause
+    try { $found += Security-Check } catch {}
     if ($bad -and $asSystem) { Evacuate-Data }      # a disk in trouble: get the files off it now, not later
     return $found
 }
@@ -659,6 +717,37 @@ function Is-HostingProvider($ip) {
     return $false
 }
 
+# 2.9.0 (Rakesh, 11 Dec: "the app is itself making PC slow"). Scan-Rogue runs every 5 minutes and checked the
+# maker's signature of EVERY running program each time (a catalogue lookup in the CryptSvc service, which runs at
+# normal priority) and looked up the name of every outside address again. The answers do not change while the file
+# does not change, so they are remembered: a program is checked again only when its file changes, an address once an hour.
+$script:SigCache = @{}; $script:PtrCache = @{}
+function Sig-Status($exe) {
+    # "trusted" = valid signature from a real publisher (not self-signed); "valid" = valid but self-signed; else Windows' word
+    try {
+        $fi = Get-Item -LiteralPath $exe -ErrorAction Stop
+        $k = "$exe|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+        if ($script:SigCache.ContainsKey($k)) { return $script:SigCache[$k] }
+        $s = Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction SilentlyContinue
+        $v = "$($s.Status)"
+        if ($v -eq "Valid") {
+            $v = if ("$($s.SignerCertificate.Issuer)" -ne "" -and "$($s.SignerCertificate.Subject)" -ne "$($s.SignerCertificate.Issuer)") { "trusted" } else { "valid" }
+        }
+        if ($script:SigCache.Count -gt 3000) { $script:SigCache = @{} }
+        $script:SigCache[$k] = $v
+        return $v
+    } catch { return "unknown" }
+}
+function Ptr-Name($ip) {
+    $c = $script:PtrCache[$ip]
+    if ($c -and ([DateTime]::UtcNow - $c.at).TotalMinutes -lt 60) { return $c.name }
+    $nb = ""
+    try { $nb = "$((Resolve-DnsName -Name $ip -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost)" } catch {}
+    if ($script:PtrCache.Count -gt 2000) { $script:PtrCache = @{} }
+    $script:PtrCache[$ip] = @{ at = [DateTime]::UtcNow; name = $nb }
+    return $nb
+}
+
 function Scan-Rogue {
     # Rakesh, 1 Dec: find.exe sat on RAHUL's PC for three hours and nothing said a word. This looks for that
     # shape on every PC, every few minutes, and scores it the same way nd_rogue.py does on the app side:
@@ -721,18 +810,12 @@ function Scan-Rogue {
             if (-not $c) { continue }
             if ($knownIps -contains $c[0]) { continue }
             if (Is-WellKnownCloud $c[0]) { continue }
-            $nb = ""
-            try { $nb = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
+            $nb = Ptr-Name $c[0]
             if (-not $nb) { $hasUnknownCall = $true; break }
         }
         if ((Test-Path -LiteralPath $exe) -and -not $hasUnknownCall) {
-            try {
-                $s = Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction SilentlyContinue
-                # Only a signature that is BOTH valid AND chains to a trusted root is a real pass. A "Valid" status on
-                # a self-signed / untrusted-root cert is not proof of a genuine publisher.
-                if ("$($s.Status)" -eq "Valid" -and "$($s.SignerCertificate.Issuer)" -ne "" -and
-                    -not ("$($s.SignerCertificate.Subject)" -eq "$($s.SignerCertificate.Issuer)")) { continue }
-            } catch {}
+            # Only a signature that is BOTH valid AND from a real publisher is a pass; self-signed is not (Sig-Status).
+            if ((Sig-Status $exe) -eq "trusted") { continue }
         }
         # DismHost.exe is Windows' own servicing helper (DISM / Windows Update): it is copied into a GUID folder
         # under Windows\TEMP, run, and its folder deleted while it is still running - the exact "deleted while
@@ -760,8 +843,8 @@ function Scan-Rogue {
             $score += 2; $why += "its folder has a random name, not a product's name"
         }
         if (-not $good -and (Test-Path -LiteralPath $exe)) {
-            $sig = (Get-AuthenticodeSignature -LiteralPath $exe).Status
-            if ("$sig" -ne "Valid") { $score += 1; $why += "it carries no maker's signature" }
+            $sig = Sig-Status $exe
+            if ($sig -ne "trusted" -and $sig -ne "valid") { $score += 1; $why += "it carries no maker's signature" }
         }
         # ---- Learning brain scoring ----
         $pkey = Brain-Key $nm $exe
@@ -892,6 +975,7 @@ function Scan-Rogue {
     return $found
 }
 
+$script:PersistAt = [DateTime]::MinValue
 function Advanced-Threat-Scan {
     # Catch the bypasses an exe-only scan misses (Rakesh, 10 Dec: make breach detection advanced so nothing is
     # missed). Four checks, each cheap, all REPORT (balanced: alert on suspicious, never auto-kill on these alone -
@@ -1006,6 +1090,8 @@ function Advanced-Threat-Scan {
 
     # 4) NEW PERSISTENCE: something adding itself to run at startup since last scan - new services, new scheduled
     #    tasks, WMI event subscriptions. These are how malware survives a reboot.
+    if (([DateTime]::UtcNow - $script:PersistAt).TotalMinutes -lt 30) { return }   # 2.9.0: heavy list, every 30 min
+    $script:PersistAt = [DateTime]::UtcNow
     try {
         $persFile = Join-Path $local "persist-seen.txt"
         $old = @(); try { if (Test-Path $persFile) { $old = Get-Content $persFile } } catch {}
@@ -1387,7 +1473,7 @@ function Write-UsageData {
                 $u = ($h.url -replace '[",\r\n]',' ')
                 $t = ($h.title -replace '[",\r\n]',' ')
                 $line = @($h.last, $pc, $h.user, $h.browser, $dom, $u, $t, $h.visits) -join ","
-                if (-not (Append-Central $logName $header $line)) { $wrote = $false; break }
+                if (-not (Append-Private $logName $header $line)) { $wrote = $false; break }
             }
             if ($wrote) {
                 try { [System.IO.File]::WriteAllText($wmFile, ($fresh[-1].last), [System.Text.Encoding]::UTF8) } catch {}
@@ -1457,69 +1543,126 @@ function Sample-Activity {
         $header = "epoch,state,idle_s,app,title"
         $line = @([int64](Get-Date -UFormat %s), $state, [int]$idleSec, $app, $title) -join ","
         # IT-PC ONLY: the day timeline is a monitoring record - it must not sit on the user's own PC (Rakesh, 11 Dec)
-        [void](Append-Central $logName $header $line)
+        [void](Append-Private $logName $header $line)
+        Flush-Private
+    } catch {}
+}
+
+# ---------- private monitoring records: straight to the IT PC over the app's LAN port ----------
+# 2.9.0 (Rakesh, 11 Dec: "I can't see screenshot in my phone till now"). The screenshots, the day timeline and the
+# clear-proof browsing log were written ONLY to the IT PC's shared folder - which has never worked in this office -
+# and the app's LAN port refused those file names, so not one of them ever reached the IT PC or the phone. They now
+# go over the same LAN port as every other report (app 8.20+ files them in its owner-only private folder). They are
+# held in this process's memory until delivered, never on the user's disk (the privacy rule stays: IT PC only).
+$script:PrivQ = @{}; $script:PrivHdr = @{}; $script:PrivSize = @{}
+function Private-Http { return [bool]($RepKey -and $RepUrls) }
+function Append-Private($name, $header, $line) {
+    if (Private-Http) {
+        if (-not $script:PrivQ.ContainsKey($name)) {
+            $script:PrivQ[$name] = New-Object System.Collections.Generic.List[string]
+            $script:PrivHdr[$name] = $header
+        }
+        $q = $script:PrivQ[$name]; $q.Add($line)
+        while ($q.Count -gt 3000) { $q.RemoveAt(0) }                    # app away for days: keep the newest rows
+        return $true
+    }
+    return (Append-Central $name $header $line)
+}
+function Post-Private($name, [byte[]]$bytes, $offset, $replace) {
+    $rp = if ($replace) { "1" } else { "0" }
+    foreach ($u in $RepUrls) {
+        $r = Http-Post ("$u/api/agent?name=" + [uri]::EscapeDataString($name) + "&offset=$offset&replace=$rp") $bytes
+        if ($r -ge 0) { return $r }
+    }
+    return [int64]-1
+}
+function Flush-Private {
+    if (-not (Private-Http)) { return }
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    foreach ($name in @($script:PrivQ.Keys)) {
+        $q = $script:PrivQ[$name]
+        if ($q.Count -eq 0) { if ($script:PrivQ.Count -gt 12) { $script:PrivQ.Remove($name); $script:PrivSize.Remove($name) }; continue }
+        $size = $script:PrivSize[$name]
+        if ($null -eq $size) {                                         # how much the IT PC already holds
+            $size = Post-Private $name ([byte[]]@()) 0 $false
+            if ($size -lt 0) { return }                                # app not reachable: rows wait in memory
+            $script:PrivSize[$name] = $size
+        }
+        $n = $q.Count
+        $text = ""
+        if ($size -eq 0 -and $script:PrivHdr[$name]) { $text = $script:PrivHdr[$name] + "`r`n" }
+        $text += (($q.GetRange(0, $n)) -join "`r`n") + "`r`n"
+        $b = $enc.GetBytes($text)
+        if ($b.Length -gt 500KB) { $q.RemoveRange(0, [math]::Max(1, $n - 1500)); continue }   # far too much waiting
+        $r = Post-Private $name $b $size $false
+        if ($r -lt 0) { return }
+        if ($r -eq ($size + $b.Length)) { $script:PrivSize[$name] = $r; $q.RemoveRange(0, $n) }
+        else { $script:PrivSize[$name] = $r }                          # out of step: line up, send next minute
+    }
+}
+
+# The screenshot is taken in the signed-in user's session (see -Mode shot at the top) through this task. It runs
+# as whoever is logged on (the Users group), hidden, and only when this SYSTEM agent starts it.
+$ShotName = "NetworkDoctor Screen"
+$script:ShotTaskOk = $false
+function Ensure-ShotTask {
+    if ($script:ShotTaskOk) { return }
+    try {
+        Ensure-HiddenLauncher
+        $grp = (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")).Translate([System.Security.Principal.NTAccount]).Value
+        $act = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ("//B //Nologo `"$LaunchVbs`" shot")
+        $prn = New-ScheduledTaskPrincipal -GroupId $grp -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
+                   -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName $ShotName -Action $act -Principal $prn -Settings $set -Force -ErrorAction Stop | Out-Null
+        $script:ShotTaskOk = $true
     } catch {}
 }
 
 function Capture-Screen {
     # A screenshot for the productivity view / to confirm the real site when history can't (Rakesh, 11 Dec).
-    # PRIVACY (Rakesh, 11 Dec): the screenshot is for the IT PC ONLY. It must NEVER stay on the user's own PC - the
-    # user must not be able to see or delete it. So it goes ONLY to the central share ($Central, the IT PC); it is
-    # NEVER written to $local. The image is encoded into an in-memory stream and the bytes are written straight to
-    # the share, so no file is ever created on the user's disk. If the share is not reachable, the shot is dropped
-    # (nothing is kept locally) - the per-minute activity row still records what was on screen.
+    # PRIVACY (Rakesh, 11 Dec): the screenshot is for the IT PC ONLY - never kept on the user's own PC. The helper
+    # in the user's session encodes it in memory and passes the bytes to this SYSTEM agent over a local pipe; this
+    # agent sends them to the IT PC. If the IT PC can't be reached the shot is dropped; nothing is written locally.
     param([switch]$ForName)
-    if (-not $Central -or $script:CentralDead) { return $null }   # no IT-PC share -> do not capture (never local)
-    $small = $null; $bmp = $null; $ms = $null
+    if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -eq 0) { return $null }   # nobody signed in
+    if (-not (Private-Http) -and -not (Central-Up)) { return $null }
+    Ensure-ShotTask
+    if (-not $script:ShotTaskOk) { return $null }
+    $srv = $null; $app = ""; $title = ""; $bytes = $null
     try {
-        $fg = Get-ForegroundApp
-        if (-not ("System.Windows.Forms" -as [type])) { Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue }
-        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
-        $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-        if (-not $bounds -or $bounds.Width -le 0) { return $null }
-        $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-        $g = [System.Drawing.Graphics]::FromImage($bmp)
-        $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-        $g.Dispose()
-        $scale = [math]::Min(1.0, 1280.0 / $bounds.Width)          # downscale to max 1280 wide to keep it small
-        $w = [int]($bounds.Width * $scale); $h = [int]($bounds.Height * $scale)
-        $small = New-Object System.Drawing.Bitmap $w, $h
-        $g2 = [System.Drawing.Graphics]::FromImage($small)
-        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose(); $bmp = $null
-        # encode JPEG (quality 55) to a MEMORY stream - never a local file
-        $encs = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
-        $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
-        $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]55)
-        $ms = New-Object System.IO.MemoryStream
-        $small.Save($ms, $encs, $ep); $small.Dispose(); $small = $null
-        $bytes = $ms.ToArray(); $ms.Dispose(); $ms = $null
-        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-        $fname = "shot-" + $pc + "-" + $stamp + ".jpg"
-        # write the bytes STRAIGHT to the IT PC's share - only there, never $local
-        try {
-            [System.IO.File]::WriteAllBytes((Join-Path $Central $fname), $bytes)
-        } catch {
-            $script:CentralDead = $true                            # share gone: drop the shot, keep nothing local
-            return $null
-        }
-        # record the real site/app name alongside the shot - ALSO only on the IT PC (Append writes to Dirs(), which
-        # includes $local, so write this one straight to $Central ourselves).
-        if ($fg) {
-            $t = ("$($fg.title)" -replace '[",\r\n]',' ')
-            $line = @([int64](Get-Date -UFormat %s), ("$($fg.app)" -replace '[",\r\n]',' '), $t, $fname) -join ","
-            $snPath = Join-Path $Central ("screennames-" + $pc + ".csv")
-            try {
-                if (-not (Test-Path $snPath)) { "epoch,app,title,shot" | Out-File -FilePath $snPath -Encoding utf8 }
-                $line | Out-File -FilePath $snPath -Encoding utf8 -Append
-            } catch {}
-        }
-        return $fname
+        $sec = New-Object System.IO.Pipes.PipeSecurity
+        $who = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-11")            # signed-in users
+        $sys = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+        $sec.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($who, [System.IO.Pipes.PipeAccessRights]::ReadWrite, [System.Security.AccessControl.AccessControlType]::Allow)))
+        $sec.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($sys, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)))
+        $srv = New-Object System.IO.Pipes.NamedPipeServerStream("NetworkDoctorShot", [System.IO.Pipes.PipeDirection]::In, 1,
+                   [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 1048576, 0, $sec)
+        schtasks /Run /TN $ShotName 2>$null | Out-Null
+        $ar = $srv.BeginWaitForConnection($null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne(25000)) { return $null }                        # no helper came
+        $srv.EndWaitForConnection($ar)
+        $br = New-Object System.IO.BinaryReader($srv)
+        $hl = $br.ReadInt32(); if ($hl -lt 0 -or $hl -gt 8192) { return $null }
+        $parts = ([System.Text.Encoding]::UTF8.GetString($br.ReadBytes($hl))) -split "`t", 2
+        $app = "$($parts[0])"; if ($parts.Count -gt 1) { $title = "$($parts[1])" }
+        $bl = $br.ReadInt32(); if ($bl -le 0 -or $bl -gt 500KB) { return $null }          # the app takes 512 KB a piece
+        $bytes = $br.ReadBytes($bl)
+        if ($bytes.Length -ne $bl -or $bytes[0] -ne 0xFF -or $bytes[1] -ne 0xD8) { return $null }  # a JPEG or nothing
     } catch { return $null }
-    finally {
-        if ($small) { $small.Dispose() }
-        if ($bmp) { $bmp.Dispose() }
-        if ($ms) { $ms.Dispose() }
+    finally { if ($srv) { try { $srv.Dispose() } catch {} } }
+    $fname = "shot-" + $pc + "-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".jpg"
+    $sent = $false
+    if (Private-Http) { $sent = ((Post-Private $fname $bytes 0 $true) -eq $bytes.Length) }
+    if (-not $sent -and (Central-Up)) {
+        try { [System.IO.File]::WriteAllBytes((Join-Path $Central $fname), $bytes); $sent = $true } catch { $script:CentralDead = $true }
     }
+    if (-not $sent) { return $null }
+    $script:LastFg = @{ at = [DateTime]::UtcNow; app = $app; title = $title }
+    $line = @([int64](Get-Date -UFormat %s), ($app -replace '[",\r\n]',' '), ($title -replace '[",\r\n]',' '), $fname) -join ","
+    [void](Append-Private ("screennames-" + $pc + ".csv") "epoch,app,title,shot" $line)
+    Flush-Private
+    return $fname
 }
 
 function Write-SelfReport {
@@ -1787,6 +1930,52 @@ function Evacuate-Data {
     } catch {}
 }
 
+# 2.9.0 (Rakesh, 11 Dec: PCs slow, the IT PC slow, the phone link slow). Want was asked about 10 different jobs a
+# minute, and "screen-now" every 3 SECONDS - each one an HTTP question to the IT PC (26 PCs = ~800 questions a minute
+# to the Network Doctor app) plus a look at the share, which here never answers and can hang for seconds each time.
+# Now: ONE question a minute fetches every job queued for this PC ("what=*", app 8.20+); an older app gets the old
+# per-job question, but each job is asked at most once a minute. The share is looked at once every 10 minutes.
+$script:WantMap = @{}; $script:WantAt = [DateTime]::MinValue; $script:WantBatch = $null
+$script:WantOne = @{}
+$script:CentralAt = [DateTime]::MinValue; $script:CentralUp = $false
+function Central-Up {
+    if (-not $Central -or $script:CentralDead) { return $false }
+    if (([DateTime]::UtcNow - $script:CentralAt).TotalMinutes -ge 10) {
+        $script:CentralAt = [DateTime]::UtcNow
+        $script:CentralUp = [bool](Test-Path -LiteralPath $Central -ErrorAction SilentlyContinue)
+    }
+    return $script:CentralUp
+}
+function Want-FromApp($what) {
+    if (-not $RepKey -or -not $RepUrls) { return "" }
+    if ($script:WantBatch -ne $false -and ([DateTime]::UtcNow - $script:WantAt).TotalSeconds -ge 55) {
+        $script:WantAt = [DateTime]::UtcNow
+        foreach ($u in $RepUrls) {
+            $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=*")
+            if ($null -eq $body) { continue }                           # that address did not answer
+            $m = @{}
+            try {
+                $j = $body | ConvertFrom-Json
+                if ($j -and ($j.PSObject.Properties.Name -contains "wants")) {
+                    foreach ($pr in @($j.wants.PSObject.Properties)) { if ($pr.Value) { $m[$pr.Name] = "$($pr.Value)" } }
+                    $script:WantMap = $m; $script:WantBatch = $true
+                } else { $script:WantBatch = $false }                   # an app older than 8.20
+            } catch { $script:WantBatch = $false }
+            break
+        }
+    }
+    if ($script:WantBatch -eq $true) { return "$($script:WantMap[$what])" }
+    if ($script:WantBatch -eq $null) { return "" }                      # app not reached yet: try again next minute
+    $one = $script:WantOne[$what]
+    if ($one -and ([DateTime]::UtcNow - $one.at).TotalSeconds -lt 55) { return $one.when }
+    $when = ""
+    foreach ($u in $RepUrls) {
+        $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=" + [uri]::EscapeDataString($what))
+        if ($body -and $body -match '"when"\s*:\s*"([^"]+)"') { $when = $Matches[1]; break }
+    }
+    $script:WantOne[$what] = @{ at = [DateTime]::UtcNow; when = $when }
+    return $when
+}
 function Want($what) {
     # The app asks a PC to do a job (ramtest, evacuate, netshield, uncontain...). It can come two ways:
     #   1. a token file in the share  <central>\want\<what>\<pc>.txt  (works when the share is reachable), or
@@ -1794,16 +1983,11 @@ function Want($what) {
     #      that works when the share does not - which here it never does; this is how uncontain reliably arrives).
     # A local stamp (the job's own timestamp) stops it repeating until IT asks again.
     $when = ""
-    if ($Central) {
+    if (Central-Up) {
         $flag = Join-Path $Central "want\$what\$pc.txt"
         try { if (Test-Path -LiteralPath $flag) { $when = (Get-Item -LiteralPath $flag).LastWriteTimeUtc.Ticks.ToString() } } catch {}
     }
-    if (-not $when -and $RepKey -and $RepUrls) {
-        foreach ($u in $RepUrls) {
-            $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=" + [uri]::EscapeDataString($what))
-            if ($body -and $body -match '"when"\s*:\s*"([^"]+)"') { $when = $Matches[1]; break }
-        }
-    }
+    if (-not $when) { $when = Want-FromApp $what }
     if (-not $when) { return $false }
     $stamp = Join-Path $local "want-$what.txt"
     $done = ""
@@ -1854,6 +2038,7 @@ function Do-Requests {
     if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.8: the app's automatic, no-delete disk repair
     if (Want "fix-slow")     { Fix-Slow }
     if (Want "fix-security") { Fix-Security }
+    if (Want "undo-security") { Undo-Security }
     if (Want "fix-crash")    { Fix-Crash }
     if (Want "fix-all") {
         Health-Row "fix_all" "ok" "Fix everything" "started - running every safe fix in order"
@@ -2026,19 +2211,157 @@ function Fix-Slow {
     try { [void](Slow-Cause) } catch {}
 }
 
+# ---------- firewall + antivirus: a real check, and a stronger, undoable fix (2.9.0) ----------
+# Rakesh, 11 Dec: "firewall and antivirus functions are too low level". Before 2.9.0 the agent only read the
+# antivirus NAME and, on Fix, turned the firewall and Defender real-time on. Now every hour it checks what
+# actually protects the PC and reports each gap as its own health row (kind "security"), which the app repairs on
+# its own once a day with Fix-Security. Nothing here deletes a file of the user's: a threat goes to Defender's own
+# quarantine (restorable in Windows Security > Protection history) and every setting changed is saved first, so
+# "undo-security" puts it back exactly.
+$SecBefore = Join-Path $local "security-before.json"
+function Third-Party-Av {
+    # Another antivirus that is ON makes Windows switch Defender to passive - its settings then don't matter.
+    try {
+        foreach ($p in @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)) {
+            $on = ((([int]$p.productState) -shr 12) -band 0xF) -eq 1
+            if ($on -and "$($p.displayName)" -notmatch 'Windows Defender|Microsoft Defender') { return "$($p.displayName)" }
+        }
+    } catch {}
+    return ""
+}
+function Security-Check {
+    $found = 0
+    $other = Third-Party-Av
+    $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch {}
+    if (-not $other) {
+        if (-not $mp) {
+            Health-Row "security" "critical" "Antivirus" "no antivirus is answering on this PC (Defender is off or missing and no other antivirus is on)"
+            $found++
+        } else {
+            $gap = @()
+            if (-not $mp.AntivirusEnabled)          { $gap += "antivirus off" }
+            if (-not $mp.RealTimeProtectionEnabled) { $gap += "real-time protection off" }
+            if (-not $mp.BehaviorMonitorEnabled)    { $gap += "behaviour monitoring off" }
+            if (-not $mp.IoavProtectionEnabled)     { $gap += "download scanning off" }
+            if ($gap.Count) { Health-Row "security" "critical" "Antivirus" ("Defender: " + ($gap -join ", ")); $found++ }
+            if ($mp.AntivirusSignatureAge -ge 3) {
+                Health-Row "security" "warning" "Antivirus updates" "virus definitions are $($mp.AntivirusSignatureAge) days old"
+                $found++
+            }
+            if ($mp.QuickScanAge -ge 14 -and $mp.FullScanAge -ge 14) {
+                Health-Row "security" "note" "Virus scan" "no virus scan has finished for $($mp.QuickScanAge) days"
+                $found++
+            }
+            try {
+                $pref = Get-MpPreference -ErrorAction Stop
+                if ([int]$pref.PUAProtection -eq 0) { Health-Row "security" "note" "Antivirus" "blocking of adware and unwanted programs (PUA) is off"; $found++ }
+                # Exclusions in folders anyone can write to are where malware hides from Defender. Report only -
+                # someone may have added them on purpose (Tally, GST tools), so a person decides.
+                $risky = @(@($pref.ExclusionPath) | Where-Object { $_ -and ($_ -match '(?i)\\(temp|appdata|downloads|users\\public|programdata)(\\|$)' -or $_ -match '^[A-Za-z]:\\?$') })
+                if ($risky.Count) {
+                    Health-Row "security" "warning" "Antivirus exclusions" ("Defender skips " + (($risky | Select-Object -First 3) -join "; ") + " - malware can hide there; check they are needed")
+                    $found++
+                }
+            } catch {}
+        }
+    }
+    # Threats Defender found but has NOT cleaned yet.
+    try {
+        $open = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
+                    $_.InitialDetectionTime -gt (Get-Date).AddDays(-14) -and
+                    @(2, 3, 4, 7, 104, 105, 106) -notcontains [int]$_.ThreatStatusID })   # not removed / quarantined / allowed
+        if ($open.Count) {
+            $names = @()
+            foreach ($t in ($open | Select-Object -First 3)) {
+                try { $names += "$((Get-MpThreat -ThreatID $t.ThreatID -ErrorAction Stop).ThreatName)" } catch {}
+            }
+            Health-Row "security" "critical" "Virus found" ("Defender found $($open.Count) threat(s) not yet cleaned: " + ($names -join ", "))
+            $found++
+        }
+    } catch {}
+    # Firewall: every profile on, and new incoming connections blocked unless allowed.
+    try {
+        foreach ($f in @(Get-NetFirewallProfile -ErrorAction Stop)) {
+            if (-not $f.Enabled) { Health-Row "security" "critical" "Firewall" "the $($f.Name) firewall is OFF"; $found++ }
+            elseif ("$($f.DefaultInboundAction)" -eq "Allow") { Health-Row "security" "warning" "Firewall" "the $($f.Name) firewall lets every incoming connection in"; $found++ }
+        }
+    } catch {}
+    # Old, attackable Windows settings.
+    try { if ((Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol) { Health-Row "security" "warning" "File sharing" "the old SMBv1 file sharing (used by WannaCry) is on"; $found++ } } catch {}
+    try {
+        $uac = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -ErrorAction Stop).EnableLUA
+        if ($null -ne $uac -and [int]$uac -eq 0) { Health-Row "security" "warning" "User Account Control" "UAC is off - any program can make changes as admin without asking"; $found++ }
+    } catch {}
+    try {
+        $hf = Get-HotFix -ErrorAction Stop | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1
+        if ($hf -and $hf.InstalledOn -lt (Get-Date).AddDays(-60)) {
+            Health-Row "security" "warning" "Windows Update" ("no Windows update installed since " + $hf.InstalledOn.ToString("dd MMM yyyy"))
+            $found++
+        }
+    } catch {}
+    if (-not $found) {
+        $who = if ($other) { $other } else { "Microsoft Defender" }
+        Health-Row "security_ok" "ok" "Security" "firewall on, $who protecting, no open threats"
+    }
+    return $found
+}
+
 function Fix-Security {
-    # Security hardening: turn the firewall and Defender real-time protection back on, make sure Windows Update
-    # is not disabled, and run a quick Defender scan. All protective; nothing that could expose the PC.
+    # Security hardening, stronger since 2.9.0 - and undoable: the settings it changes are saved first.
     $did = @()
-    try { netsh advfirewall set allprofiles state on | Out-Null; $did += "firewall on" } catch {}
-    try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue; $did += "Defender real-time on" } catch {}
+    $before = @{ at = (Get-Date).ToString("s"); firewall = @(); mp = @{} }
+    try { foreach ($f in @(Get-NetFirewallProfile -ErrorAction Stop)) { $before.firewall += @{ name = "$($f.Name)"; enabled = [bool]$f.Enabled; inbound = "$($f.DefaultInboundAction)" } } } catch {}
+    $other = Third-Party-Av
+    $keys = @("DisableRealtimeMonitoring", "DisableBehaviorMonitoring", "DisableIOAVProtection", "DisableScriptScanning",
+              "MAPSReporting", "PUAProtection", "ScanAvgCPULoadFactor", "EnableLowCpuPriority")
+    if (-not $other) { try { $pref = Get-MpPreference -ErrorAction Stop; foreach ($k in $keys) { $before.mp[$k] = $pref.$k } } catch {} }
+    if (-not (Test-Path $SecBefore)) {                 # keep the ORIGINAL settings, not the ones a previous fix set
+        try { New-Item -ItemType Directory -Force -Path $local | Out-Null; ($before | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $SecBefore -Encoding UTF8 } catch {}
+    }
+    try {
+        foreach ($f in @(Get-NetFirewallProfile -ErrorAction Stop)) {
+            if (-not $f.Enabled) { Set-NetFirewallProfile -Name $f.Name -Enabled True -ErrorAction Stop; $did += "$($f.Name) firewall on" }
+            if ("$($f.DefaultInboundAction)" -eq "Allow") { Set-NetFirewallProfile -Name $f.Name -DefaultInboundAction Block -ErrorAction Stop; $did += "$($f.Name) firewall blocks unasked incoming connections" }
+        }
+    } catch { try { netsh advfirewall set allprofiles state on | Out-Null; $did += "firewall on" } catch {} }
+    if ($other) {
+        $did += "$other is the antivirus here, so Defender settings were left alone"
+    } else {
+        try {
+            Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
+                -DisableScriptScanning $false -MAPSReporting Advanced -PUAProtection Enabled `
+                -ScanAvgCPULoadFactor 20 -EnableLowCpuPriority $true -ErrorAction Stop
+            $did += "Defender real-time, behaviour, download and script scanning on, cloud protection and adware blocking on, scans kept light on the CPU"
+        } catch { try { Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction SilentlyContinue; $did += "Defender real-time on" } catch {} }
+        try { Update-MpSignature -ErrorAction Stop; $did += "virus definitions updated" } catch {}
+        try {
+            $open = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { @(2, 3, 4, 7, 104, 105, 106) -notcontains [int]$_.ThreatStatusID })
+            if ($open.Count) { Remove-MpThreat -ErrorAction Stop; $did += "$($open.Count) threat(s) sent to Defender quarantine (restorable)" }
+        } catch {}
+    }
     try {
         $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
         if ($wu -and $wu.StartType -eq 'Disabled') { Set-Service wuauserv -StartupType Manual -ErrorAction SilentlyContinue; $did += "Windows Update re-enabled" }
     } catch {}
-    try { Start-MpScan -ScanType QuickScan -ErrorAction SilentlyContinue; $did += "quick virus scan started" } catch {}
+    if (-not $other) { try { Start-MpScan -ScanType QuickScan -AsJob -ErrorAction Stop | Out-Null; $did += "quick virus scan started" } catch {} }
     if (-not $did.Count) { $did += "already hardened" }
     Health-Row "fix_security" "ok" "Security hardening" ($did -join "; ")
+}
+
+function Undo-Security {
+    # Put back the firewall and Defender settings exactly as they were before the first Fix-Security.
+    if (-not (Test-Path $SecBefore)) { Health-Row "fix_security" "note" "Security undo" "nothing to undo"; return }
+    try {
+        $b = Get-Content -LiteralPath $SecBefore -Raw | ConvertFrom-Json
+        foreach ($f in @($b.firewall)) {
+            try { Set-NetFirewallProfile -Name $f.name -Enabled ([bool]$f.enabled) -DefaultInboundAction $f.inbound -ErrorAction Stop } catch {}
+        }
+        $args2 = @{}
+        foreach ($p in @($b.mp.PSObject.Properties)) { if ($null -ne $p.Value) { $args2[$p.Name] = $p.Value } }
+        if ($args2.Count) { try { Set-MpPreference @args2 -ErrorAction Stop } catch {} }
+        Remove-Item -LiteralPath $SecBefore -Force -ErrorAction SilentlyContinue
+        Health-Row "fix_security" "ok" "Security undo" ("firewall and Defender settings put back as they were on " + $b.at)
+    } catch { Health-Row "fix_security" "warning" "Security undo" "could not undo: $($_.Exception.Message)" }
 }
 
 function Fix-Crash {
@@ -2636,7 +2959,13 @@ function Send-Auth($mins = 6) {
              (Csv $p[3]), (Csv $p[4]), (Csv $p[5]), $agg[$k].n -join ",")
     }
 }
-function Removable { Get-CimInstance Win32_LogicalDisk -Filter "DriveType=2" | ForEach-Object { $_.DeviceID } }
+function Removable {
+    # 2.9.0 (Rakesh, 11 Dec: "the app is itself making PC slow"): this runs every 3 seconds. It used a WMI query,
+    # and WMI work happens in WmiPrvSE.exe at NORMAL priority - so the agent's own low priority did not protect the
+    # user, and every PC kept a WMI process busy all day. DriveInfo reads the same list straight from Windows.
+    try { [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Removable -and $_.IsReady } |
+          ForEach-Object { $_.Name.TrimEnd('\') } } catch {}
+}
 
 
 # Shield against the "router drops for a few seconds" problem (ARP spoofing / a faked gateway): pin the router's
@@ -3289,6 +3618,7 @@ function Uninstall-Allowed {
         if (Want "uninstall") { return $true }
     } catch {}
     try {
+        if (-not (Central-Up)) { return $false }
         $tokDir = Join-Path $Central "agent-remove"
         if (-not (Test-Path $tokDir)) { return $false }
         # the shared secret (optional 2nd line of central.txt). If none set, any token in the IT share counts -
@@ -3315,7 +3645,7 @@ function Do-Uninstall {
         Log-Usb "AGENT_REMOVE" "IT allowed removal - agent uninstalling on this PC" "" 0
         Remove-Item -LiteralPath (Join-Path $DST "recorder.txt") -Force -ErrorAction SilentlyContinue   # recorder stops
         netsh advfirewall firewall delete rule name="NetworkDoctor Recorder" 2>$null | Out-Null
-        foreach ($t in @($BgName, $BootName, $WdName, $FixName)) { schtasks /Delete /TN $t /F 2>$null | Out-Null }
+        foreach ($t in @($BgName, $BootName, $WdName, $FixName, $ShotName)) { schtasks /Delete /TN $t /F 2>$null | Out-Null }
         # give the folder back to normal, then remove everything on next boot via a one-shot cleanup task
         icacls $DST /reset /T 2>$null | Out-Null
         $clean = "timeout /t 3 >nul & rd /s /q `"$DST`" & schtasks /Delete /TN `"NetworkDoctor Cleanup`" /F >nul 2>&1"
@@ -3352,7 +3682,7 @@ function Recorder-Secret {
 # remembered on this PC, so it keeps recording while the share (the IT PC) is off.
 function Recorder-Wanted {
     try {
-        if (Test-Path -LiteralPath $Central) {
+        if (Central-Up) {
             $f = Join-Path $Central ("collect\on\" + $pc + ".txt")
             $ok = $false
             if (Test-Path -LiteralPath $f) {
@@ -3812,7 +4142,7 @@ while ($true) {
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     if ($tick % 600 -eq 0) { Write-UsageData }       # every ~30 min: apps + browser history - ALWAYS, busy or free (Rakesh, 9 Dec). Light + background priority.
     if ($tick % 20 -eq 0) { try { Sample-Activity } catch {} }  # every ~60s: one row of the day timeline (idle/active + foreground app) - Rakesh, 11 Dec
-    if (($tick % 200 -eq 0) -or (Want "screen-now")) {          # ~every 10 min, plus on demand: a screenshot for the
+    if (($tick % 200 -eq 0) -or (($tick % 20 -eq 0) -and (Want "screen-now"))) {          # ~every 10 min, plus on demand: a screenshot for the
         try {                                                   # productivity view / real-site confirmation (only when
             if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) {  # someone is at the PC; not a stream
                 [void](Capture-Screen)

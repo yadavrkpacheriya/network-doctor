@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.19"
+VERSION = "8.20"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -953,13 +953,9 @@ class App(tk.Tk):
             return
         # Remember the fail-count of each brute-force alert being cleared, so the same ~24h-old login row does
         # not raise it again on the next scan. It will re-raise only when a NEW attempt pushes the count higher.
-        cleared = getattr(self, "_bruteforce_cleared", None)
-        if cleared is None:
-            cleared = self._bruteforce_cleared = {}
         for key, a in list(self.alerts_active.items()):
             if key.startswith("bruteforce:") and a.get("fp"):
-                cleared[a["fp"]] = max(cleared.get(a["fp"], 0), a.get("fails", 0))
-                self.alerts_active.pop(key, None)
+                self._bf_remember(a["fp"], a.get("fails", 0))
         self.alert_log.clear()
         try:
             self.alerts_tab.refresh()
@@ -1833,7 +1829,8 @@ class App(tk.Tk):
         "breach": ("fix-security", "Security clean"), "rogue": ("fix-security", "Security clean"),
         "malware": ("fix-security", "Security clean"), "fileless": ("fix-security", "Security clean"),
         "bad_parent": ("fix-security", "Security clean"), "beacon": ("fix-security", "Security clean"),
-        "windows_update": ("fix-security", "Security clean"), "driver": ("fix-slow", "Fix slow/hang"),
+        "windows_update": ("fix-security", "Security clean"), "security": ("fix-security", "Security clean"),
+        "driver": ("fix-slow", "Fix slow/hang"),
         "auto_removed": (None, None), "auto_care": (None, None), "ram_module": (None, None),
     }
     # Issues the agent can't "fix" with a one-shot command but that DO have real disk actions (a dying/erroring
@@ -2051,7 +2048,7 @@ class App(tk.Tk):
         ttk.Label(r2, text="Single fixes:", foreground="#334155").pack(side="left", padx=(0, 6))
         for label, job in (("Free CPU/RAM", "fix-cpuram"), ("Free & check disk", "fix-disk"),
                            ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
-                           ("Blue-screen repair", "fix-crash")):
+                           ("Undo security", "undo-security"), ("Blue-screen repair", "fix-crash")):
             ttk.Button(r2, text=label, command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
         return self._pc_signature(r)
 
@@ -6793,6 +6790,7 @@ class App(tk.Tk):
         self.alert_win = None
         self.alert_lines = []
         self.alert_log = AL.AlertLog(os.path.join(core.DATA_DIR, "alerts.json"))
+        self.alert_log.on_close = self._alert_closed
         self._pro_built = {}  # also holds the always-visible "Pro / Activate" page when locked
         self.telemetry = TL.Telemetry(APP, VERSION, self._settings(), self._save_settings)
         self.telemetry.install_hook()
@@ -7028,6 +7026,50 @@ class App(tk.Tk):
         self._save_settings()
         self.var_status.set("Alerts on.")
 
+    # ---- failed-login alerts that came back after being cleared (Rakesh, 11 Dec: "Failed login alerts are still
+    # showing when I cleared the alert and user pc is shut down now"). The agent keeps a failed login in its report
+    # for ~24 h, so the same old attempt is read again on every check. The "already cleared at this count" memory was
+    # kept only in RAM and only by two of the many ways to close an alert, so the hourly self-update (which restarts
+    # the app), a phone clear or "Fix all" brought the same old alert straight back. It is now saved, and every way
+    # of closing an alert feeds it (AlertLog.on_close). A NEW attempt (a higher count) still alerts.
+    _BF_RE = re.compile(r"^(\d+) failed logins on (\S+): account '([^']*)' from (\S+)")
+
+    def _bf_cleared(self):
+        d = getattr(self, "_bruteforce_cleared", None)
+        if d is None:
+            d = {}
+            now = time.time()
+            for fp, v in (self._settings().get("bruteforce_cleared") or {}).items():
+                try:
+                    if now - float(v[1]) < 3 * 86400:
+                        d[fp] = int(v[0])
+                except (TypeError, ValueError, IndexError):
+                    pass
+            self._bruteforce_cleared = d
+        return d
+
+    def _bf_remember(self, fp, fails):
+        d = self._bf_cleared()
+        d[fp] = max(d.get(fp, 0), int(fails or 0))
+        for key, a in list(getattr(self, "alerts_active", {}).items()):
+            if key == "bruteforce:" + fp:
+                self.alerts_active.pop(key, None)
+        st = self._settings().setdefault("bruteforce_cleared", {})
+        st[fp] = [d[fp], time.time()]
+        now = time.time()
+        for k in [k for k, v in st.items() if not isinstance(v, list) or now - float(v[-1] or 0) > 3 * 86400]:
+            st.pop(k, None)
+        try:
+            self._save_settings()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _alert_closed(self, x):
+        """AlertLog hook: an alert was fixed, acknowledged, dismissed or cleared - by any button, phone or sweep."""
+        m = self._BF_RE.match(str(x.get("text") or ""))
+        if m:
+            self._bf_remember("%s|%s|%s" % (m.group(2), m.group(3), m.group(4)), int(m.group(1)))
+
     def _raise_alert(self, sev, title, items, source):
         text = title + (" - " + "; ".join(items) if items else "")
         self._log_event(sev, text, source)
@@ -7140,9 +7182,7 @@ class App(tk.Tk):
         # clearing the alert just let the same old row raise it again on the next tick - "same alert again and
         # again, attempt count unchanged, no new attempt" (Rakesh, 2 Dec). We now remember the count the user
         # cleared for each PC+account+source and only re-raise when a NEW attempt pushes the count higher.
-        cleared = getattr(self, "_bruteforce_cleared", None)
-        if cleared is None:
-            cleared = self._bruteforce_cleared = {}
+        cleared = self._bf_cleared()
         # The app's own IPs: failed Administrator logins coming FROM here are our own agent-deploy attempts over
         # the admin share, not an attack - auth_alert_rows drops those (cached so we don't probe sockets hourly).
         own = getattr(self, "_own_ips_cache", None)
@@ -7579,6 +7619,15 @@ class App(tk.Tk):
         if not pc or not what:
             return None
         jobs = self._agent_want_jobs()
+        if what == "*":
+            # 8.20: every job for this PC in ONE answer, so an agent asks once a minute instead of ~10 times
+            # (Rakesh, 11 Dec: "app is itself making pc slow"). Same newest-token-wins rule as below.
+            out = {}
+            for w in set((jobs.get(str(pc).upper()) or {})) | set((jobs.get("ALL") or {})):
+                t = self._agent_want_token(pc, w)
+                if t and w != "*":
+                    out[w] = t
+            return out
         mine = (jobs.get(str(pc).upper()) or {}).get(what)
         everyone = (jobs.get("ALL") or {}).get(what)
         # Prefer whichever token is newer so clearing one channel doesn't strand the job on the other.
@@ -8550,8 +8599,33 @@ class App(tk.Tk):
             messagebox.showerror(APP, str(e))
 
     def _popup(self, sev, text):
+        """Queue an alert for the pop-up window. 8.20 (Rakesh, 11 Dec: "Pop up are also flickering till now"):
+        every alert used to rebuild, raise and beep the window on its own, so a check that raised ten alerts made
+        it flash ten times, and an alert read again from an old report popped again every check. Now the same
+        alert pops at most once in 30 minutes, and everything raised close together is shown in ONE refresh."""
+        now = time.time()
+        seen = getattr(self, "_popup_seen", None)
+        if seen is None:
+            seen = self._popup_seen = {}
+        key = re.sub(r"\d+", "#", text)[:200]          # "12 failed logins" and "13 failed logins" are one alert
+        if now - seen.get(key, 0) < 1800:
+            return
+        seen[key] = now
+        if len(seen) > 500:
+            for k in [k for k, t in seen.items() if now - t > 1800]:
+                seen.pop(k, None)
         self.alert_lines.append((time.strftime("%H:%M:%S"), sev, text))
         self.alert_lines = self.alert_lines[-40:]
+        if getattr(self, "_popup_due", False):
+            return                                        # a refresh is already on its way
+        self._popup_due = True
+        try:
+            self.after(2000, self._popup_show)
+        except Exception:  # noqa: BLE001 - no Tk loop (tests): show now
+            self._popup_show()
+
+    def _popup_show(self):
+        self._popup_due = False
         w = self.alert_win
         if w is None or not w.winfo_exists():
             w = self.alert_win = tk.Toplevel(self)
@@ -9552,11 +9626,12 @@ class App(tk.Tk):
                         (label, ("%d PCs" % done) if done else "all PCs")}
             self.queue_agent_want(pc, name, True)
             return {"ok": True, "message": "%s queued for %s (runs within ~5 minutes)." % (label, pc)}
-        if name in ("fix-cpuram", "fix-disk", "fix-slow", "fix-security", "fix-crash", "fix-all"):
+        if name in ("fix-cpuram", "fix-disk", "fix-slow", "fix-security", "undo-security", "fix-crash", "fix-all"):
             # Phone or PC triggers a safe repair the agent runs as SYSTEM (2.4.0), per PC or for ALL.
             pc = str(a.get("pc") or "").strip() or "ALL"
             label = {"fix-cpuram": "Free CPU/RAM", "fix-disk": "Free & check disk", "fix-slow": "Fix slow/hang",
-                     "fix-security": "Security hardening", "fix-crash": "Blue-screen repair",
+                     "fix-security": "Security hardening", "undo-security": "Undo security hardening",
+                     "fix-crash": "Blue-screen repair",
                      "fix-all": "Fix everything"}.get(name, name)
             if pc.upper() == "ALL":
                 done = 0

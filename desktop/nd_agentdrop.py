@@ -22,7 +22,13 @@ import os
 import re
 import threading
 
-NAME = re.compile(r"^(pc|usage|histlog|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
+NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
+# 8.20 (Rakesh, 11 Dec: "I can't see screenshot in my phone till now"): the agent's screenshots, its day timeline
+# and the browsing log now arrive here too - before, they went only to the shared folder that has never worked in
+# this office. They are monitoring records, so they are stored straight in the owner-only private subfolder.
+SHOT = re.compile(r"^shot-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.jpg$")
+PRIVATE = ("histlog", "activity", "screennames")
+MAX_SHOTS = 4000                    # a rolling store: the oldest screenshots go first beyond this
 MAX_PIECE = 512 * 1024              # one request
 MAX_JSON = 256 * 1024
 MAX_CSV = 64 * 1024 * 1024          # one month of one PC is a few MB; 64 MB is a runaway sender
@@ -31,11 +37,43 @@ _LOCK = threading.Lock()
 
 
 def valid_name(name):
+    if SHOT.match(str(name or "")) and ".." not in name:
+        return True
     m = NAME.match(str(name or ""))
     if not m or ".." in name:
         return False
+    if m.group(1) in ("activity", "screennames") and m.group(2) != "csv":
+        return False
     # The .json names are pc-*.json and usage-*.json (full replace); everything else is a .csv (append-only).
     return (m.group(1) in ("pc", "usage")) == (m.group(2) == "json")
+
+
+def is_private(name):
+    return bool(SHOT.match(name)) or name.split("-", 1)[0] in PRIVATE
+
+
+def _private_folder(folder):
+    d = os.path.join(folder, "private")
+    if not os.path.isdir(d):
+        os.makedirs(d, exist_ok=True)
+        try:
+            import nd_endpoint
+            nd_endpoint.lock_dir(d)        # owner-only, as soon as it exists
+        except Exception:  # noqa: BLE001
+            pass
+    return d
+
+
+def _prune_shots(d):
+    try:
+        shots = [n for n in os.listdir(d) if SHOT.match(n)]
+        if len(shots) < MAX_SHOTS:
+            return
+        shots.sort(key=lambda n: os.path.getmtime(os.path.join(d, n)))
+        for n in shots[:len(shots) - MAX_SHOTS + 1]:
+            os.remove(os.path.join(d, n))
+    except OSError:
+        pass
 
 
 def accept(folder, name, offset, replace, body):
@@ -50,10 +88,23 @@ def accept(folder, name, offset, replace, body):
         offset = int(offset or 0)
     except (TypeError, ValueError):
         return 400, {"error": "bad offset"}
-    path = os.path.join(folder, name)
     with _LOCK:
         try:
             os.makedirs(folder, exist_ok=True)
+            if is_private(name):
+                folder = _private_folder(folder)
+            path = os.path.join(folder, name)
+            if SHOT.match(name):
+                # a whole JPEG in one piece, never appended to
+                if not replace or offset != 0 or body[:2] != b"\xff\xd8":
+                    return 400, {"error": "not a screenshot", "size": 0}
+                if not os.path.isfile(path):
+                    _prune_shots(folder)
+                tmp = path + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(body)
+                os.replace(tmp, path)
+                return 200, {"size": len(body)}
             exists = os.path.isfile(path)
             size = os.path.getsize(path) if exists else 0
             if not exists and len([n for n in os.listdir(folder) if NAME.match(n)]) >= MAX_FILES:
