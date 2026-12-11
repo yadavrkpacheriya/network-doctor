@@ -10,8 +10,12 @@ void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('every screen opens', (tester) async {
+    // The app installs its own FlutterError.onError (crash counting). Inside a test that hook swallows a failure,
+    // so the run never ends and CI waits for hours (11 Dec). Put the test's own handler back once the app is up.
+    final testOnError = FlutterError.onError;
     app.main();
     await tester.pumpAndSettle(const Duration(seconds: 3));
+    FlutterError.onError = testOnError;
     await binding.convertFlutterSurfaceToImage();
     var n = 0;
     Future<void> shot(String name) async {
@@ -38,9 +42,16 @@ void main() {
         await shot(sec.replaceAll(' ', '-').replaceAll('&', 'and'));
         continue;
       }
+      // Some views show a different set of chips, so count again on every step instead of trusting the first count
+      // (an index past the end used to throw, and with the app's error hook that hung the whole run).
       for (var i = 0; i < count; i++) {
-        await tester.tap(find.byType(ChoiceChip).at(i));
-        final label = ((find.byType(ChoiceChip).at(i).evaluate().first.widget as ChoiceChip).label as Text).data ?? '$i';
+        final now = find.byType(ChoiceChip);
+        if (i >= now.evaluate().length) break;
+        final chipLabel = (now.at(i).evaluate().first.widget as ChoiceChip).label;
+        final label = (chipLabel is Text ? chipLabel.data : null) ?? '$i';
+        await tester.ensureVisible(now.at(i));
+        await tester.pumpAndSettle();
+        await tester.tap(now.at(i));
         await shot('${sec.replaceAll(' ', '-').replaceAll('&', 'and')}-${label.replaceAll(RegExp(r'[^A-Za-z0-9]+'), '-')}');
       }
     }

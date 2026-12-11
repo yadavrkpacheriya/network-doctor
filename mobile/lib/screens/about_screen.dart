@@ -23,10 +23,12 @@ class AboutScreen extends StatelessWidget {
         Row(children: [
           Icon(Icons.health_and_safety, size: 48, color: Theme.of(context).colorScheme.primary),
           const SizedBox(width: 12),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Network Doctor', style: t.titleLarge),
-            Text('Version $appVersion'),
-          ]),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Network Doctor', style: t.titleLarge, overflow: TextOverflow.ellipsis),
+              Text('Version $appVersion'),
+            ]),
+          ),
         ]),
         const SizedBox(height: 12),
         const UpdateCard(),
