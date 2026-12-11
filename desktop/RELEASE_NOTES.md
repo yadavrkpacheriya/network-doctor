@@ -1,5 +1,4 @@
-<<<<<<< HEAD
-## Network Doctor 8.11 (phone app 1.79.0)
+## Network Doctor 8.15 (phone app 1.81.0)
 
 ### Phone: an alert brain that learns which alerts are real in YOUR office, plus a bug sweep
 
@@ -19,7 +18,6 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
-=======
 ## Network Doctor 8.14
 
 #### agent version 2.8.6
@@ -82,7 +80,6 @@ or it updates itself as usual. Nothing is uninstalled and nothing is lost; resum
 
 ---
 
->>>>>>> origin/main
 ## Network Doctor 8.10
 
 #### agent version 2.8.3
