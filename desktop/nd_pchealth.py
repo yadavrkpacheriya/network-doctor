@@ -470,6 +470,14 @@ def judge_alert(kind, item, detail):
                     "OneDrive, WPS, Tally, Chrome, Acronis and the like) in its normal install folder, not calling "
                     "out - a false match, not a hidden threat. A real threat runs from a temp/appdata folder and "
                     "calls an outside address."}
+        # A bare "beacon" row names only an outside ADDRESS seen on a few passes - no program, no score. The words
+        # "beacon"/"outside" in its own text used to make it count as "calling out" and so GENUINE, which turned
+        # every unlisted Indian CDN / bank / Tally address into a breach push (Rakesh, 11 Dec). On its own it is
+        # only a lead: it becomes genuine when a named-bad marker confirms it.
+        if k == "beacon" and not confirmed and not re.search(r"\.exe\b", blob.lower()):
+            return {"verdict": "check", "reason": "Only a repeating outside address was seen - no program has been "
+                    "tied to it and nothing on the PC scored as bad. It is a lead, not a confirmed breach: use "
+                    "'See what it's calling' on this PC before acting."}
         if calling:
             return {"verdict": "genuine", "reason": "This program is calling out to an unknown outside address - the strongest sign of a real breach. Quarantine and clean the PC."}
         return {"verdict": "check", "reason": "Suspicious but not confirmed calling out - look at what it is before acting."}

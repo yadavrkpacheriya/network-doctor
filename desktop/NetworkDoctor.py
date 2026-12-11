@@ -31,6 +31,7 @@ import nd_theme
 import nd_view
 import nd_passkey as PK
 import nd_pchealth as PH
+import nd_confirm as CF
 import nd_threatbrain as TBRAIN
 import nd_monitor as M
 import nd_update as U
@@ -4040,6 +4041,15 @@ class App(tk.Tk):
                                                           or any(w in txt.lower() for w in self._BREACH_WORDS))
             if not is_breach:
                 continue
+            # Only a finding the app itself judges GENUINE buzzes the phone as a breach. A likely-false or
+            # unconfirmed ("check") one stays in the Alerts list with its verdict (Rakesh, 11 Dec: alerts without
+            # a solid check). judge_alert is the same test the alert list uses.
+            try:
+                verdict = PH.judge_alert(pk, a.get("pc", ""), txt).get("verdict")
+            except Exception:  # noqa: BLE001
+                verdict = "check"
+            if not CF.breach_push_ok(verdict):
+                continue
             key = txt[:120]
             if key in seen:
                 continue
@@ -7765,6 +7775,7 @@ class App(tk.Tk):
         mon = self.mon
         if not (core.IS_PRO and mon and mon.last_flow):
             return
+        cat_of = {x.get("ip"): x.get("category", "") for x in self.devices if x.get("ip")}
         for d in list(self.devices):
             ip = d.get("ip")
             if not ip or not d.get("online") or d.get("ip") == self.gw or d.get("self"):
@@ -7774,13 +7785,16 @@ class App(tk.Tk):
             except Exception:
                 continue
             hosts = {k[0] for k, _v in rem if not k[3] and core.is_private_ip(k[0]) and k[0] != ip}
+            # an NVR/DVR pulling video from the office cameras is normal, not a scan (nd_confirm.scan_hosts)
+            hosts = CF.scan_hosts(d.get("category", ""), hosts, lambda h: cat_of.get(h, ""))
             n = len(hosts)
-            prev = self._portscan_seen.get(ip, 0)
-            self._portscan_seen[ip] = n
-            if n >= 20 and n > prev + 8:  # suddenly talking to many internal hosts
-                threat = "port_scan" if n >= 40 else "lateral"
-                self._record_alert("critical", f"{d.get('name') or ip} is contacting {n} other devices on the LAN - "
-                                               "possible network scan or an intruder spreading", "Intrusion watch")
+            # Confirmed only when the jump to many internal hosts LASTS a minute (nd_confirm.scan_step): one
+            # traffic snapshot used to raise a critical alert AND let auto-defense cut the device (Rakesh, 11 Dec).
+            threat = CF.scan_step(self._portscan_seen.setdefault(ip, {}), n, time.time())
+            if threat:
+                self._record_alert("critical", f"{d.get('name') or ip} has been contacting {n} other devices on the "
+                                               "LAN for over a minute - possible network scan or an intruder spreading",
+                                   "Intrusion watch")
                 self._defense_act(threat, ip, d.get("mac", ""), d.get("name") or ip, f"{n} internal hosts",
                                   d.get("category", ""))
 
@@ -8143,19 +8157,34 @@ class App(tk.Tk):
                 continue                           # this camera has no reachable HTTP snapshot - skip quietly
             time.sleep(3)
             b = LC.fetch(used, auth=auth)
-            r = LC.compare(a, b, baseline_bytes=mem.get("base", 0))
+            bk = CF.camera_baseline_key(time.localtime().tm_hour)  # night IR frames are small: own baseline
+            r = LC.compare(a, b, baseline_bytes=mem.get(bk, 0))
+            if r["status"] != "ok":
+                # CONFIRM before alerting: many cameras cache their snapshot for a few seconds, and one small
+                # frame is often just a moment of dark. Take one more frame later; alert only if it agrees.
+                time.sleep(12)
+                c = LC.fetch(used, auth=auth)
+                r2 = LC.compare(b, c, baseline_bytes=mem.get(bk, 0))
+                if r2["status"] != r["status"]:
+                    r = r2 if r2["status"] == "ok" else {**r2, "status": "unconfirmed"}
             checked += 1
             name = d.get("name") or d.get("hostname") or ip
+            entry = {k: v for k, v in mem.items() if k in ("base", "base_n")}
+            entry["url"] = used
             if r["status"] == "ok":
-                updates[mac] = {"url": used, "base": LC.update_baseline(mem.get("base", 0), r["size"])}
+                entry[bk] = LC.update_baseline(mem.get(bk, 0), r["size"])
+                updates[mac] = entry
+            elif r["status"] == "unconfirmed":
+                updates[mac] = entry                   # the two looks disagreed: no alert, baseline untouched
             else:
-                updates[mac] = {"url": used, "base": mem.get("base", 0) or r["size"]}
+                entry[bk] = mem.get(bk, 0) or r["size"]
+                updates[mac] = entry
                 if r["status"] == "frozen":
                     frozen += 1
                 elif r["status"] == "dark":
                     dark += 1
                 self.q.put(("call", lambda rr=r, nm=name, p=ip:
-                            self._raise_alert(rr["sev"], f"Camera {nm} ({p}): {rr['detail']}", [], "Camera picture")))
+                            self._raise_alert(rr["sev"], f"Camera {nm} ({p}): {rr['detail']} (seen again on a second look 12 s later)", [], "Camera picture")))
         self.q.put(("call", lambda u=updates, ck=checked, fz=frozen, dk=dark: self._camera_picture_done(u, ck, fz, dk)))
 
     def _camera_picture_done(self, updates, checked, frozen, dark):

@@ -18,6 +18,25 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+## Network Doctor 8.08
+
+#### agent version 2.8.1
+
+### Alerts fire only on confirmed problems (no more one-sample alarms)
+
+Several checks raised an alert on a single sample. Each now has to see the problem again before it alerts:
+
+- **"Breach" phone push** - buzzes your phone only when the app itself judges the finding genuine. Findings it
+  marks likely-false or unconfirmed stay in the Alerts list with their verdict, but no longer send an urgent push.
+- **Beacon / phone-home** - an outside address seen a few times, with no program tied to it, is now shown as
+  "check" (a lead), not as a confirmed breach. A named program calling out, or a known-bad one, is still genuine.
+- **ARP spoofing (someone claiming to be the router)** - needs 5 claims spread over 10+ seconds, not one packet.
+- **Network loop from the router log** - raised only for the phrases routers log for a real loop, not for any log
+  line that happens to contain the word "loop".
+- **Intrusion watch (device contacting many PCs)** - the jump has to last a minute before it alerts or lets
+  auto-defense act, and an NVR/DVR pulling video from the cameras is no longer counted as a scan.
+- **Camera picture (frozen / covered)** - takes a second look 12 seconds later and alerts only if it agrees; night
+  pictures have their own normal size, so a dark night view is not reported as "covered".
 
 ## Network Doctor 8.07
 
