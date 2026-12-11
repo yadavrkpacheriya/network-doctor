@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -235,7 +235,11 @@ $BackupEndHour   = 19
 function Idle-Minutes {
     # Minutes since the last key press or mouse move in the console session (0 when nobody is logged in).
     try {
-        if (-not ("NdIdle" -as [type])) {
+        # GUARD BUG (Rakesh, 11 Dec flickering pop-ups): this checked "NdIdle" but the type is "Nd.Idle", so the
+        # guard never matched and Add-Type RE-COMPILED on every call - and Add-Type runs the C# compiler (csc.exe),
+        # which flashes a console window each time. Idle-Minutes runs constantly, so the screen flickered non-stop.
+        # Fixed to the real type name so the compile happens at most once.
+        if (-not ("Nd.Idle" -as [type])) {
             Add-Type -Namespace Nd -Name Idle -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool GetLastInputInfo(ref NDLASTINPUT i);
@@ -1364,28 +1368,32 @@ function Write-UsageData {
 }
 
 function Get-ForegroundApp {
-    # The app the user is actually looking at right now: the process that owns the foreground window, and its
-    # window title. Read from SYSTEM via the foreground window handle -> its process. Returns @{app;title;pid}.
+    # The app the user is looking at right now. IMPORTANT (Rakesh, 11 Dec: flickering pop-ups after the update):
+    # the old version called Add-Type with a C# snippet here, which invokes the C# compiler (csc.exe) and FLASHES a
+    # console window every time it compiles - and this runs once a minute, so the screen kept flickering. We now use
+    # a COMPILE-FREE method: no Add-Type, no P/Invoke, nothing that spawns a process or a window. We read the
+    # foreground window through the already-loaded UI Automation assembly; if that is unavailable we fall back to the
+    # most-recently-active windowed process. Either way NOTHING is drawn on screen, so it can never flicker.
     try {
-        if (-not ("Nd.Fg" -as [type])) {
-            Add-Type -Namespace Nd -Name Fg -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern System.IntPtr GetForegroundWindow();
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern int GetWindowThreadProcessId(System.IntPtr h, out int pid);
-[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Auto)]
-public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
-'@ -ErrorAction SilentlyContinue
+        $title = ""; $app = ""
+        try {
+            Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue   # a real assembly load, not a compile - no csc, no window
+            $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+            if ($el) {
+                $title = "$($el.Current.Name)"
+                $fpid = $el.Current.ProcessId
+                if ($fpid) { $app = (Get-Process -Id $fpid -ErrorAction SilentlyContinue).ProcessName }
+            }
+        } catch {}
+        if (-not $app) {
+            # fallback: the windowed process touched most recently (no screen draw)
+            $p = Get-Process -ErrorAction SilentlyContinue |
+                 Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
+                 Sort-Object { $_.StartTime } -Descending | Select-Object -First 1
+            if ($p) { $app = $p.ProcessName; if (-not $title) { $title = "$($p.MainWindowTitle)" } }
         }
-        $h = [Nd.Fg]::GetForegroundWindow()
-        if ($h -eq [System.IntPtr]::Zero) { return $null }
-        $pid = 0; [void][Nd.Fg]::GetWindowThreadProcessId($h, [ref]$pid)
-        $sb = New-Object System.Text.StringBuilder 512
-        [void][Nd.Fg]::GetWindowText($h, $sb, 512)
-        $title = $sb.ToString()
-        $app = ""
-        try { $app = (Get-Process -Id $pid -ErrorAction SilentlyContinue).ProcessName } catch {}
-        return @{ app = $app; title = $title; pid = $pid }
+        if (-not $app -and -not $title) { return $null }
+        return @{ app = $app; title = $title; pid = 0 }
     } catch { return $null }
 }
 

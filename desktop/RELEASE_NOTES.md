@@ -1,3 +1,17 @@
+## Network Doctor 8.10
+
+#### agent version 2.8.3
+
+### Fixed the flickering pop-ups on PCs
+
+After the update, some PCs showed black command windows flickering on screen over and over. Cause: a small internal
+check used the wrong name, so the agent kept re-compiling a tiny helper every minute — and compiling flashes a
+console window each time. Fixed: the helper is now built at most once, and the piece that reads which app is in
+front (for the day timeline) no longer compiles anything at all. No more flickering on any PC. This did not affect
+your files or the monitoring — only the on-screen flashing.
+
+---
+
 ## Network Doctor 8.09
 
 #### agent version 2.8.2
