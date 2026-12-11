@@ -206,7 +206,10 @@ class PcLink {
     if (r.statusCode == 401) throw PcError('This phone is no longer paired with $pcName. Pair again.');
     String reason = '';
     try {
-      reason = ((jsonDecode(r.body) as Map)['error'] ?? '').toString();
+      final m = jsonDecode(r.body) as Map;
+      // the PC returns {"error": ...} or {"ok": false, "message": ...}; show whichever is present so a real reason
+      // is surfaced instead of a bare "PC answered 500" (Rakesh, 11 Dec).
+      reason = (m['error'] ?? m['message'] ?? '').toString();
     } catch (_) {}
     if (r.statusCode == 403) {
       if (reason.toLowerCase().contains('remote access')) {

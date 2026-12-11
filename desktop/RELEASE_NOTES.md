@@ -1,3 +1,16 @@
+## Network Doctor 8.06
+
+#### agent version 2.8.0
+
+### Phone shows the real reason instead of "PC answered 500", and the error class is swept
+
+Checked every action the phone can trigger on the PC for the same fault that broke "Download setup" (code touching a
+window setting from the PC's background thread). That one was the only real case - it is fixed - and the rest are
+already safe. As a safety net, the phone now shows the PC's actual error message instead of a bare "PC answered
+500", so any future hiccup is readable.
+
+---
+
 ## Network Doctor 8.05
 
 #### agent version 2.8.0
