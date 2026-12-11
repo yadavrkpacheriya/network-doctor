@@ -18,6 +18,7 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+
 ## Network Doctor 8.14
 
 #### agent version 2.8.6
