@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1851,7 +1851,7 @@ function Do-Requests {
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     if (Want "fix-cpuram")   { Fix-CpuRam }
     if (Want "fix-disk")     { Fix-Disk }
-    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.7: the app's automatic, no-delete disk repair
+    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.8: the app's automatic, no-delete disk repair
     if (Want "fix-slow")     { Fix-Slow }
     if (Want "fix-security") { Fix-Security }
     if (Want "fix-crash")    { Fix-Crash }
@@ -1902,7 +1902,7 @@ function Fix-CpuRam {
 }
 
 function Fix-Disk([switch]$RepairOnly) {
-    # -RepairOnly (2.8.7) is the AUTOMATIC repair the app queues by itself for a disk/SSD error: it deletes
+    # -RepairOnly (2.8.8) is the AUTOMATIC repair the app queues by itself for a disk/SSD error: it deletes
     # nothing (no temp cleanup, no cleanmgr) and, if the physical disk is wearing out, schedules no check at all -
     # a full check stresses a dying disk; the files should be rescued first.
     # Free up AND REPAIR the disk (Rakesh, 11 Dec: SSD errors / bad partition must be SOLVED, not just flagged).
@@ -1952,7 +1952,7 @@ function Fix-Disk([switch]$RepairOnly) {
                 if ("$($v2.HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:" ; continue }
             } catch {}
             # Still not healthy -> mark the volume dirty so Windows' own check (autochk = chkdsk /f) repairs it at the
-            # next restart. 2.8.7: no longer starts "chkdsk X: /f /r /x" right away - on a data drive (D:) that ran
+            # next restart. 2.8.8: no longer starts "chkdsk X: /f /r /x" right away - on a data drive (D:) that ran
             # at once and force-dismounted it, cutting off open files such as Tally data mid-day. On a wearing-out
             # disk the automatic repair schedules nothing (see -RepairOnly above).
             if ($RepairOnly -and $smartBad) { continue }
@@ -2798,7 +2798,7 @@ if ($Mode -eq "fix") {
                 Repair-Volume -DriveLetter $dl -SpotFix -ErrorAction Stop | Out-Null
                 if ("$((Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue).HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:"; continue }
             } catch {}
-            # 2.8.7: only mark it for Windows' own check at the next restart - starting "chkdsk /f /r /x" now
+            # 2.8.8: only mark it for Windows' own check at the next restart - starting "chkdsk /f /r /x" now
             # force-dismounted a data drive (D:) and cut off files that were open on it.
             try { Start-Process "fsutil.exe" -ArgumentList "dirty set ${dl}:" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
             $scheduled += "${dl}:"
@@ -3166,8 +3166,25 @@ function Self-Heal {
         # go through wscript, (re)create it in the hidden form. "Task-IsHidden" reads the task's current action.
         Ensure-HiddenLauncher
         $bgLine = Agent-RunLine "background"
-        if (-not (Task-UsesHiddenLauncher $BgName))   { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
+        $wasOldVisibleTask = (-not (Task-UsesHiddenLauncher $BgName))
+        if ($wasOldVisibleTask) { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
         if (-not (Task-UsesHiddenLauncher $BootName)) { schtasks /Create /TN $BootName /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null }
+        # If the background task was still the OLD visible form, THIS running process was itself launched the old
+        # (window-flashing) way - upgrading the task alone does not stop the flashing, because this process keeps
+        # running with its visible console. Relaunch ONCE through the hidden launcher and let this copy go, so the
+        # flashing stops now rather than at the next reboot (Rakesh, 11 Dec: on 2.8.6 and still flickering). One-shot,
+        # guarded by a stamp so it can never loop.
+        if ($wasOldVisibleTask) {
+            $relaunchStamp = Join-Path $local "relaunched-hidden.txt"
+            if (-not (Test-Path -LiteralPath $relaunchStamp)) {
+                try { Set-Content -LiteralPath $relaunchStamp -Value (Get-Date).ToString("s") -Encoding ASCII } catch {}
+                try {
+                    Start-Process wscript.exe -ArgumentList '//B','//Nologo',"`"$LaunchVbs`"",'background' -WindowStyle Hidden -ErrorAction SilentlyContinue
+                    $mtx.ReleaseMutex()
+                    exit
+                } catch {}
+            }
+        }
         # Watchdog: run it hidden too (a bare "cmd /c watchdog.cmd" every 10 min flashed a window). Write a tiny
         # VBS that runs the watchdog with no window, and point the task at it.
         $wd = Join-Path $DST "watchdog.cmd"
