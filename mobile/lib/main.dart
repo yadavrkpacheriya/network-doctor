@@ -45,15 +45,21 @@ void main() async {
     Telemetry.instance.noteError('async', error, stack);
     return false; // still let the platform's own default handling happen
   };
+  runApp(const NetworkDoctorApp());
   // In-app notifications (no second app, no Firebase): start the background poller + live stream for the ntfy
-  // topic the PC pushes serious alerts to. Best-effort - never block app start.
+  // topic the PC pushes serious alerts to. Started AFTER the first screen is up: NotifyService.start() waits for
+  // the Android 13+ notification-permission answer, and awaiting it before runApp left a blank screen behind the
+  // permission dialog on first launch (and hung the CI screen test, 11 Dec). Best-effort - never blocks the app.
+  unawaited(_startNotifications());
+}
+
+Future<void> _startNotifications() async {
   try {
     await Workmanager().initialize(notifyCallbackDispatcher, isInDebugMode: false);
     final p = await SharedPreferences.getInstance();
     final topic = p.getString('push_topic') ?? '';
     await NotifyService.start(topic);
   } catch (_) {}
-  runApp(const NetworkDoctorApp());
 }
 
 class NetworkDoctorApp extends StatelessWidget {

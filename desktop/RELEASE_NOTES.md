@@ -12,6 +12,8 @@
   by itself and catches up on anything missed.
 - **No double or lost notifications.** The same alert could ring twice (live connection and background check),
   and two alerts in the same second replaced each other. Both fixed.
+- **No blank first screen.** On a new Android phone the app waited for the notification-permission answer before
+  showing anything; it now opens first and asks after.
 - **App update can't hang.** A download that stalled half-way used to spin forever; it now stops with a clear
   message after 30 seconds of silence.
 - **Clearer pairing errors** when something other than Network Doctor answers at the PC's address, and one odd
