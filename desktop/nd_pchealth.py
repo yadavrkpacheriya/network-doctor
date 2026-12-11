@@ -414,6 +414,32 @@ def judge_alert(kind, item, detail):
     k = (kind or "").lower()
     d = (detail or "").lower()
 
+    # SOLID PROOF OF A BREACH / VIRUS -> always "genuine", whatever kind AL.explain guessed. This is the signal
+    # that decides what "Fix all" holds for the user vs. clears (Rakesh, 11 Dec: "only ask me when there is a data
+    # breach or virus with solid proof"). A real attack leaves tells a normal program never does: it runs hidden /
+    # encoded / downloaded code, it is a named malware family, it was confirmed bad before, or it is calling an
+    # unknown outside address. Some of these alerts (fileless / bad-parent) arrive with a kind AL.explain maps to
+    # "malware"/"other", which the per-kind logic below would only call "check" - so they would be wrongly closed.
+    # Catching the PROOF here, kind-independently, keeps every real threat held. "A program is hiding on this PC -
+    # <name>" with NO such proof is NOT caught here: it is an unconfirmed lead, which is exactly what we clear.
+    _MALWARE_FAMILIES = ("xmrig", "redline", "asyncrat", "cobaltstrike", "cobalt strike", "mimikatz", "lockbit",
+                         "boltdownloader", "virtucontainer", "njrat", "quasar", "agenttesla", "formbook",
+                         "remcos", "nanocore", "darkcomet", "emotet", "trickbot", "qakbot", "raccoon")
+    _PROOF = ("running hidden", "hidden code", "hidden/downloaded", "downloaded code", "encoded command",
+              "encoded) command", "run hidden code", "running hidden code", "bypasses a normal virus",
+              "treat this pc as breached", "confirmed bad", "known bad", "known-bad")
+    _blob_sp = (str(item or "") + " " + d)
+    if any(f in d for f in _MALWARE_FAMILIES):
+        return {"verdict": "genuine", "reason": "This matches a known malware family by name - a real threat. Quarantine and clean this PC."}
+    # Proof markers and a high score are only trusted when the program is NOT a known business/Windows app: a
+    # signed app (Office, Chrome, WPS, Tally...) can trip a borderline score or share a word with these markers,
+    # and that is a false match, not a virus (test: OfficeClickToRun.exe score 6 must stay likely_false).
+    if not _is_safe_program(_blob_sp):
+        if any(s in d for s in _PROOF):
+            return {"verdict": "genuine", "reason": "There is solid proof here - a program running hidden, encoded or downloaded code, or a confirmed-bad signature. This is how a virus hides from a normal scan. Quarantine and clean this PC."}
+        if re.search(r"score\s*(1[0-9]|[89])\b", d):   # the agent's own threat score of 8+ = a real threat
+            return {"verdict": "genuine", "reason": "This program scored high on the agent's own threat checks - treat it as a real threat and clean this PC."}
+
     def num(pat, default=None):
         m = re.search(pat, d)
         try:

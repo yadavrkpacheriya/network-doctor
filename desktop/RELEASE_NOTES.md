@@ -1,3 +1,19 @@
+## Network Doctor 8.16
+
+#### agent version 2.8.6
+
+### "Fix all" now really clears everything except a real breach/virus
+
+Pressing "Fix all" was still leaving dozens of alerts and asking you to open each one — most of them were just
+normal business programs (WPS Office, Chrome plug-ins and the like) flagged as "a program is hiding on this PC",
+with no actual proof of anything wrong. Now "Fix all" clears every alert that has no solid proof of a breach or
+virus, and keeps only the ones that genuinely need you: a program with real evidence (a known virus name, hidden
+or downloaded code, calling an unknown outside address, or a high threat score) **or** a real hardware fault (a
+failing disk, a corrupt file system, memory errors). The 5-minute automatic clean-up follows the same rule, so the
+Alerts list stays showing only the things that truly matter — on its own, without you pressing anything.
+
+---
+
 ## Network Doctor 8.15 (phone app 1.81.0)
 
 ### Phone: an alert brain that learns which alerts are real in YOUR office, plus a bug sweep
@@ -20,6 +36,21 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+## Network Doctor 8.15
+
+#### agent version 2.8.6
+
+### "Fix all" now really clears everything except a real breach/virus
+
+Pressing "Fix all" was still leaving dozens of alerts and asking you to open each one — most of them were just
+normal business programs (WPS Office, Chrome plug-ins and the like) flagged as "a program is hiding on this PC",
+with no actual proof of anything wrong. Now "Fix all" clears every alert that has no solid proof of a breach or
+virus, and keeps only the ones that genuinely need you: a program with real evidence (a known virus name, hidden
+or downloaded code, calling an unknown outside address, or a high threat score) **or** a real hardware fault (a
+failing disk, a corrupt file system, memory errors). The 5-minute automatic clean-up follows the same rule, so the
+Alerts list stays showing only the things that truly matter — on its own, without you pressing anything.
+
+---
 
 ## Network Doctor 8.14
 

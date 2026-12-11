@@ -422,20 +422,51 @@ class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
         self.assertEqual(PH.judge_alert("beacon", "find.exe", "keeps calling the internet beacon phone-home")["verdict"],
                          "genuine")
 
-    def test_both_sweeps_are_wired_and_guarded(self):
+    def test_both_sweeps_hold_only_genuine_or_hardware(self):
+        # Rakesh, 11 Dec: Fix all should clear everything except a breach/virus with solid proof (genuine) or a
+        # real hardware fault; it must NOT hand back unconfirmed "hiding program" leads. Pin that both sweeps keep
+        # only (genuine OR real hardware problem) and close the rest.
         src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "NetworkDoctor.py")
         with open(src, encoding="utf-8") as f:
             s = f.read()
-        self.assertIn("def _is_bare_beacon", s)
-        self.assertIn("def _beacon_storm", s)
-        # Fix all
+        self.assertIn("def _is_real_hardware_problem", s)
         fa = s[s.index("def fix_all_alerts"):s.index("def _fix_all_done")]
-        self.assertIn("beacon_storm", fa)
-        self.assertIn('verdict != "genuine" and beacon_storm', fa)
-        # the 5-minute auto-close
+        self.assertIn('verdict == "genuine" or self._is_real_hardware_problem', fa)   # only these are held
         ac = s[s.index("def _auto_close_false"):s.index("def _secure_private_records")]
-        self.assertIn("beacon_storm", ac)
-        self.assertIn('v != "genuine" and beacon_storm', ac)
+        self.assertIn('v != "genuine" and not self._is_real_hardware_problem', ac)
+
+
+class OnlySolidProofNeedsApproval(unittest.TestCase):
+    """11 Dec (Rakesh: "Fix all should fix it; only ask me when there is a data breach or virus with solid proof").
+    judge_alert must return "genuine" for real proof - a named malware family, hidden/encoded/downloaded code, a
+    confirmed-bad signature, a high threat score, or calling an unknown address - AND only for those. An
+    unconfirmed "hiding program" lead (no proof) must NOT be genuine, so Fix all clears it."""
+    def v(self, detail, item=""):
+        return PH.judge_alert("rogue_program", item, detail)["verdict"]
+
+    def test_proof_is_genuine(self):
+        for d in (
+            "xmrig.exe steady phone-home to 46.8.127.244",
+            "a trusted Windows tool is being used to run hidden code - runs a hidden (encoded) command",
+            "cmd.exe started powershell.exe and it is running hidden/downloaded code - treat this PC as breached",
+            "find.exe found on disk AND calling the internet now - a possible breach",
+            "Possible breach - evil.exe (score 13) is calling out to the internet",
+            "x.exe score 9 calling out",
+        ):
+            self.assertEqual(self.v(d), "genuine", d)
+
+    def test_unconfirmed_hiding_program_is_not_genuine(self):
+        for d in (
+            r"A program is hiding on this PC - photolaunch.exe (C:\Users\x\AppData\photolaunch.exe)",
+            r"A program is hiding on this PC - promecefpluginhost.exe (C:\Users\x\promecefpluginhost.exe)",
+            r"A program is hiding on this PC - someapp.exe (C:\Users\x\someapp.exe)",
+        ):
+            self.assertNotEqual(self.v(d), "genuine", d)
+
+    def test_safe_app_high_score_stays_false(self):
+        # a signed business app that trips a borderline score is a false match, not a virus
+        self.assertEqual(self.v("Possible breach OfficeClickToRun.exe score 6"), "likely_false")
+        self.assertEqual(self.v(r"wps.exe (C:\Program Files\WPS Office\wps.exe) score 6"), "likely_false")
 
 
 class ConfirmedBadIsRemovedEvenWhenBeaconing(unittest.TestCase):

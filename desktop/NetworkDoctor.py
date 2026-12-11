@@ -83,7 +83,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.15"
+VERSION = "8.16"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -973,6 +973,19 @@ class App(tk.Tk):
     # per-IP; here we see them together and recognise the storm, so Fix all / the auto-sweep clear them - while any
     # beacon judge_alert calls genuine (a named-bad/high-score program behind it) is NEVER touched.
     _BEACON_RE = re.compile(r"\b(beacon|phone[- ]?home|keeps connecting|steady.*connect)\b", re.I)
+    # A genuine HARDWARE / health fault (failing disk, corrupt file system, memory errors) is a real problem the
+    # user should still see - it is not a "breach/virus" (so judge_alert may only call it "check" after the text is
+    # re-rendered), but it must NOT be swept away with the noise. "Fix all" keeps these too; only unconfirmed
+    # program leads and known false alarms are cleared (Rakesh, 11 Dec).
+    _HW_PROBLEM_RE = re.compile(
+        r"(unreadable sector|reallocated sector|smart|failing disk|disk is failing|life used|"
+        r"bad partition|file[ -]?system (is )?corrupt|corrupt file|needs repair|dirty volume|chkdsk|"
+        r"memory error|bad ram|ram module|almost full|disk almost full|low on space|not enough (free )?space|"
+        r"blue screen|bluescreen|bsod)", re.I)
+
+    def _is_real_hardware_problem(self, alert, explained):
+        txt = (str(alert.get("text", "")) + " " + str((explained or {}).get("detail", "")))
+        return bool(self._HW_PROBLEM_RE.search(txt))
 
     def _is_bare_beacon(self, kind, alert, explained):
         """A beacon/phone-home alert that names only an outside ADDRESS - no program (.exe), no bad-score / named-bad
@@ -1040,30 +1053,29 @@ class App(tk.Tk):
                         verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict", "")
                     except Exception:  # noqa: BLE001
                         verdict = ""
-                    # A fleet-wide BEACON STORM is environmental, not many breaches: when lots of PCs all show a
-                    # steady 'phone-home to <IP>' to assorted outside addresses with no bad program behind them, that
-                    # is the office's normal background traffic (Tally/SaaS/CDN), which judge_alert alone can only
-                    # call "check" per-IP. Close those here so "Fix all" actually clears them instead of handing 114
-                    # back (Rakesh, 11 Dec: "when I click Fix all it should fix it"). A beacon that judge_alert calls
-                    # genuine (a named-bad / high-score program behind it) is never swept - real breaches still stand.
-                    if verdict != "genuine" and beacon_storm and self._is_bare_beacon(kind, x, r):
-                        self.alert_log.set_status([x["id"]], "fixed",
-                                                  by="Fix all (fleet-wide phone-home storm - environmental)")
-                        false_closed += 1
-                        continue
-                    if verdict == "likely_false":
-                        self.alert_log.set_status([x["id"]], "fixed", by="Fix all (false alarm)")
-                        false_closed += 1
-                        continue
-                    # 2) has a safe auto-fix -> force it now (bypass the repeat threshold)
+                    # RULE (Rakesh, 11 Dec): "Fix all should fix it; only ask me when there is a data breach or
+                    # virus with SOLID PROOF." judge_alert returns "genuine" ONLY when there is that proof - a
+                    # confirmed-bad / named-malware signature, a high bad-score, a program calling an unknown
+                    # outside address, or hidden/encoded/downloaded code. Everything else ("likely_false" = a known
+                    # false alarm, "check" = an unrecognised program with NO proof it is bad, e.g. wps.exe /
+                    # promecefpluginhost.exe / photolaunch.exe "hiding") is NOT solid proof, so Fix all clears it
+                    # instead of handing 72 back. Only "genuine" is held for the user to decide (Quarantine/clean).
+                    if verdict == "genuine" or self._is_real_hardware_problem(x, r):
+                        needs_you += 1          # a real breach/virus with proof, or a real hardware fault (failing
+                        continue                # disk, corrupt FS, memory error) - only these are kept for a person
+                    # 1) has a safe auto-fix (e.g. a router guard) -> apply it now (bypass the repeat threshold)
                     has_safe = kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))
                     if has_safe and self.router_client(ask=False) is not None:
                         x["count"] = max(x.get("count", 1), 99)      # force _auto_fix past its repeat threshold
                         self._auto_fix(x)
                         fixed += 1
                         continue
-                    # 3) anything else needs a person (real breach/disk/etc.) - leave open
-                    needs_you += 1
+                    # 2) no solid proof -> close it (false alarm, environmental, or an unconfirmed lead)
+                    why = ("fleet-wide phone-home storm - environmental" if (beacon_storm and self._is_bare_beacon(kind, x, r))
+                           else "false alarm" if verdict == "likely_false"
+                           else "no proof of a breach/virus - unconfirmed lead")
+                    self.alert_log.set_status([x["id"]], "fixed", by="Fix all (%s)" % why)
+                    false_closed += 1
                 except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
                     needs_you += 1
             self.alert_log.save()
@@ -1109,15 +1121,16 @@ class App(tk.Tk):
                 except Exception:  # noqa: BLE001
                     v = ""
                     r = {}
-                # Fleet-wide phone-home storm = environmental (see fix_all_alerts). Close the bare beacons so the
-                # Alerts list stays REAL-only on its own, never a confirmed-bad one.
-                if v != "genuine" and beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r):
-                    self.alert_log.set_status([x["id"]], "fixed",
-                                              by="auto-closed: fleet-wide phone-home storm (environmental)")
-                    closed += 1
-                    continue
-                if v == "likely_false":
-                    self.alert_log.set_status([x["id"]], "fixed", by="auto-closed: false alarm (app-judged)")
+                # Keep the Alerts list REAL-only on its own (Rakesh, 11 Dec: it should hold only a breach/virus
+                # with solid proof - everything else is noise). judge_alert returns "genuine" only on solid proof
+                # (confirmed-bad, high score, calling an unknown address, hidden/encoded code); a "genuine" alert is
+                # NEVER auto-closed - it waits for the user. Everything else (likely_false, or an unconfirmed
+                # "check" lead like wps.exe/photolaunch.exe "hiding") has no proof, so it is closed here too.
+                if v and v != "genuine" and not self._is_real_hardware_problem(x, r):
+                    why = ("fleet-wide phone-home storm (environmental)" if (beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r))
+                           else "false alarm (app-judged)" if v == "likely_false"
+                           else "no proof of a breach/virus (unconfirmed lead)")
+                    self.alert_log.set_status([x["id"]], "fixed", by="auto-closed: %s" % why)
                     closed += 1
             if closed:
                 self.alert_log.save()
