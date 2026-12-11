@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1214,6 +1214,35 @@ function Lift-Containment {
     } catch {}
 }
 
+$PauseMarker = Join-Path $local "agent-paused.on"   # present = monitoring is PAUSED (IT stopped it from the phone/PC)
+
+function Agent-Paused {
+    return (Test-Path -LiteralPath $PauseMarker)
+}
+
+function Pause-Resume {
+    # IT pressed Stop / Start for this PC (or ALL) in Network Doctor or the phone app (Rakesh, 11 Dec:
+    # "stop agent through my mobile if needed in all or single pc"). PAUSE drops a marker; the main loop then
+    # skips all scanning, screen capture and reporting, but the agent stays installed, self-heals, and keeps
+    # listening for Resume/Update/Uninstall - so it can never be deleted by the user, and one tap brings it
+    # back. RESUME removes the marker and work starts again on the next cycle. Reversible, nothing is deleted.
+    if (Want "agent-pause") {
+        if (-not (Agent-Paused)) {
+            try { Set-Content -LiteralPath $PauseMarker -Value ((Get-Date).ToString("s")) -Encoding ASCII } catch {}
+        }
+        Health-Row "agent_power" "warning" "Monitoring" "PAUSED by IT - this PC is not being scanned or recorded. The agent stays installed; resume anytime."
+        Sync-Http
+    }
+    if (Want "agent-resume") {
+        $was = Agent-Paused
+        Remove-Item -LiteralPath $PauseMarker -Force -ErrorAction SilentlyContinue
+        if ($was) {
+            Health-Row "agent_power" "ok" "Monitoring" "RESUMED by IT - scanning and recording are back on."
+            Sync-Http
+        }
+    }
+}
+
 function Read-ChromeHistory {
     # Read a COPY of a Chrome/Edge/Brave History file (SQLite) using winsqlite3.dll - the SQLite that ships with
     # Windows 10 1709+ (no module to install). Returns [{url,title,visits,last}] newer than $CutoffUs, newest
@@ -1822,7 +1851,7 @@ function Do-Requests {
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     if (Want "fix-cpuram")   { Fix-CpuRam }
     if (Want "fix-disk")     { Fix-Disk }
-    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.4: the app's automatic, no-delete disk repair
+    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.7: the app's automatic, no-delete disk repair
     if (Want "fix-slow")     { Fix-Slow }
     if (Want "fix-security") { Fix-Security }
     if (Want "fix-crash")    { Fix-Crash }
@@ -1873,7 +1902,7 @@ function Fix-CpuRam {
 }
 
 function Fix-Disk([switch]$RepairOnly) {
-    # -RepairOnly (2.8.4) is the AUTOMATIC repair the app queues by itself for a disk/SSD error: it deletes
+    # -RepairOnly (2.8.7) is the AUTOMATIC repair the app queues by itself for a disk/SSD error: it deletes
     # nothing (no temp cleanup, no cleanmgr) and, if the physical disk is wearing out, schedules no check at all -
     # a full check stresses a dying disk; the files should be rescued first.
     # Free up AND REPAIR the disk (Rakesh, 11 Dec: SSD errors / bad partition must be SOLVED, not just flagged).
@@ -1923,7 +1952,7 @@ function Fix-Disk([switch]$RepairOnly) {
                 if ("$($v2.HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:" ; continue }
             } catch {}
             # Still not healthy -> mark the volume dirty so Windows' own check (autochk = chkdsk /f) repairs it at the
-            # next restart. 2.8.4: no longer starts "chkdsk X: /f /r /x" right away - on a data drive (D:) that ran
+            # next restart. 2.8.7: no longer starts "chkdsk X: /f /r /x" right away - on a data drive (D:) that ran
             # at once and force-dismounted it, cutting off open files such as Tally data mid-day. On a wearing-out
             # disk the automatic repair schedules nothing (see -RepairOnly above).
             if ($RepairOnly -and $smartBad) { continue }
@@ -2523,8 +2552,25 @@ function Send-Auth($mins = 6) {
     $ev = @(Get-WinEvent -FilterHashtable @{LogName = 'Security'; Id = 4625; StartTime = $since} `
             -MaxEvents 1000 -ErrorAction SilentlyContinue)
     if (-not $ev) { return }
+    # Only report 4625 events we have NOT reported before. Without this, every 5-min pass (and the 60/720-min
+    # look-backs) re-reads the SAME failed logons still inside the time window and re-appends them, so the app
+    # re-raises the identical "8 failed logins ... Last at 13:05:32" alert again and again with nothing new having
+    # happened (Rakesh, 11 Dec: "same alert without anything happening is showing again and again"). Watermark on
+    # the event RecordId (monotonic, survives restarts), like the browser-history logger. First run: record the
+    # newest id and report nothing old, so installing the agent does not dump the whole history as "new attacks".
+    $wmFile = Join-Path $local "auth-seen.txt"
+    $wm = [int64]0
+    try { if (Test-Path -LiteralPath $wmFile) { $wm = [int64]((Get-Content -LiteralPath $wmFile -TotalCount 1 -ErrorAction SilentlyContinue).Trim()) } } catch { $wm = 0 }
+    $maxId = $wm
+    foreach ($e in $ev) { if ([int64]$e.RecordId -gt $maxId) { $maxId = [int64]$e.RecordId } }
+    $firstRun = ($wm -eq 0)
+    # advance the watermark now so a mid-run failure can't replay these (append below is idempotent-safe)
+    try { Set-Content -LiteralPath $wmFile -Value ([string]$maxId) -Encoding ASCII } catch {}
+    if ($firstRun) { return }                      # first sight: seed the watermark, raise nothing historical
+    $fresh = @($ev | Where-Object { [int64]$_.RecordId -gt $wm })
+    if (-not $fresh) { return }                    # nothing newer than last time -> no re-alert
     $agg = @{}
-    foreach ($e in $ev) {
+    foreach ($e in $fresh) {
         $d = @{}
         try { foreach ($n in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' } } catch { continue }
         $acct = $d['TargetUserName']; if (-not $acct) { $acct = '?' }
@@ -2752,7 +2798,7 @@ if ($Mode -eq "fix") {
                 Repair-Volume -DriveLetter $dl -SpotFix -ErrorAction Stop | Out-Null
                 if ("$((Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue).HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:"; continue }
             } catch {}
-            # 2.8.4: only mark it for Windows' own check at the next restart - starting "chkdsk /f /r /x" now
+            # 2.8.7: only mark it for Windows' own check at the next restart - starting "chkdsk /f /r /x" now
             # force-dismounted a data drive (D:) and cut off files that were open on it.
             try { Start-Process "fsutil.exe" -ArgumentList "dirty set ${dl}:" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
             $scheduled += "${dl}:"
@@ -3032,9 +3078,53 @@ $BootName  = "NetworkDoctor Agent Boot"
 $WdName     = "NetworkDoctor Agent Watchdog"
 $FixName   = "NetworkDoctor Fix"
 $AgentPath = Join-Path $DST "networkdoctor-agent.ps1"
+$LaunchVbs = Join-Path $DST "nd-launch.vbs"
+
+function Ensure-HiddenLauncher {
+    # Rakesh, 11 Dec: "pop-ups are still flickering again and again". When a SYSTEM scheduled task (or the 10-min
+    # watchdog) launches powershell.exe or cmd.exe DIRECTLY, Windows creates a console window (conhost.exe) for an
+    # instant BEFORE PowerShell's own -WindowStyle Hidden can take effect - so a black box flashes on screen every
+    # time a task fires. The only way to stop that flash completely is to launch through WScript, which starts the
+    # process with its window already hidden (mode 0): no console is ever created, so nothing flashes. This tiny
+    # VBS is the launcher; every task runs "wscript nd-launch.vbs <mode>" instead of powershell/cmd directly.
+    $vbs = @'
+' NetworkDoctor hidden launcher - starts the agent with NO console window (no flicker). Arg 0 = mode.
+Dim mode : mode = "background"
+If WScript.Arguments.Count > 0 Then mode = WScript.Arguments(0)
+Dim sh : Set sh = CreateObject("WScript.Shell")
+Dim ps : ps = "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""%AGENT%"" -Mode " & mode
+' 0 = hidden window, False = don't wait. The agent is a long-running loop, so we never wait on it.
+sh.Run ps, 0, False
+'@
+    $vbs = $vbs.Replace("%AGENT%", $AgentPath)
+    try {
+        $cur = ""
+        if (Test-Path -LiteralPath $LaunchVbs) { $cur = Get-Content -LiteralPath $LaunchVbs -Raw -ErrorAction SilentlyContinue }
+        if ($cur -ne $vbs) { Set-Content -LiteralPath $LaunchVbs -Value $vbs -Encoding ASCII }
+    } catch {}
+}
 
 function Agent-RunLine($mode) {
+    # Launch via the hidden VBS so no console window ever flashes (Rakesh, 11 Dec). Fall back to a direct, hidden
+    # powershell launch only if the launcher file somehow isn't there yet (first run before Ensure-HiddenLauncher).
+    Ensure-HiddenLauncher
+    if (Test-Path -LiteralPath $LaunchVbs) {
+        return "wscript.exe //B //Nologo `"$LaunchVbs`" $mode"
+    }
     return "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AgentPath`" -Mode $mode"
+}
+
+function Task-UsesHiddenLauncher($name) {
+    # True only when the task EXISTS and its action already runs through wscript (the hidden launcher). A task that
+    # is missing, or still launches powershell/cmd directly (the old flashing form), returns $false so Self-Heal
+    # recreates it in the hidden form. Reads the task's command line from schtasks' verbose CSV output.
+    try {
+        $out = schtasks /Query /TN $name /FO LIST /V 2>$null
+        if (-not $out) { return $false }
+        $taskRun = ($out | Where-Object { $_ -match '^\s*Task To Run:\s*(.+)$' } | Select-Object -First 1)
+        if (-not $taskRun) { return $false }
+        return ($taskRun -match 'wscript')
+    } catch { return $false }
 }
 
 # Re-create anything a user removed. Runs as SYSTEM, so a standard user cannot stop it from coming back.
@@ -3069,17 +3159,24 @@ function Is-ServerPc {
 
 function Self-Heal {
     try {
-        # the background task(s) must exist
-        if (-not (schtasks /Query /TN $BgName 2>$null)) {
-            schtasks /Create /TN $BgName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null
-        }
-        if (-not (schtasks /Query /TN $BootName 2>$null)) {
-            schtasks /Create /TN $BootName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null
-        }
-        if (-not (schtasks /Query /TN $WdName 2>$null)) {
-            $wd = Join-Path $DST "watchdog.cmd"
-            if (Test-Path $wd) {
-                schtasks /Create /TN $WdName /TR ("cmd /c `"$wd`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
+        # the background task(s) must exist AND run through the hidden VBS launcher. On PCs installed before the
+        # hidden-launcher fix the tasks still launch powershell/cmd directly, which flashes a console window every
+        # time they fire (Rakesh, 11 Dec: flickering). A self-update only replaces this .ps1, never re-runs the
+        # installer - so the agent upgrades its OWN tasks here: if a task is missing, or its action does not already
+        # go through wscript, (re)create it in the hidden form. "Task-IsHidden" reads the task's current action.
+        Ensure-HiddenLauncher
+        $bgLine = Agent-RunLine "background"
+        if (-not (Task-UsesHiddenLauncher $BgName))   { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
+        if (-not (Task-UsesHiddenLauncher $BootName)) { schtasks /Create /TN $BootName /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null }
+        # Watchdog: run it hidden too (a bare "cmd /c watchdog.cmd" every 10 min flashed a window). Write a tiny
+        # VBS that runs the watchdog with no window, and point the task at it.
+        $wd = Join-Path $DST "watchdog.cmd"
+        if (Test-Path $wd) {
+            $wdVbs = Join-Path $DST "nd-watchdog.vbs"
+            $wdBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"cmd /c `"`"$wd`"`"`", 0, False`r`n"
+            try { if (-not (Test-Path -LiteralPath $wdVbs) -or (Get-Content -LiteralPath $wdVbs -Raw -ErrorAction SilentlyContinue) -ne $wdBody) { Set-Content -LiteralPath $wdVbs -Value $wdBody -Encoding ASCII } } catch {}
+            if (-not (Task-UsesHiddenLauncher $WdName)) {
+                schtasks /Create /TN $WdName /TR ("wscript.exe //B //Nologo `"$wdVbs`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
             }
         }
         # the folder lock-down (standard users: read+execute only)
@@ -3377,7 +3474,7 @@ $mtx = New-Object System.Threading.Mutex($false, "Global\NetworkDoctorAgentBG")
 if (-not $mtx.WaitOne(0)) { exit }
 if (Update-Self) {
     $mtx.ReleaseMutex()
-    Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
     exit
 }
 Lower-Priority      # housekeeping never outranks the user's own programs (2.0.0)
@@ -3609,9 +3706,31 @@ while ($true) {
     foreach ($d in $known) { if ($now   -notcontains $d) { Log-Usb "USB_OUT" "Removable drive removed"   $d 0 } }
     $known = $now
     $tick++
+    if ($tick % 20 -eq 0) { Pause-Resume }                # every ~60s: did IT press Stop / Start for this PC?
     if ($tick % 20 -eq 0) {                               # every ~60s: tamper check
         if (Uninstall-Allowed) { Do-Uninstall }          # IT turned it off from Network Doctor -> remove cleanly
         else { Self-Heal }                               # otherwise make sure nothing was removed by a user
+    }
+    # PAUSED: monitoring is stopped by IT. Keep only the lifelines - tamper check (above), self-update and
+    # uninstall (below) - so the agent survives, stays undeletable, and can be resumed or updated; skip all
+    # scanning, screen capture, connections and reporting until it is resumed.
+    if (Agent-Paused) {
+        if ($tick % 20 -eq 0 -or $tick % 40 -eq 0) {
+            $forced = ($tick % 20 -eq 0) -and (Want "update-now")
+            if ($forced -or ($tick % 40 -eq 0)) {
+                if (Update-Self) {
+                    $mtx.ReleaseMutex()
+                    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                    exit
+                }
+            }
+        }
+        if ($tick % 28800 -eq 0) {                        # still recycle daily so it never bloats while paused
+            $mtx.ReleaseMutex()
+            Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+            exit
+        }
+        continue
     }
     if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
     if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it
@@ -3627,7 +3746,7 @@ while ($true) {
         if ($forced -or ($tick % 40 -eq 0)) {
             if (Update-Self) {
                 $mtx.ReleaseMutex()
-                Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
                 exit
             } elseif ($forced) {
                 # IT asked for an update but there is nothing newer to pull - say so, so the health list isn't silent.
@@ -3664,7 +3783,7 @@ while ($true) {
         # event handlers and Get-WinEvent queries for days keeps growing whatever it is told to release; a
         # daily recycle costs nothing and is what stops it ending up as the biggest thing on the PC.
         $mtx.ReleaseMutex()
-        Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
         exit
     }
 }

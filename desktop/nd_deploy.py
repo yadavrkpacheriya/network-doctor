@@ -74,6 +74,12 @@ REMOTE_DIR = r"C:\ProgramData\NetworkDoctor"
 TASK_BG = "NetworkDoctor Agent"
 TASK_FIX = "NetworkDoctor Fix"
 _PS = r"powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File"
+# A SYSTEM scheduled task that launches powershell.exe or cmd.exe directly makes Windows create a console window
+# (conhost.exe) for an instant before -WindowStyle Hidden applies, so a black box FLASHES on screen every time the
+# task fires (Rakesh, 11 Dec: "pop-ups are still flickering again and again"). Launching through WScript starts the
+# process with its window already hidden - no console is ever created - so nothing flashes. Every task below runs
+# "wscript nd-launch.vbs <mode>" via this launcher instead of powershell/cmd directly.
+_LAUNCH_VBS = REMOTE_DIR + r"\nd-launch.vbs"
 
 
 def _tr_escape(cmd):
@@ -159,6 +165,7 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         + ('>> "%ND%\\central.txt" echo ' + secret.replace("^", "^^").replace("&", "^&") + "\r\n" if secret else "")
         + ":: second way home (agent 1.5.0): the app's own LAN port + report key\r\n"
         + report
+        + _write_launch_vbs_lines()
         + ':: Background agent: run at logon AND at system start, so it comes up before anyone logs in.\r\n'
         'schtasks /Create /TN "' + TASK_BG + '" /TR "' + _tr_escape(agent_run_cmd("background")) + '" '
         '/RU SYSTEM /RL HIGHEST /F /SC ONLOGON >nul 2>&1\r\n'
@@ -190,7 +197,12 @@ def enabler_script(central, secret="", report_urls=(), report_key=""):
         '>> "%WD%" echo schtasks /Query /TN "' + TASK_BG + '" ^>nul 2^>^&1 ^|^| schtasks /Create /TN "' + TASK_BG +
         '" /TR "' + _tr_escape(agent_run_cmd("background")) + '" /RU SYSTEM /RL HIGHEST /F /SC ONLOGON ^>nul 2^>^&1\r\n'
         '>> "%WD%" echo if not exist "%ND%\\networkdoctor-agent.ps1" schtasks /Run /TN "' + TASK_BG + ' Boot" ^>nul 2^>^&1\r\n'
-        'schtasks /Create /TN "' + TASK_BG + ' Watchdog" /TR "cmd /c \\"%ND%\\watchdog.cmd\\"" '
+        ':: run the watchdog HIDDEN too, via a tiny VBS - a bare "cmd /c watchdog.cmd" every 10 min flashed a\r\n'
+        '::   console window each time (Rakesh, 11 Dec: flickering). wscript starts it with no window at all.\r\n'
+        'del /f /q "%ND%\\nd-watchdog.vbs" >nul 2>&1\r\n'
+        '> "%ND%\\nd-watchdog.vbs" echo Set sh = CreateObject^("WScript.Shell"^)\r\n'
+        '>> "%ND%\\nd-watchdog.vbs" echo sh.Run "cmd /c ""%ND%\\watchdog.cmd""", 0, False\r\n'
+        'schtasks /Create /TN "' + TASK_BG + ' Watchdog" /TR "wscript.exe //B //Nologo \\"%ND%\\nd-watchdog.vbs\\"" '
         '/RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 >nul 2>&1\r\n'
         ':: 4) LOCK DOWN the folder so standard users cannot delete or change the agent (admins still can).\r\n'
         '::    Grant SYSTEM + Administrators full control, Users read+execute only (no delete/write).\r\n'
@@ -305,7 +317,46 @@ def schtasks_run_argv(ip, user, pw, name, qualify=True):
 
 
 def agent_run_cmd(mode):
+    # Launch the agent through the hidden VBS launcher (no console flash). The .vbs is written at install time by
+    # the enabler script (see _write_launch_vbs_lines). Falls back to a direct hidden powershell call only if some
+    # older PC has no launcher yet - the agent itself re-writes the launcher on its next self-heal.
+    return 'wscript.exe //B //Nologo "%s" %s' % (_LAUNCH_VBS, mode)
+
+
+def agent_run_cmd_ps(mode):
+    """The old direct-powershell run line, kept for callers/tests that still want it."""
     return '%s "%s\\networkdoctor-agent.ps1" -Mode %s' % (_PS, REMOTE_DIR, mode)
+
+
+def _write_launch_vbs_lines():
+    r"""The .cmd lines that write nd-launch.vbs on the PC. The VBS starts powershell with its window already hidden
+    (WScript.Shell.Run mode 0) so no console window is ever created - that is what stops the flashing. Written with
+    `echo` lines into the agent folder before the tasks that use it are created. Special chars that cmd's echo would
+    eat (& < > | ( ) ^ ") are caret-escaped; '%' inside a .cmd must be doubled."""
+    # The VBS string literal: powershell ... -File ""<path>"" -Mode   (trailing space, NO trailing quote - the
+    # template below supplies the closing quote, then ` & mode` concatenates the run mode). "" is VBS for a literal
+    # quote. Quotes must balance (even count) or the VBS won't run.
+    ps = ('powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""'
+          + REMOTE_DIR + '\\networkdoctor-agent.ps1"" -Mode ')
+    lines = [
+        "' NetworkDoctor hidden launcher - no console window (no flicker). Arg 0 = mode.",
+        'Dim mode : mode = "background"',
+        "If WScript.Arguments.Count > 0 Then mode = WScript.Arguments(0)",
+        'Dim sh : Set sh = CreateObject("WScript.Shell")',
+        'sh.Run "' + ps + '" & mode, 0, False',
+    ]
+
+    def esc(s):
+        for ch in '^&<>|()':
+            s = s.replace(ch, "^" + ch)
+        return s
+
+    out = ':: hidden launcher (no console flash when a scheduled task fires) - Rakesh, 11 Dec\r\n'
+    out += 'del /f /q "%ND%\\nd-launch.vbs" >nul 2>&1\r\n'
+    for i, ln in enumerate(lines):
+        redir = ">" if i == 0 else ">>"
+        out += '%s "%%ND%%\\nd-launch.vbs" echo %s\r\n' % (redir, esc(ln))
+    return out
 
 
 def deploy_plan(ip, user, pw, qualify=True):

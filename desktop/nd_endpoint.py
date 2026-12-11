@@ -193,6 +193,43 @@ def default_dir():
     return agent_local_dir()
 
 
+def forget_pc(folder, pc):
+    """Delete every report file for ONE PC name from the share, so a renamed / reset / retired PC stops showing as
+    a stale row in the Live PCs list (Rakesh, 11 Dec: reset RAHUL's PC and renamed it, but the OLD name still
+    shows). The agent re-registers under the NEW name after a restart + agent reinstall; this clears the stale OLD
+    one. Matched by file name (<kind>-<PCNAME>-<...>), case-insensitive, with the full name + a '-'/'.' boundary so
+    RAHUL-ACCOUNTS is never confused with a different RAHUL. Also removes the owner-only private records (shots /
+    activity) for that PC. Returns the number of files removed. Never raises."""
+    want = str(pc or "").strip().upper()
+    if not want:
+        return 0
+    removed = 0
+    seen = set()
+    for d in _dirs(folder):
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        for name in entries:
+            low = name.lower()
+            base = low.split("-", 1)[1] if "-" in low else low        # drop the <kind>- prefix
+            wl = want.lower()
+            if not (base.startswith(wl + "-") or base.startswith(wl + ".")):
+                continue
+            path = os.path.join(d, name)
+            key = os.path.normcase(os.path.abspath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _dirs(folder):
     """A reader's `folder` may be one path or a list of paths. Each path also implies its owner-only 'private'
     subfolder, so readers find the screenshots / monitoring logs whether they are still in the reports dir or have
