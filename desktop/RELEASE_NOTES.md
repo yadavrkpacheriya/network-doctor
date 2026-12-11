@@ -1,3 +1,26 @@
+## Network Doctor 8.02
+
+#### agent version 2.8.0
+
+### Fixed remote access without Tailscale (the firewall was blocking it), plus a clear CGNAT check
+
+Two fixes for "remote access without Tailscale didn't work":
+
+- **The real bug for a fixed public IP: the Windows Firewall rule.** The phone-link rule only allowed the office
+  subnet, so a connection coming in from the internet through the router port-forward was silently dropped - the
+  phone worked on office Wi-Fi but not from outside. Now, when direct remote access is on, the rule accepts the
+  connection from the internet too (your phone's saved key is still required on every call, so the open port is not
+  an open door); it narrows back to LAN-only when you turn direct access off. If your office has a fixed, reachable
+  static IP, this is what was stopping it.
+- **A CGNAT check for offices that don't have a public IP.** On ISPs that share one public address across customers
+  (common on Jio/Airtel), a port-forward can never be reached. The app now detects this before setting up a dead
+  forward and offers Tailscale instead (which works through CGNAT). Offices with a real static IP are correctly
+  detected as reachable and set up normally.
+
+(Coming next: seeing the full-day timeline and the screenshots on the phone too.)
+
+---
+
 ## Network Doctor 8.01
 
 #### agent version 2.8.0

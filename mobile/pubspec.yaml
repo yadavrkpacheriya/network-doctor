@@ -1,7 +1,7 @@
 name: network_doctor
 description: "Network Doctor - scan your Wi-Fi network and view the Network Doctor PC monitor."
 publish_to: 'none'
-version: 1.70.0+83
+version: 1.71.0+84
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

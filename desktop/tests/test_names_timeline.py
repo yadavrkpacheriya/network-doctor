@@ -239,3 +239,41 @@ class ScreenshotPasswordVault(unittest.TestCase):
         V.decrypt_to(out, self.PW, dest)
         with open(dest, "rb") as fh:
             self.assertEqual(fh.read(), b"\xff\xd8 image bytes")
+
+
+class CgnatDetection(unittest.TestCase):
+    """11 Dec (Rakesh: remote access without Tailscale failed many times). cgnat_status tells the app, BEFORE it
+    sets up a port-forward, whether the office is reachable from the internet - so a CGNAT office is steered to
+    Tailscale instead of a forward that silently does nothing."""
+    def setUp(self):
+        import nd_net as NET
+        self.NET = NET
+        self._pub, self._second, self._vpn = NET.public_ip_info, NET.second_opinion_ip, NET.vpn_tunnel_active
+
+    def tearDown(self):
+        self.NET.public_ip_info, self.NET.second_opinion_ip, self.NET.vpn_tunnel_active = self._pub, self._second, self._vpn
+
+    def _set(self, seen, isp="ISP", second="", vpn=False):
+        self.NET.public_ip_info = lambda: {"ip": seen, "isp": isp}
+        self.NET.second_opinion_ip = lambda: second
+        self.NET.vpn_tunnel_active = lambda: vpn
+
+    def test_real_public_ip_is_reachable(self):
+        self._set("49.36.1.1")
+        self.assertEqual(self.NET.cgnat_status("49.36.1.1")["verdict"], "reachable")
+
+    def test_cgnat_wan_is_flagged(self):
+        self._set("49.36.1.1")
+        self.assertEqual(self.NET.cgnat_status("100.90.1.2")["verdict"], "cgnat")
+
+    def test_internet_sees_cgnat_is_flagged(self):
+        self._set("100.80.1.1", isp="Jio")
+        self.assertEqual(self.NET.cgnat_status("100.80.1.1")["verdict"], "cgnat")
+
+    def test_router_private_but_public_differs_is_cgnat(self):
+        self._set("49.36.1.1")
+        self.assertEqual(self.NET.cgnat_status("192.168.100.2")["verdict"], "cgnat")
+
+    def test_active_vpn_is_inconclusive(self):
+        self._set("49.36.1.1", vpn=True)
+        self.assertEqual(self.NET.cgnat_status("49.36.1.1")["verdict"], "unknown")

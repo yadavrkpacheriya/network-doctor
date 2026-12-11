@@ -742,6 +742,61 @@ def vpn_tunnel_active():
     return False
 
 
+def cgnat_status(router_wan_ip=""):
+    """Can a router port-forward actually be reached from the internet, or is the office behind carrier-grade NAT
+    (CGNAT)? On most Indian fibre/4G plans (Jio, Airtel) the ISP shares one public IP across many customers, so the
+    'public IP' the router sees is a 100.64/10 CGNAT address that NOTHING on the internet can reach - a port-forward
+    there silently does nothing. This is almost certainly why remote access without Tailscale failed repeatedly
+    (Rakesh, 11 Dec). Returns a dict:
+      {"verdict": "reachable"|"cgnat"|"unknown",
+       "public_ip": <seen from the internet>, "router_ip": <router WAN>, "isp": <name>, "reason": <plain words>}
+    Tailscale works through CGNAT, so a 'cgnat' verdict means: use Tailscale, not a port-forward."""
+    info = public_ip_info() or {}
+    seen = (info.get("ip") or "").strip()
+    isp = info.get("isp") or ""
+    if vpn_tunnel_active():
+        return {"verdict": "unknown", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+                "reason": "A VPN/Tailscale tunnel is active, so the public-IP check could read the tunnel, not your "
+                          "real ISP connection. Turn the tunnel off and re-check, or just use Tailscale."}
+    if not seen:
+        return {"verdict": "unknown", "public_ip": "", "router_ip": router_wan_ip, "isp": isp,
+                "reason": "Could not reach the internet to check the public IP."}
+
+    def _in(ip, net):
+        try:
+            return ipaddress.ip_address(ip) in ipaddress.ip_network(net)
+        except ValueError:
+            return False
+
+    # 1) the address the internet sees for this office is itself a CGNAT / private range -> not reachable
+    if _in(seen, "100.64.0.0/10") or is_private(seen):
+        return {"verdict": "cgnat", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+                "reason": "Your ISP (%s) puts this office behind carrier-grade NAT - the public address is shared, "
+                          "so a router port-forward can't be reached from outside. Use Tailscale instead (it works "
+                          "through CGNAT)." % (isp or "your provider")}
+    # 2) the router's WAN address differs from what the internet actually sees -> there is another NAT above the
+    #    router (the ISP's), so a forward on the router is still not reachable. Cross-check with a 2nd source so one
+    #    provider's odd reading doesn't wrongly flag CGNAT.
+    if router_wan_ip and router_wan_ip != seen:
+        if _in(router_wan_ip, "100.64.0.0/10") or is_private(router_wan_ip):
+            return {"verdict": "cgnat", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+                    "reason": "The router's own WAN address (%s) is a private/CGNAT address while the internet sees "
+                              "%s - the ISP is doing the NAT, so a port-forward on your router can't be reached. "
+                              "Use Tailscale." % (router_wan_ip, seen)}
+        second = second_opinion_ip()
+        if second and second == router_wan_ip:
+            # two independent checks disagree with each other but one matches the router: inconclusive
+            return {"verdict": "unknown", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+                    "reason": "Public-IP checks disagree; cannot be sure the port-forward is reachable."}
+        return {"verdict": "cgnat", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+                "reason": "The internet sees %s but the router's WAN is %s - something above the router is doing "
+                          "NAT, so a port-forward there won't be reachable. Use Tailscale." % (seen, router_wan_ip)}
+    # 3) router WAN matches the internet-visible address (or we have no router IP but a clean public one): reachable
+    return {"verdict": "reachable", "public_ip": seen, "router_ip": router_wan_ip, "isp": isp,
+            "reason": "This office has a real, internet-reachable public IP (%s), so a router port-forward will "
+                      "work." % seen}
+
+
 def _down_stream(deadline, counter, lock, stop, errors):
     while time.time() < deadline and not (stop is not None and stop.is_set()):
         try:

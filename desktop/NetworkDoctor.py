@@ -82,9 +82,13 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.01"
+VERSION = "8.02"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
+
+
+class _StopDirect(Exception):
+    """Internal: stop direct-remote setup early when the office is behind CGNAT (a port-forward can't be reached)."""
 
 
 def setup_tags(tv):
@@ -8689,22 +8693,33 @@ class App(tk.Tk):
         self._ensure_share()
 
     def _ensure_phone_firewall(self):
-        """Make sure Windows Firewall allows the phone app to reach this PC (TCP 8787 + UDP discovery, from the
-        local subnet only). Idempotent and self-healing: run on every share start, so the phone keeps working
-        even after the firewall is turned back on or the rule is removed. Needs admin; silent best-effort."""
+        """Make sure Windows Firewall allows the phone app to reach this PC on TCP 8787.
+
+        When direct remote access is ON (a router port-forward to this PC), the connection from the phone arrives
+        from an INTERNET source address, not the office subnet - so a 'remoteip=localsubnet' rule silently drops it,
+        and the phone can reach the PC on office Wi-Fi but NOT from outside. That was a real reason remote access
+        failed even with a fixed public IP (Rakesh, 11 Dec). So: if direct remote is on, the TCP rule allows ANY
+        remote IP (the app's token is still required on every call, so the open port is not an open door); otherwise
+        it stays local-subnet only. UDP discovery is always LAN-only. Idempotent and self-healing; needs admin."""
         if not core.IS_WIN or not core.is_admin():
             return
         name = "Network Doctor phone link"
+        direct_on = bool(self._settings().get("remote_addr"))      # set when direct remote access is configured
+        scope = "any" if direct_on else "localsubnet"
         try:
-            have = name in core.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={name}"], 10)
-            if not have:
-                core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
-                          "action=allow", "protocol=TCP", f"localport={SH.HTTP_PORT}", "remoteip=localsubnet"], 10)
-                core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name} discovery", "dir=in",
+            # recreate the TCP rule each time with the right scope (delete-then-add), so turning direct remote on or
+            # off actually widens/narrows it instead of being skipped because a rule already exists.
+            core.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}", "protocol=TCP",
+                      f"localport={SH.HTTP_PORT}"], 10)
+            core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
+                      "action=allow", "protocol=TCP", f"localport={SH.HTTP_PORT}", f"remoteip={scope}"], 10)
+            disc = f"{name} discovery"
+            if disc not in core.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={disc}"], 10):
+                core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={disc}", "dir=in",
                           "action=allow", "protocol=UDP", f"localport={SH.DISCOVERY_PORT}", "remoteip=localsubnet"], 10)
-                self.q.put(("call", lambda: self._log_event(
-                    "info", "Opened Windows Firewall for the phone app (TCP %s) so it can connect on the office "
-                            "network." % SH.HTTP_PORT, "Phone link")))
+            self.q.put(("call", lambda: self._log_event(
+                "info", "Windows Firewall rule for the phone app set (TCP %s, remote=%s)." % (SH.HTTP_PORT, scope),
+                "Phone link")))
         except Exception:  # noqa: BLE001
             pass
 
@@ -9779,12 +9794,26 @@ class App(tk.Tk):
 
         def work():
             import nd_routeros as RO
-            msg, ok, pub = "", False, ""
+            import nd_net as NET
+            msg, ok, pub, cgnat = "", False, "", None
             try:
                 c = RO.from_settings(self._settings(), self.gw)
                 if not c:
                     msg = "No router login saved. Add it in Setup (router user + password), then try again."
                 else:
+                    # FIRST check the office is actually reachable from the internet. Behind carrier-grade NAT
+                    # (common on Jio/Airtel) a port-forward silently does nothing - which is why this kept failing
+                    # (Rakesh, 11 Dec). If CGNAT, do NOT set up a dead forward; steer to Tailscale.
+                    router_wan = ""
+                    try:
+                        with c:
+                            router_wan = c.public_ip() if hasattr(c, "public_ip") else ""
+                    except Exception:  # noqa: BLE001
+                        router_wan = ""
+                    cg = NET.cgnat_status(router_wan)
+                    if cg.get("verdict") == "cgnat":
+                        cgnat = cg
+                        raise _StopDirect()
                     with c:
                         err = c.setup_direct_remote(pc_ip, pub_port=port, pc_port=port)
                         try:
@@ -9800,11 +9829,29 @@ class App(tk.Tk):
                             self._settings()["remote_addr"] = addr      # phone adopts this as its remote hint
                             self._save_settings()
                             self._rhint = None                          # clear the cache so the hint updates now
+                        # widen the Windows Firewall rule to accept the connection coming from the INTERNET (the
+                        # port-forward delivers it from an internet source, which the local-subnet rule would drop)
+                        import threading as _th
+                        _th.Thread(target=self._ensure_phone_firewall, daemon=True).start()
                         self._rebaseline_config_async("direct remote access setup")
+            except _StopDirect:
+                pass          # CGNAT detected - handled in done() below
             except Exception as e:  # noqa: BLE001
                 msg = "Could not set up direct remote access: %s" % e
 
             def done():
+                if cgnat:
+                    # the office is behind CGNAT: a port-forward can never be reached. Explain plainly and offer the
+                    # one thing that DOES work through CGNAT - Tailscale (Rakesh, 11 Dec: it didn't work without it).
+                    if messagebox.askyesno(APP,
+                        "Remote access without Tailscale will NOT work for this office.\n\n%s\n\n"
+                        "This is why it kept failing before - not a setup mistake. The reliable fix is Tailscale, "
+                        "which connects your phone and this PC through an encrypted link that works even behind "
+                        "carrier-grade NAT, from anywhere.\n\nTurn on Tailscale remote access now?" % cgnat.get("reason", "")):
+                        self._remote_access_setup()
+                    self._log_event("info", "Direct remote access not possible (CGNAT: %s). Offered Tailscale."
+                                    % cgnat.get("reason", "")[:120], "Remote")
+                    return
                 if ok:
                     where = ("http://%s:%d" % (pub, port)) if pub else \
                         ("http://<your office public IP>:%d (ask your ISP, or see the router's WAN address)" % port)
@@ -9841,6 +9888,8 @@ class App(tk.Tk):
                     self._settings()["remote_addr"] = ""
                     self._save_settings()
                     self._rhint = None
+                    import threading as _th
+                    _th.Thread(target=self._ensure_phone_firewall, daemon=True).start()  # narrow back to LAN-only
                     self._rebaseline_config_async("direct remote access off")
                 else:
                     msg = "No router login saved."
