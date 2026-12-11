@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1907,6 +1907,38 @@ function Fix-Slow {
         $ex = Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { -not $_.Responding }
         if ($ex) { $ex | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Process explorer; $did += "restarted a frozen desktop" }
     } catch {}
+    # DISK AT 100% with plenty of free space (Rakesh, 11 Dec: C: has space but disk performance is 100%). Free space
+    # is irrelevant here - the disk is being saturated by I/O, not full. Measure it, name the top disk user, and calm
+    # the usual office-PC / fresh-reset culprits: SysMain (SuperFetch) and the first-boot Windows Search indexing can
+    # peg a disk for an hour after a reset. We lower them, never break Search for good.
+    try {
+        $busyPct = $null
+        try { $busyPct = [math]::Round((Get-Counter '\PhysicalDisk(_Total)\% Idle Time' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue) } catch {}
+        $diskBusy = ($busyPct -ne $null) -and ($busyPct -lt 15)        # <15% idle = ~85%+ busy = "100% disk"
+        if ($diskBusy) {
+            $top = ""
+            try {
+                $s = @(Get-Counter '\Process(*)\IO Data Bytes/sec' -ErrorAction SilentlyContinue).CounterSamples |
+                     Where-Object { $_.InstanceName -notin @('_total','idle','memory compression') } |
+                     Sort-Object CookedValue -Descending | Select-Object -First 1
+                if ($s) { $top = $s.InstanceName }
+            } catch {}
+            $did += "disk is ~$((100-$busyPct))% busy" + ($(if ($top) { " (top: $top)" } else { "" }))
+            # SysMain/SuperFetch thrashing an SSD is pointless and a known cause - set it to on-demand
+            try {
+                $sm = Get-Service SysMain -ErrorAction SilentlyContinue
+                if ($sm -and ($top -match 'sysmain|service host.*sysmain' -or $sm.Status -eq 'Running')) {
+                    Set-Service SysMain -StartupType Manual -ErrorAction SilentlyContinue
+                    Stop-Service SysMain -Force -ErrorAction SilentlyContinue
+                    $did += "calmed SysMain (SuperFetch) - a common SSD disk-100% cause"
+                }
+            } catch {}
+            # Windows Search first-time indexing after a reset: leave it (it finishes), but tell the user it is why.
+            if ($top -match 'searchindexer|searchprotocolhost') { $did += "Windows Search is doing its first-time indexing after the reset - this settles within an hour" }
+            if ($top -match 'tiworker|trustedinstaller|wuauclt|usoclient|service host.*update') { $did += "Windows Update is installing in the background after the reset - this settles after it finishes and a restart" }
+            if ($top -match 'msmpeng|antimalware') { $did += "Windows Defender is doing a full scan - normal after a reset, settles when it finishes" }
+        }
+    } catch {}
     if (-not $did.Count) { $did += "nothing was stuck - the PC is responding normally" }
     Health-Row "fix_slow" "ok" "Fix slow / hang" ($did -join "; ")
     # Also run the slowness diagnosis now, so after "Fix my PC" the health list shows the REAL reason it is slow
@@ -2545,7 +2577,8 @@ if ($Mode -eq "fix") {
         "starting" = 2; "Temporary files" = 45; "Internet cache" = 25; "Crash dumps" = 5
         "Chrome cache" = 30; "Edge cache" = 20; "Windows temp" = 40; "Windows Update leftovers" = 60
         "Prefetch" = 5; "Windows disk cleanup" = 120; "Checking Windows health" = 90
-        "Repairing Windows (this can take 15-30 min)" = 1200; "Emptying Recycle Bin" = 15
+        "Repairing Windows (this can take 15-30 min)" = 1200; "Disk recovery & repair" = 60
+        "Drive maintenance" = 90; "Event Viewer check & fix" = 40; "Emptying Recycle Bin" = 15
         "Flushing DNS" = 2; "Updating details" = 20
     }
     $HistFile = Join-Path $StatusDir "fix-times.json"
@@ -2614,6 +2647,11 @@ if ($Mode -eq "fix") {
         try { Sync-Http } catch {}      # so the app sees it move, not only this PC's own window
     }
     Set-Status "RUNNING|starting"
+    # Run the whole clean/repair at BACKGROUND CPU + disk priority, so the heavy steps (DISM, SFC, chkdsk, cache
+    # clears) never saturate the disk and freeze the foreground - that was making Chrome AND Task Manager go "not
+    # responding" the moment Fix my PC ran (Rakesh, 11 Dec). Lower-Priority sets this process to Idle priority and
+    # lowest I/O, so the user's own apps always win the disk.
+    try { Lower-Priority } catch {}
     Write-Host "`n  Fixing and cleaning this PC... please wait.`n" -ForegroundColor Cyan
     function Purge($path, $label) {
         if (-not (Test-Path $path)) { return }
@@ -2627,8 +2665,12 @@ if ($Mode -eq "fix") {
         Purge "C:\Users\*\AppData\Local\Temp" "Temporary files"
         Purge "C:\Users\*\AppData\Local\Microsoft\Windows\INetCache" "Internet cache"
         Purge "C:\Users\*\AppData\Local\CrashDumps" "Crash dumps"
-        Purge "C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Cache" "Chrome cache"
-        Purge "C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\Cache" "Edge cache"
+        # Browser cache ONLY when the browser is CLOSED - clearing a live browser's cache corrupts its open tabs and
+        # broke Google Sheets with "Loading issue - clear your cache and cookies" (Rakesh, 11 Dec). Skip a running one.
+        if (-not (Get-Process chrome -ErrorAction SilentlyContinue)) { Purge "C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Cache" "Chrome cache" }
+        else { Write-Host "       - Chrome cache (skipped - Chrome is open)" }
+        if (-not (Get-Process msedge -ErrorAction SilentlyContinue)) { Purge "C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\Cache" "Edge cache" }
+        else { Write-Host "       - Edge cache (skipped - Edge is open)" }
         Purge "$env:WINDIR\Temp" "Windows temp"
         Set-Status "RUNNING|Windows Update leftovers"
         Stop-Service wuauserv -Force; Purge "$env:WINDIR\SoftwareDistribution\Download" "Windows Update leftovers"; Start-Service wuauserv
@@ -2636,18 +2678,173 @@ if ($Mode -eq "fix") {
         Remove-Item "$env:WINDIR\Prefetch\*" -Force -ErrorAction SilentlyContinue
         Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue | Out-Null
         Write-Host "   - Windows disk cleanup (old updates, logs)"; Set-Status "RUNNING|Windows disk cleanup"
-        Dism.exe /Online /Cleanup-Image /StartComponentCleanup /Quiet | Out-Null   # reclaims WinSxS space, safe
+        cmd /c 'start "" /low /b /wait Dism.exe /Online /Cleanup-Image /StartComponentCleanup /Quiet' | Out-Null  # low I/O: never freeze the foreground
         Write-Host "   - Checking Windows health"; Set-Status "RUNNING|Checking Windows health"
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
             Write-Host "     Repairable damage found - repairing Windows (several minutes)..." -ForegroundColor Yellow
             Set-Status "RUNNING|Repairing Windows (this can take 15-30 min)"
-            Dism.exe /Online /Cleanup-Image /RestoreHealth /Quiet | Out-Null
-            sfc /scannow | Out-Null
+            # run DISM + SFC at LOW CPU AND background I/O (start /low), so even this heavy repair can't pin the disk
+            # and freeze the foreground (Rakesh, 11 Dec). /wait so the steps still finish in order.
+            cmd /c 'start "" /low /b /wait Dism.exe /Online /Cleanup-Image /RestoreHealth /Quiet' | Out-Null
+            cmd /c 'start "" /low /b /wait sfc /scannow' | Out-Null
             Write-Host "     Windows repair done."
         } else { Write-Host "     Windows is healthy." }
+        # DISK recovery + bad-partition repair (Rakesh, 11 Dec: Fix my PC did everything EXCEPT disk recovery). Same
+        # as the Fix-Disk repair: repair the file system online now; if a volume still reports errors (a corrupt or
+        # "bad" partition) schedule a full chkdsk /f /r for the next restart - that recovers readable data from, and
+        # marks off, bad sectors. Physical wear / unreadable sectors are reported as "replace the disk".
+        Write-Host "   - Disk recovery & bad-partition repair"; Set-Status "RUNNING|Disk recovery & repair"
+        $repaired = @(); $scheduled = @()
+        foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue |
+                          Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -match 'NTFS|ReFS' })) {
+            $dl = $v.DriveLetter
+            if ("$($v.HealthStatus)" -eq 'Healthy') { continue }
+            try {
+                Repair-Volume -DriveLetter $dl -SpotFix -ErrorAction Stop | Out-Null
+                if ("$((Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue).HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:"; continue }
+            } catch {}
+            try { Start-Process "chkdsk.exe" -ArgumentList "${dl}: /f /r /x" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+            try { Start-Process "fsutil.exe" -ArgumentList "dirty set ${dl}:" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
+            $scheduled += "${dl}:"
+        }
+        $diskBad = $false
+        foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+            $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            if (($d.HealthStatus -ne 'Healthy') -or ($c -and $c.ReadErrorsUncorrected -gt 0)) { $diskBad = $true }
+        }
+        if ($repaired)  { Write-Host ("     Repaired the file system on " + ($repaired -join ", ") + " now.") -ForegroundColor Green }
+        if ($scheduled) { Write-Host ("     A full disk repair (chkdsk /f /r) is scheduled on " + ($scheduled -join ", ") + " for the next restart.") -ForegroundColor Yellow }
+        if (-not $repaired -and -not $scheduled) { Write-Host "     The file system is healthy." }
+        if ($diskBad) { Write-Host "     NOTE: the physical disk reports wear / unreadable sectors - back up and plan to REPLACE it (software cannot cure that)." -ForegroundColor Red }
+
+        # SSD maintenance (Rakesh, 11 Dec: if the SSD has a health issue, fix/repair/maintain it). A healthy SSD is
+        # kept fast by TRIM (ReTrim) + Optimize-Volume; an HDD gets a light defrag. This is the real, safe "SSD
+        # maintenance" Windows does - it cannot repair physical wear (that is a replacement), but it keeps a good
+        # drive performing and recovers speed lost to un-trimmed blocks.
+        Write-Host "   - Drive maintenance (SSD TRIM / optimise)"; Set-Status "RUNNING|Drive maintenance"
+        foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue |
+                          Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -match 'NTFS|ReFS' })) {
+            try {
+                $media = (Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq (Get-Partition -DriveLetter $v.DriveLetter -ErrorAction SilentlyContinue | Get-Disk -ErrorAction SilentlyContinue).Number }).MediaType
+                # ONLY TRIM an SSD (-ReTrim). NEVER blind-defrag: defrag wears an SSD out, and an HDD is kept tidy by
+                # Windows' own scheduled maintenance (re-enabled just below) - so a spinning disk is never defragged
+                # here. Treat "unknown media" as an SSD for safety (TRIM is harmless on both).
+                if ("$media" -ne 'HDD') { Optimize-Volume -DriveLetter $v.DriveLetter -ReTrim -ErrorAction SilentlyContinue | Out-Null }
+            } catch {}
+        }
+        # Make sure Windows' own scheduled TRIM/defrag maintenance is on, so the drive stays fast between fixes.
+        try { & "$env:WINDIR\System32\schtasks.exe" /Change /TN "\Microsoft\Windows\Defrag\ScheduledDefrag" /ENABLE 2>$null | Out-Null } catch {}
+        Write-Host "     Drive optimised."
+
+        # EVENT VIEWER check + fix (Rakesh, 11 Dec: check Event Viewer and fix every issue so the system runs
+        # better). Read the last 3 days of System/Application critical+error events, group the known-fixable ones,
+        # and ACT on the ones that are safe to fix automatically: a crashed Windows service is restarted and set to
+        # auto-start; disk/file-system errors confirm the chkdsk already scheduled above; corrupt-system-file errors
+        # are covered by the SFC/DISM already run. Everything else is listed for IT. Never guesses, never deletes.
+        Write-Host "   - Event Viewer: check & fix"; Set-Status "RUNNING|Event Viewer check & fix"
+        try {
+            $since = (Get-Date).AddDays(-3)
+            $evs = @(Get-WinEvent -FilterHashtable @{ LogName=@('System','Application'); Level=@(1,2); StartTime=$since } -MaxEvents 400 -ErrorAction SilentlyContinue)
+            $fixedSvc = @(); $diskEvt = 0; $corruptEvt = 0; $crashApps = @{}; $other = 0
+            foreach ($e in $evs) {
+                $msg = "$($e.Message)"; $ml = $msg.ToLower(); $pr = "$($e.ProviderName)"
+                # a Windows service that terminated unexpectedly (Service Control Manager, Event 7031/7034) - restart
+                # it and set it to recover automatically, so the feature it runs comes back.
+                if ($pr -eq 'Service Control Manager' -and $e.Id -in 7031,7034) {
+                    $svc = ($msg -split 'The ')[1]; if ($svc) { $svc = ($svc -split ' service')[0].Trim() }
+                    if ($svc) {
+                        $s = Get-Service -DisplayName $svc -ErrorAction SilentlyContinue
+                        if (-not $s) { $s = Get-Service -Name $svc -ErrorAction SilentlyContinue }
+                        if ($s -and $s.StartType -ne 'Disabled') {
+                            try {
+                                & sc.exe failure "$($s.Name)" reset= 86400 actions= restart/60000/restart/60000/restart/60000 2>$null | Out-Null
+                                if ($s.Status -ne 'Running') { Start-Service -Name $s.Name -ErrorAction SilentlyContinue }
+                                if ($fixedSvc -notcontains $s.Name) { $fixedSvc += $s.Name }
+                            } catch {}
+                        }
+                    }
+                }
+                elseif ($pr -match 'disk|Ntfs|volmgr|storahci' -or $ml -match 'bad block|unreadable|the device.*has a bad') { $diskEvt++ }
+                elseif ($ml -match 'corrupt' -and $ml -match 'file|system') { $corruptEvt++ }
+                elseif ($e.Id -in 1000,1002 -and $pr -match 'Application Error|Application Hang') {
+                    $app = ($msg -split '\s')[0]; if ($app) { $crashApps[$app] = ($crashApps[$app] + 1) }
+                }
+                else { $other++ }
+            }
+            if ($fixedSvc.Count) { Write-Host ("     Restarted & set to auto-recover: " + ($fixedSvc -join ", ")) -ForegroundColor Green }
+            if ($diskEvt)   { Write-Host "     $diskEvt disk/file-system error event(s) - the disk repair above handles these." -ForegroundColor Yellow }
+            if ($corruptEvt){ Write-Host "     $corruptEvt corrupt-file event(s) - the Windows repair (SFC/DISM) above handles these." -ForegroundColor Yellow }
+            if ($crashApps.Count) {
+                $top = ($crashApps.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Key) (x$($_.Value))" }) -join ", "
+                Write-Host "     Apps crashing/hanging often: $top - reinstall or update these." -ForegroundColor Yellow
+            }
+            if (-not $fixedSvc.Count -and -not $diskEvt -and -not $corruptEvt -and -not $crashApps.Count) {
+                Write-Host "     No fixable errors in the Event log." -ForegroundColor Green
+            }
+            # record a compact summary for the IT PC's findings
+            Health-Row "event_check" "ok" "Event Viewer tune-up" (
+                ("services fixed: " + ($(if ($fixedSvc.Count) { $fixedSvc -join ',' } else { 'none' }))) +
+                "; disk events: $diskEvt; corrupt-file events: $corruptEvt; crashing apps: $($crashApps.Count); other errors: $other")
+        } catch {}
+
         Lock-Gateway                                                               # router-drop shield (needs rights)
-        Write-Host "   - Recycle Bin"; Set-Status "RUNNING|Emptying Recycle Bin"; Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+        # Recycle Bin: Clear-RecycleBin as SYSTEM (the scheduled task's account) only empties SYSTEM's own bin, so
+        # the logged-in user's bin stayed full after Fix my PC (Rakesh, 11 Dec). Empty EVERY drive's hidden
+        # $Recycle.Bin folder by path - that clears every user's deleted files whatever account runs this. Then also
+        # call Clear-RecycleBin for the interactive user when we are NOT SYSTEM, as a belt-and-braces.
+        Write-Host "   - Recycle Bin"; Set-Status "RUNNING|Emptying Recycle Bin"
+        foreach ($drv in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Root -match '^[A-Za-z]:\\$' })) {
+            $rb = Join-Path $drv.Root '$Recycle.Bin'
+            if (Test-Path -LiteralPath $rb) {
+                Get-ChildItem -LiteralPath $rb -Force -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                    # inside each per-user SID folder, remove the deleted items ($I index + $R data) but keep the
+                    # SID folder and desktop.ini so Windows does not have to rebuild the bin.
+                    Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -ne 'desktop.ini' } |
+                        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        if (-not $asSystem) { Clear-RecycleBin -Force -ErrorAction SilentlyContinue }
         Write-Host "   - Flushing DNS"; Set-Status "RUNNING|Flushing DNS"; ipconfig /flushdns | Out-Null
+
+        # HANG FIX (Rakesh, 11 Dec: Chrome and other apps keep hanging). Tackle the common causes that make every
+        # app freeze: a thrashing Windows Search index, a stuck print spooler, bloated icon/thumbnail caches, and a
+        # browser left with a broken/locked profile cache. None of this touches the user's files or bookmarks.
+        Write-Host "   - Fixing hangs (caches, stuck services)"; Set-Status "RUNNING|Fixing hangs"
+        $reboot = $false
+        try {
+            # NOTE: we deliberately do NOT restart Windows Search here - that forces a full reindex which pins the
+            # disk at 100% and makes the hang WORSE right after the fix (Rakesh, 11 Dec: Chrome + Task Manager both
+            # not responding after Fix my PC). We only do light, safe things; a pending restart clears the rest.
+            # a wedged print spooler makes Office/Chrome print dialogs (and sometimes the app) hang
+            $sp = Get-Service Spooler -ErrorAction SilentlyContinue
+            if ($sp -and $sp.Status -ne 'Running') { Start-Service Spooler -ErrorAction SilentlyContinue }
+            # clear the icon + thumbnail cache (a corrupt one freezes Explorer and file dialogs)
+            Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\iconcache_*.db","$env:LOCALAPPDATA\Microsoft\Windows\Explorer\thumbcache_*.db" -Force -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            # Browser cache: clear it ONLY when the browser is CLOSED. Deleting a running browser's cache corrupts
+            # its open tabs - that is what broke Google Sheets with "Loading issue - clear your cache and cookies"
+            # right after Fix my PC (Rakesh, 11 Dec). So skip any browser that is currently running; cookies,
+            # logins, bookmarks and history are never touched either way.
+            if (-not (Get-Process chrome -ErrorAction SilentlyContinue)) {
+                Remove-Item "$env:LOCALAPPDATA\Google\Chrome\User Data\*\Cache\*" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (-not (Get-Process msedge -ErrorAction SilentlyContinue)) {
+                Remove-Item "$env:LOCALAPPDATA\Microsoft\Edge\User Data\*\Cache\*" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            # a process stuck "Not Responding" and eating a core keeps the whole PC slow - note the worst ones (we do
+            # NOT kill the user's app blindly; Explorer is restarted below when we are in the user's session).
+            $hung = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { -not $_.Responding -and $_.MainWindowHandle -ne 0 })
+            if ($hung.Count) { Write-Host ("     Not responding: " + (($hung | ForEach-Object ProcessName | Select-Object -Unique) -join ", ") + " - will recover after a restart.") -ForegroundColor Yellow }
+            # PENDING REBOOT is the single biggest cause of "everything hangs after a fix": the chkdsk we scheduled,
+            # a half-finished Windows update, or a pending rename all leave the PC running degraded until a restart.
+            if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+                (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue) -or
+                $scheduled.Count) { $reboot = $true }
+        } catch {}
+
         Write-Host "   - Updating details"; Set-Status "RUNNING|Updating details"; Send-Details; Send-Connections; Sync-Http
         if (-not $asSystem) {                                                      # restarting Explorer only makes
             Write-Host "   - Restarting Explorer"                                  # sense in the user's own session
@@ -2655,7 +2852,12 @@ if ($Mode -eq "fix") {
             if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
         }
         $freed = [math]::Round(((Get-PSDrive C).Free - $before)/1MB); if ($freed -lt 0) { $freed = 0 }
-        $msg = "PC cleaned and optimised. Freed about $freed MB. If it is still slow, tell IT."
+        if ($reboot) {
+            $msg = "PC cleaned and optimised. Freed about $freed MB. IMPORTANT: please RESTART this PC - a restart is needed to finish the disk repair / updates and clear the app hangs."
+            Write-Host "`n  ***** PLEASE RESTART THIS PC to finish the fix and stop the hangs. *****`n" -ForegroundColor Red
+        } else {
+            $msg = "PC cleaned and optimised. Freed about $freed MB. If it is still slow, tell IT."
+        }
         Write-Host "`n  $msg`n" -ForegroundColor Green
         # The PC IS cleaned even when the report could not be delivered - say so instead of "Could not finish".
         $note = ""

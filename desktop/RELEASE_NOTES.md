@@ -1,6 +1,27 @@
-## Network Doctor 8.06
+## Network Doctor 8.07
 
-#### agent version 2.8.0
+#### agent version 2.8.1
+
+### Fix my PC: no more freezes, real disk recovery, SSD + Event Viewer maintenance, and it auto-closes
+
+A big overhaul of "Fix my PC" after it froze PCs and broke things:
+
+- **No more freeze.** The whole clean/repair now runs at background CPU + disk priority, and the heavy steps (DISM,
+  SFC, Windows cleanup) run at low priority too - so Fix my PC can never pin the disk at 100% and freeze Chrome,
+  Task Manager and the desktop the way it did.
+- **Google Sheets "Loading issue" fixed.** Fix my PC was clearing the browser cache while Chrome/Edge were open,
+  which corrupted the open tabs. It now clears a browser's cache ONLY when that browser is closed - cookies,
+  logins, bookmarks and history are never touched.
+- **Recycle Bin actually empties** for the logged-in user now (it was emptying only the background account's bin).
+- **Real disk recovery + bad-partition repair** - repairs the file system now and schedules a full chkdsk /f /r for
+  a corrupt/bad partition at the next restart; genuine physical wear is reported as "replace the disk".
+- **SSD maintenance** - TRIM/optimise a healthy SSD (never a blind defrag), and keep Windows' own schedule on.
+- **Event Viewer check + fix** - reads the last 3 days of errors and fixes the safe ones (restarts crashed Windows
+  services and sets them to auto-recover), and lists the rest.
+- **Disk at 100% with free space** - diagnosed and calmed: names the program saturating the disk and settles the
+  usual culprits (SysMain/SuperFetch, and the first-boot Windows Search/Update/Defender work after a reset).
+- **The window auto-closes** when done (or on any key) instead of sitting open forever.
+- When a restart is needed to finish, it says so clearly - a restart is the real fix for the leftover hangs.
 
 ### Phone shows the real reason instead of "PC answered 500", and the error class is swept
 

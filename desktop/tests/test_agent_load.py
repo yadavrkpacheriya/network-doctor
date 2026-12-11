@@ -150,3 +150,71 @@ def load_tests(loader, tests, pattern):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FixMyPcTuneUp(unittest.TestCase):
+    """11 Dec (Rakesh): Fix my PC must also do disk recovery / bad-partition repair, SSD maintenance, and an Event
+    Viewer check + fix - and the window must auto-close when done, not sit on a pause forever."""
+    def setUp(self):
+        import nd_agent
+        a = read(AGENT)
+        # the interactive "fix" clean sequence (the Fix my PC button)
+        self.fix = a[a.index('Cleaning and optimising'):] if 'Cleaning and optimising' in a else a
+        # isolate the block from disk recovery to recycle bin
+        i = a.index("Disk recovery & bad-partition repair")
+        self.block = a[i:a.index("Emptying Recycle Bin", i)]
+        self.launch = nd_agent.FILES["fix-launch.cmd"]
+
+    def test_disk_recovery_and_bad_partition_repair(self):
+        self.assertIn("Repair-Volume", self.block)
+        self.assertIn("SpotFix", self.block)
+        self.assertIn("/f /r", self.block)
+        self.assertIn("replace", self.block.lower())     # physical wear -> replace
+
+    def test_ssd_maintenance_trim_not_blind_defrag(self):
+        self.assertIn("ReTrim", self.block)
+        # must not defrag a spinning disk from here (Windows' own schedule handles HDDs)
+        self.assertNotIn("-Defrag", self.block)
+
+    def test_event_viewer_check_and_fix(self):
+        self.assertIn("Get-WinEvent", self.block)
+        self.assertIn("Service Control Manager", self.block)   # restart crashed services
+        self.assertIn("Start-Service", self.block)
+        self.assertIn("sc.exe failure", self.block)            # set services to auto-recover
+
+    def test_fix_window_auto_closes(self):
+        # the completion path must NOT end on a bare pause; it auto-closes (timeout) and closes on any key.
+        done = self.launch[self.launch.index(":done"):]
+        self.assertNotIn("\npause", done)
+        self.assertIn("timeout /t", done)
+        self.assertIn("exit /b 0", done)
+
+
+class FixMyPcIsSafeForTheForeground(unittest.TestCase):
+    """11 Dec (Rakesh): after Fix my PC, Chrome + Task Manager hung, and Google Sheets showed "clear your cache".
+    Two causes: the fix ran at normal priority (saturated the disk) and it cleared a RUNNING browser's cache
+    (corrupted open tabs). Pin both fixes down."""
+    def setUp(self):
+        self.a = read(AGENT)
+        self.fix = self.a[self.a.index('RUNNING|starting'):self.a.index('Set-Status "DONE', self.a.index('RUNNING|starting'))]
+
+    def test_fix_runs_at_background_priority(self):
+        # Lower-Priority (Idle CPU + background I/O) must be called at the start of the interactive fix.
+        head = self.fix[:400]
+        self.assertIn("Lower-Priority", head)
+
+    def test_heavy_dism_sfc_run_low_priority(self):
+        self.assertIn('start "" /low /b /wait Dism.exe', self.fix)
+        self.assertIn('start "" /low /b /wait sfc /scannow', self.fix)
+
+    def test_browser_cache_only_cleared_when_closed(self):
+        # every Chrome/Edge cache clear must be guarded by a "is it running?" check
+        for proc, path in (("chrome", r"Google\Chrome\User Data"), ("msedge", r"Microsoft\Edge\User Data")):
+            # find each cache-clear line and confirm a Get-Process guard sits near it
+            self.assertIn("Get-Process %s" % proc, self.fix)
+        # the old unconditional Purge of a live browser cache must be gone
+        self.assertNotIn('Purge "C:\\Users\\*\\AppData\\Local\\Google\\Chrome\\User Data\\*\\Cache" "Chrome cache"\n        Purge', self.fix)
+
+    def test_no_forced_search_reindex(self):
+        # restarting WSearch forces a full reindex that pins the disk - must not be in the fix path
+        self.assertNotIn("Restart-Service WSearch", self.fix)

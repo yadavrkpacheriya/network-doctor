@@ -40,5 +40,8 @@ goto loop
 
 :done
 echo(
-pause
+echo    This window closes in a few seconds - or press any key to close it now.
+rem auto-close after the work is done: timeout counts down AND closes on any key press (Rakesh, 11 Dec: it was
+rem stuck on pause and never closed). /nobreak is NOT used, so a click/keypress closes it immediately.
+timeout /t 8 >nul 2>&1
 exit /b 0

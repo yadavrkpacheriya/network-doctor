@@ -480,7 +480,7 @@ def judge_alert(kind, item, detail):
 
     # housekeeping / notes are not problems
     if k in ("auto_care", "auto_removed", "backup", "agent_update", "deep_scan", "undo",
-             "new_dest", "ram_module", "slow_startup"):
+             "new_dest", "ram_module", "slow_startup", "event_check", "fix_disk", "fix_crash"):
         return {"verdict": "likely_false", "reason": "Informational - not a fault."}
 
     # default: we can't auto-judge this kind; let the user look
