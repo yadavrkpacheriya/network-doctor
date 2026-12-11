@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.99"
+VERSION = "8.00"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1060,6 +1060,17 @@ class App(tk.Tk):
                 self.alert_log.save()
                 self.q.put(("call", self._refresh_alerts))
         except Exception:  # noqa: BLE001 - a background mop-up must never crash the tick
+            pass
+
+    def _secure_private_records(self):
+        """Keep the screenshots + monitoring logs in an owner-only folder on THIS IT PC (Rakesh, 11 Dec: they
+        should be on my PC so the user cannot see or delete them). Locks reports/private to this Windows account
+        and sweeps any share-delivered records into it. Safe to call often; never raises."""
+        try:
+            cfg = self._settings().get("endpoint_dir") or ""
+            EP.secure_private_dir(cfg)
+            EP.sweep_private(cfg)
+        except Exception:  # noqa: BLE001
             pass
 
     def _tab_inventory(self):
@@ -2083,12 +2094,15 @@ class App(tk.Tk):
             if not fn:
                 return
             import os as _os
-            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
-            path = _os.path.join(folder, fn)
+            cfg = self._settings().get("endpoint_dir") or ""
+            # screenshots live in the owner-only 'private' folder; fall back to the plain reports dir for old ones
+            path = _os.path.join(EP.private_dir(cfg), fn)
+            if not _os.path.exists(path):
+                path = _os.path.join(EP.reports_dir(cfg), fn)
             if not _os.path.exists(path):
                 from tkinter import messagebox
-                messagebox.showinfo(APP, "That screenshot isn't in the IT PC's report folder (it may have been "
-                                    "pruned, or the PC's share was down when it was taken).")
+                messagebox.showinfo(APP, "That screenshot isn't on this IT PC (it may have been pruned, or the "
+                                    "PC's share was down when it was taken).")
                 return
             try:    # open with the default image viewer on the IT PC
                 _os.startfile(path)  # noqa: S606 - Windows, IT PC only
@@ -4596,6 +4610,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_falsesweep_t", 0) > 300:  # every 5 min: auto-close alerts the app can
                 self._falsesweep_t = time.time()                       # see are false alarms, so the list only ever
                 threading.Thread(target=self._auto_close_false, daemon=True).start()  # holds REAL issues (Rakesh 11Dec)
+            if time.time() - getattr(self, "_privsweep_t", 0) > 300:   # every 5 min: move screenshots + monitoring
+                self._privsweep_t = time.time()                        # logs into the owner-only private folder
+                threading.Thread(target=self._secure_private_records, daemon=True).start()
             if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed
                 self._brain_t = time.time()                           # threats into one office-wide brain and
                 threading.Thread(target=self._brain_publish, daemon=True).start()  # publish it for the agents
@@ -8708,6 +8725,9 @@ class App(tk.Tk):
                 # 9 Dec). Off the UI thread so a slow netsh never freezes the app.
                 import threading
                 threading.Thread(target=self._ensure_phone_firewall, daemon=True).start()
+                # Lock the screenshots / monitoring-record folder to this Windows account only (Rakesh, 11 Dec),
+                # and sweep anything already delivered into it. Off the UI thread (icacls can be slow).
+                threading.Thread(target=self._secure_private_records, daemon=True).start()
         elif not need and self.share:
             self.share.stop()
             self.share = None

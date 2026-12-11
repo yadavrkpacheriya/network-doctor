@@ -1,3 +1,23 @@
+## Network Doctor 8.00
+
+#### agent version 2.8.0
+
+### Screenshots and monitoring records are locked to your Windows account
+
+The screenshots, the day-timeline log, the browsing log and the screen-name log now live in a `private` folder
+inside your reports folder that is locked to YOUR Windows account only (plus SYSTEM / Administrators). An ordinary
+employee - even one who can reach the shared reports folder over the network - cannot open or delete anything in
+it. The app sweeps these records into the locked folder every few minutes; normal reports (health, usage summary)
+stay browsable as before.
+
+How to open a screenshot:
+- In the app: Computers -> the PC -> History & usage -> Day timeline -> pick the day -> double-click a row in the
+  Screenshots list.
+- On this IT PC: open `...\Downloads\NetworkDoctor\private\` (or `<your reports folder>\private\`) and double-click
+  `shot-<PC>-<date>-<time>.jpg`.
+
+---
+
 ## Network Doctor 7.99
 
 #### agent version 2.8.0

@@ -159,3 +159,38 @@ class FixerPatternEngine(unittest.TestCase):
         self.assertIn("trend", s)
         self.assertIn("confidence", s)
         self.assertIn("when_pattern", s)
+
+
+class PrivateRecordsStayOnItPc(unittest.TestCase):
+    """11 Dec (Rakesh: screenshots/monitoring records must be on my PC in a place the user cannot open or delete).
+    They are swept into reports/private; readers still find them there."""
+    def test_sweep_moves_only_private_records(self):
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        for n in ("shot-PC1-20261211-100000.jpg", "activity-PC1-20261211.csv", "screennames-PC1.csv",
+                  "histlog-PC1-202612.csv", "usage-PC1.json", "report-PC1.txt", "health-PC1.json"):
+            with open(os.path.join(d, n), "w") as fh:
+                fh.write("epoch,state\n1,active\n" if n.endswith(".csv") else "x")
+        moved = EP.sweep_private(d)
+        self.assertEqual(moved, 4)                                   # the 4 private records
+        left = set(os.listdir(d))
+        self.assertIn("usage-PC1.json", left)                        # normal reports stay browsable
+        self.assertIn("report-PC1.txt", left)
+        self.assertNotIn("shot-PC1-20261211-100000.jpg", left)       # screenshot gone from the share-visible dir
+        priv = set(os.listdir(EP.private_dir(d)))
+        self.assertIn("shot-PC1-20261211-100000.jpg", priv)
+        self.assertIn("activity-PC1-20261211.csv", priv)
+
+    def test_reader_finds_records_in_private(self):
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, EP.PRIVATE_SUBDIR))
+        with open(os.path.join(d, EP.PRIVATE_SUBDIR, "activity-HR-20261211.csv"), "w") as fh:
+            fh.write("epoch,state,idle_s,app,title\n1,active,0,tally,Tally\n")
+        self.assertIn("20261211", EP.list_activity_days(d, "HR"))
+
+    def test_is_private_record(self):
+        self.assertTrue(EP.is_private_record("shot-PC1-x.jpg"))
+        self.assertTrue(EP.is_private_record("activity-PC1-20261211.csv"))
+        self.assertFalse(EP.is_private_record("usage-PC1.json"))
+        self.assertFalse(EP.is_private_record("report-PC1.txt"))

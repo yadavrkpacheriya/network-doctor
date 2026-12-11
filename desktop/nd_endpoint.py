@@ -42,6 +42,100 @@ def reports_dir(configured=""):
     return os.path.join(core.DATA_DIR, "agent")
 
 
+# The monitoring records that must be readable by the IT-PC owner ONLY (Rakesh, 11 Dec): screenshots, the day
+# timeline, the clear-proof browsing log, and the screen-name log. They are swept into reports_dir/private, whose
+# ACL grants only the owner + SYSTEM/Administrators.
+_PRIVATE_PREFIXES = ("shot-", "screennames-", "activity-", "histlog-")
+PRIVATE_SUBDIR = "private"
+
+
+def private_dir(configured=""):
+    """The owner-only subfolder of the reports dir where screenshots and monitoring logs are kept."""
+    return os.path.join(reports_dir(configured), PRIVATE_SUBDIR)
+
+
+def is_private_record(name):
+    n = (name or "").lower()
+    return any(n.startswith(p) for p in _PRIVATE_PREFIXES)
+
+
+def secure_private_dir(configured=""):
+    """Create reports_dir/private and lock it so only THIS Windows user (plus SYSTEM/Administrators) can read it -
+    an ordinary employee, even one who can reach the share, cannot open or delete what is inside (Rakesh, 11 Dec).
+    Safe to call repeatedly; a no-op off Windows. Returns the folder path."""
+    d = private_dir(configured)
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        return d
+    try:
+        import nd_core as core
+        if not core.IS_WIN:
+            return d
+    except Exception:  # noqa: BLE001
+        return d
+    try:
+        import getpass
+        import subprocess
+        user = os.environ.get("USERNAME") or getpass.getuser()
+        # /inheritance:r removes inherited (Users/Everyone) access; then grant only the owner + SYSTEM + Admins.
+        subprocess.run(["icacls", d, "/inheritance:r"], capture_output=True, timeout=15)
+        for who in (user, "SYSTEM", "Administrators"):
+            subprocess.run(["icacls", d, "/grant:r", "%s:(OI)(CI)F" % who], capture_output=True, timeout=15)
+    except Exception:  # noqa: BLE001 - if icacls is unavailable the folder still exists; records are no worse off
+        pass
+    return d
+
+
+def sweep_private(configured=""):
+    """Move any screenshot / monitoring record sitting in the (share-visible) reports dir into the locked private
+    subfolder. Run on the IT PC with full local rights, so the folder ACL never blocks the move. Returns count."""
+    src = reports_dir(configured)
+    dst = secure_private_dir(configured)
+    moved = 0
+    try:
+        names = os.listdir(src)
+    except OSError:
+        return 0
+    for name in names:
+        if not is_private_record(name):
+            continue
+        a = os.path.join(src, name)
+        if not os.path.isfile(a):
+            continue
+        b = os.path.join(dst, name)
+        try:
+            if os.path.exists(b):
+                # append-only logs: merge the new tail, then drop the share-visible copy
+                if name.lower().endswith(".csv"):
+                    try:
+                        with open(a, encoding="utf-8-sig", errors="replace") as fa:
+                            lines = fa.read().splitlines()
+                        with open(b, encoding="utf-8-sig", errors="replace") as fb:
+                            have = set(fb.read().splitlines())
+                        add = [ln for ln in lines if ln and ln not in have and not ln.lower().startswith(("epoch,", "time,"))]
+                        if add:
+                            with open(b, "a", encoding="utf-8") as fb:
+                                fb.write("\n".join(add) + "\n")
+                    except OSError:
+                        pass
+                    try:
+                        os.remove(a)
+                    except OSError:
+                        pass
+                else:
+                    try:
+                        os.replace(a, b)
+                    except OSError:
+                        pass
+            else:
+                shutil.move(a, b)
+            moved += 1
+        except OSError:
+            continue
+    return moved
+
+
 def _is_report(name):
     """Exactly the names an agent delivers - the same rule the receiver uses, so the two can never drift."""
     try:
@@ -100,10 +194,17 @@ def default_dir():
 
 
 def _dirs(folder):
-    """A reader's `folder` may be one path or a list of paths."""
-    if isinstance(folder, (list, tuple)):
-        return [f for f in folder if f]
-    return [folder] if folder else []
+    """A reader's `folder` may be one path or a list of paths. Each path also implies its owner-only 'private'
+    subfolder, so readers find the screenshots / monitoring logs whether they are still in the reports dir or have
+    already been swept into private (Rakesh, 11 Dec)."""
+    base = folder if isinstance(folder, (list, tuple)) else ([folder] if folder else [])
+    out = []
+    for f in base:
+        if not f:
+            continue
+        out.append(f)
+        out.append(os.path.join(f, PRIVATE_SUBDIR))
+    return out
 
 
 def _files(folder, pattern):
