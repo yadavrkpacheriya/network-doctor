@@ -1,3 +1,22 @@
+## Network Doctor 8.01
+
+#### agent version 2.8.0
+
+### Password-lock the screenshots
+
+You can now put a password on the productivity screenshots. In Setup -> "Screenshot password", set a password: every
+screenshot is then encrypted on this PC with it, so nobody can open one without the password - not even on this PC.
+You type it once per session to view the shots in the Day timeline.
+
+- The password is NEVER saved in the app or sent anywhere - only a salted check is kept, so the app can confirm it.
+- If you forget the password, the screenshots locked with it cannot be opened again.
+- Encryption is on top of the owner-only folder lock from 8.00, so the screenshots are protected two ways.
+
+How to open a screenshot: Computers -> the PC -> History & usage -> Day timeline -> pick the day -> double-click a
+row in the Screenshots list; enter the password once and it opens.
+
+---
+
 ## Network Doctor 8.00
 
 #### agent version 2.8.0

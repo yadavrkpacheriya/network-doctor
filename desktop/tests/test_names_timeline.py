@@ -194,3 +194,48 @@ class PrivateRecordsStayOnItPc(unittest.TestCase):
         self.assertTrue(EP.is_private_record("activity-PC1-20261211.csv"))
         self.assertFalse(EP.is_private_record("usage-PC1.json"))
         self.assertFalse(EP.is_private_record("report-PC1.txt"))
+
+
+class ScreenshotPasswordVault(unittest.TestCase):
+    """11 Dec (Rakesh: put a password on the screenshots). nd_vault encrypts with a password set in the app; only a
+    salted verifier is stored, never the password. Pure stdlib so it works in the frozen build. (Tests use a dummy
+    password - the real one is only ever typed into the running app, never written anywhere.)"""
+    PW = "test-pass-123"
+
+    def test_roundtrip_and_wrong_password(self):
+        import nd_vault as V
+        data = b"\xff\xd8\xff\xe0 pretend jpeg " * 40
+        blob = V.encrypt(data, self.PW)
+        self.assertNotEqual(blob[-len(data):], data)
+        self.assertEqual(V.decrypt(blob, self.PW), data)
+        with self.assertRaises(ValueError):
+            V.decrypt(blob, "wrong")
+
+    def test_tamper_detected(self):
+        import nd_vault as V
+        blob = bytearray(V.encrypt(b"hello world", self.PW))
+        blob[-1] ^= 1
+        with self.assertRaises(ValueError):
+            V.decrypt(bytes(blob), self.PW)
+
+    def test_verifier_checks_password_without_storing_it(self):
+        import nd_vault as V
+        ver = V.make_verifier(self.PW)
+        self.assertNotIn(self.PW, repr(ver))
+        self.assertTrue(V.verify(self.PW, ver))
+        self.assertFalse(V.verify("nope", ver))
+
+    def test_encrypt_file_removes_plaintext(self):
+        import tempfile, os, nd_vault as V
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "shot-PC1-x.jpg")
+        with open(p, "wb") as fh:
+            fh.write(b"\xff\xd8 image bytes")
+        out = V.encrypt_file(p, self.PW)
+        self.assertTrue(out.endswith(".jpg.enc"))
+        self.assertFalse(os.path.exists(p))
+        self.assertTrue(V.is_encrypted(out))
+        dest = os.path.join(d, "view.jpg")
+        V.decrypt_to(out, self.PW, dest)
+        with open(dest, "rb") as fh:
+            self.assertEqual(fh.read(), b"\xff\xd8 image bytes")

@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.00"
+VERSION = "8.01"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1064,14 +1064,96 @@ class App(tk.Tk):
 
     def _secure_private_records(self):
         """Keep the screenshots + monitoring logs in an owner-only folder on THIS IT PC (Rakesh, 11 Dec: they
-        should be on my PC so the user cannot see or delete them). Locks reports/private to this Windows account
-        and sweeps any share-delivered records into it. Safe to call often; never raises."""
+        should be on my PC so the user cannot see or delete them). Locks reports/private to this Windows account,
+        sweeps any share-delivered records into it, and - if a screenshot password is set - encrypts the
+        screenshots at rest with it. Safe to call often; never raises."""
         try:
             cfg = self._settings().get("endpoint_dir") or ""
             EP.secure_private_dir(cfg)
             EP.sweep_private(cfg)
+            pw = getattr(self, "_shot_pw_cache", None)
+            if self._settings().get("shot_vault") and pw:
+                import nd_vault as V
+                import glob as _glob
+                for p in _glob.glob(os.path.join(EP.private_dir(cfg), "shot-*.jpg")):
+                    V.encrypt_file(p, pw)         # -> shot-*.jpg.enc, plaintext removed
         except Exception:  # noqa: BLE001
             pass
+
+    def _set_shot_password(self):
+        """Set/change the screenshot password. Stores ONLY a salted verifier (never the password), turns on
+        encryption, and remembers the password for THIS session so new screenshots get encrypted."""
+        from tkinter import simpledialog, messagebox
+        import nd_vault as V
+        pw = simpledialog.askstring(APP, "Set a password for the screenshots.\n\nYou will type it once per session "
+                                    "to view them. It is NOT saved in the app; if you forget it, existing "
+                                    "screenshots cannot be opened again.", show="*", parent=self)
+        if not pw:
+            return
+        if len(pw) < 6:
+            messagebox.showerror(APP, "Please use at least 6 characters.")
+            return
+        pw2 = simpledialog.askstring(APP, "Type the password again to confirm.", show="*", parent=self)
+        if pw2 != pw:
+            messagebox.showerror(APP, "The two entries did not match. Nothing changed.")
+            return
+        st = self._settings()
+        existing = st.get("shot_vault")
+        if existing and not V.verify(pw, existing):
+            # a different password than the one already protecting older shots: warn, because those stay locked
+            if not messagebox.askyesno(APP, "There are already screenshots locked with a DIFFERENT password. If you "
+                                       "change it now, those older screenshots can only be opened with the OLD "
+                                       "password. Continue with the new password for screenshots from now on?"):
+                return
+        st["shot_vault"] = V.make_verifier(pw)
+        self._shot_pw_cache = pw
+        self._save_settings()
+        if hasattr(self, "var_shotpw_info"):
+            self.var_shotpw_info.set("ON - screenshots are encrypted with your password")
+        import threading
+        threading.Thread(target=self._secure_private_records, daemon=True).start()   # encrypt what's already there
+        messagebox.showinfo(APP, "Screenshot password set. New screenshots are encrypted from now on, and the ones "
+                            "already on this PC are being encrypted now.")
+
+    def _clear_shot_password(self):
+        """Turn encryption OFF for NEW screenshots. Already-encrypted ones stay encrypted (and still need the
+        password to open) - we never silently decrypt them to disk."""
+        from tkinter import messagebox
+        if not self._settings().get("shot_vault"):
+            messagebox.showinfo(APP, "The screenshot password is already off.")
+            return
+        if not messagebox.askyesno(APP, "Turn the screenshot password OFF for new screenshots?\n\nScreenshots "
+                                   "already locked keep needing the password to open - this does not unlock them."):
+            return
+        self._settings().pop("shot_vault", None)
+        self._shot_pw_cache = None
+        self._save_settings()
+        if hasattr(self, "var_shotpw_info"):
+            self.var_shotpw_info.set("off - screenshots are protected only by the folder lock")
+        messagebox.showinfo(APP, "Screenshot password turned off for new screenshots.")
+
+    def _shot_password(self):
+        """Return the screenshot password for this session, asking for it once if a password is set and we don't
+        have it yet. Returns None if no password is set, or the user cancels."""
+        st = self._settings()
+        ver = st.get("shot_vault")
+        if not ver:
+            return None
+        pw = getattr(self, "_shot_pw_cache", None)
+        if pw and __import__("nd_vault").verify(pw, ver):
+            return pw
+        from tkinter import simpledialog, messagebox
+        import nd_vault as V
+        for _ in range(3):
+            pw = simpledialog.askstring(APP, "Enter the screenshot password to view the screenshots.",
+                                        show="*", parent=self)
+            if not pw:
+                return None
+            if V.verify(pw, ver):
+                self._shot_pw_cache = pw
+                return pw
+            messagebox.showerror(APP, "Wrong password.")
+        return None
 
     def _tab_inventory(self):
         f = self.nav.page("inventory")
@@ -2094,21 +2176,35 @@ class App(tk.Tk):
             if not fn:
                 return
             import os as _os
+            from tkinter import messagebox
             cfg = self._settings().get("endpoint_dir") or ""
-            # screenshots live in the owner-only 'private' folder; fall back to the plain reports dir for old ones
-            path = _os.path.join(EP.private_dir(cfg), fn)
-            if not _os.path.exists(path):
-                path = _os.path.join(EP.reports_dir(cfg), fn)
-            if not _os.path.exists(path):
-                from tkinter import messagebox
+            # screenshots live in the owner-only 'private' folder, possibly encrypted (.enc). Find the real file.
+            cands = [_os.path.join(EP.private_dir(cfg), fn), _os.path.join(EP.private_dir(cfg), fn + ".enc"),
+                     _os.path.join(EP.reports_dir(cfg), fn), _os.path.join(EP.reports_dir(cfg), fn + ".enc")]
+            path = next((p for p in cands if _os.path.exists(p)), None)
+            if not path:
                 messagebox.showinfo(APP, "That screenshot isn't on this IT PC (it may have been pruned, or the "
                                     "PC's share was down when it was taken).")
                 return
+            open_path = path
+            if path.endswith(".enc"):
+                import nd_vault as V
+                pw = self._shot_password()
+                if not pw:
+                    return
+                try:
+                    import tempfile
+                    tmp = _os.path.join(tempfile.gettempdir(), "ndshot_" + fn)
+                    open_path = V.decrypt_to(path, pw, tmp)   # decrypt to a temp file just to view
+                except Exception:  # noqa: BLE001
+                    messagebox.showerror(APP, "Could not open that screenshot - the password may be wrong, or the "
+                                         "file is damaged.")
+                    return
             try:    # open with the default image viewer on the IT PC
-                _os.startfile(path)  # noqa: S606 - Windows, IT PC only
+                _os.startfile(open_path)  # noqa: S606 - Windows, IT PC only
             except Exception:  # noqa: BLE001
                 import subprocess
-                subprocess.Popen(["xdg-open", path])
+                subprocess.Popen(["xdg-open", open_path])
         shots_lb.bind("<Double-1>", open_shot)
 
         def load(date=None):
@@ -3448,6 +3544,20 @@ class App(tk.Tk):
         ttk.Label(ph, textvariable=self.var_share_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
         ttk.Button(ph, text="Remove paired phones", command=self.forget_phones).pack(side="right")
         ttk.Button(ph, text="New pairing code", command=self.new_share_code).pack(side="right", padx=6)
+        # Password-lock the productivity screenshots (Rakesh, 11 Dec). Set here; never stored in the app's code -
+        # only a salted check is saved, and the screenshots on disk are encrypted with the password.
+        sc = nd_tabs.section_card(f, "Screenshot password (locks the productivity screenshots)", "#7c3aed")
+        self.var_shotpw_info = tk.StringVar(
+            value="ON - screenshots are encrypted with your password" if self._settings().get("shot_vault")
+            else "off - screenshots are protected only by the folder lock")
+        ttk.Button(sc, text="Set / change password", command=self._set_shot_password).pack(side="left")
+        ttk.Button(sc, text="Turn off", command=self._clear_shot_password).pack(side="left", padx=6)
+        ttk.Label(sc, textvariable=self.var_shotpw_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="When set, every screenshot is encrypted on this PC with your password - nobody can open "
+                          "one without it, not even on this PC. You type the password once per session to view them "
+                          "in the Day timeline. The password is never saved in the app or sent anywhere; if you "
+                          "forget it, the existing screenshots cannot be opened again.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # Remote access from outside the office (Rakesh, 9 Dec: "mobile not connecting from outside"). Tailscale
         # gives this PC a fixed 100.x address that works from anywhere and never changes, so the phone saves it
         # once. One button installs + signs in; the status shows the address, which the phone adopts by itself.
