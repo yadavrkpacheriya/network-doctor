@@ -349,6 +349,62 @@ def read_usage(folder, days=30):
     return out
 
 
+def list_activity_days(folder, pc):
+    """The dates (YYYYMMDD) for which this PC has a day-timeline file, newest first (Rakesh, 11 Dec)."""
+    import re as _re
+    days = []
+    for p in _files(folder, "activity-%s-*.csv" % pc):
+        m = _re.search(r"activity-.+-(\d{8})\.csv$", os.path.basename(p))
+        if m:
+            days.append(m.group(1))
+    return sorted(set(days), reverse=True)
+
+
+def read_day_timeline(folder, pc, date=None):
+    """Build the full-day productivity timeline for one PC on one day (default: the latest day on file).
+    Reads activity-<PC>-<YYYYMMDD>.csv (idle/active + foreground app, one row/min), that day's history (from
+    read_usage), and the screenshots the agent logged (screennames-<PC>.csv). Returns the nd_daytimeline dict,
+    plus 'date' and 'pc'. Never raises - returns an empty report if there is nothing yet."""
+    import nd_daytimeline as _DT
+    days = list_activity_days(folder, pc)
+    date = date or (days[0] if days else None)
+    if not date:
+        return {"pc": pc, "date": "", "samples": 0, "active_min": 0, "idle_min": 0, "off_min": 0,
+                "working_pct": 0, "apps": [], "productivity": {}, "timeline": [], "shots": [], "days": days}
+    csv_text = ""
+    for p in _files(folder, "activity-%s-%s.csv" % (pc, date)):
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                csv_text += fh.read() + "\n"
+        except Exception:  # noqa: BLE001
+            continue
+    # that day's history, for resolving browser sites in the timeline
+    hist = []
+    try:
+        for d in read_usage(folder, days=60):
+            if (d.get("pc") or "").lower() == pc.lower():
+                hist = d.get("history") or []
+                break
+    except Exception:  # noqa: BLE001
+        hist = []
+    # screenshots logged that day
+    shots = []
+    for p in _files(folder, "screennames-%s.csv" % pc):
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                shots += _DT.parse_screennames(fh.read())
+        except Exception:  # noqa: BLE001
+            continue
+    import time as _t
+    day0 = _t.mktime(_t.strptime(date, "%Y%m%d"))
+    shots = [s for s in shots if day0 <= s.get("epoch", 0) < day0 + 86400]
+    rep = _DT.build(csv_text, history=hist, screenshots=shots)
+    rep["pc"] = pc
+    rep["date"] = date
+    rep["days"] = days
+    return rep
+
+
 _NONWORK = ("youtube.", "facebook.", "instagram.", "tiktok.", "netflix.", "primevideo.", "hotstar.",
             "x.com", "twitter.", "reddit.", "whatsapp.", "snapchat.", "pinterest.", "twitch.",
             "9gag.", "dailymotion.", "spotify.", "gaana.", "jiosaavn.")
@@ -797,7 +853,7 @@ def fixer_summary(health_rows, fix_history=None, fix_stats=None, now=None):
         sig = _PH.mass_signature(kind, r.get("item", "")) or (kind + "|" + (r.get("item", "") or "")[:40].lower())
         g = groups.setdefault(sig, {"kind": kind, "item": (r.get("item", "") or ""), "pcs": {}, "count": 0,
                                     "first": r.get("t"), "last": r.get("t"), "minutes": {},
-                                    "sample_detail": r.get("detail", "")})
+                                    "hours": {}, "times": [], "sample_detail": r.get("detail", "")})
         g["count"] += 1
         pc = (r.get("pc") or "").upper()
         g["pcs"][pc] = g["pcs"].get(pc, 0) + 1
@@ -807,6 +863,10 @@ def fixer_summary(health_rows, fix_history=None, fix_stats=None, now=None):
         # count how many distinct PCs hit in the same minute (clustering = environmental/false tell)
         minute = int(t // 60)
         g["minutes"].setdefault(minute, set()).add(pc)
+        # hour-of-day histogram (office-hours vs night pattern) and the raw times (for the rising/falling trend)
+        hr = _t.localtime(t).tm_hour
+        g["hours"][hr] = g["hours"].get(hr, 0) + 1
+        g["times"].append(t)
 
     total_pcs = len({(r.get("pc") or "").upper() for r in health_rows if r.get("pc")}) or 1
     signals = []
@@ -821,11 +881,43 @@ def fixer_summary(health_rows, fix_history=None, fix_stats=None, now=None):
             jv = "check"
         verdict = "likely_false" if mass else jv
         span_min = int(((g["last"] or 0) - (g["first"] or 0)) / 60)
+        # WHEN pattern: office hours (09-18) vs after-hours vs spread. A security signal that fires ONLY at night,
+        # when staff are gone, is more suspicious; a health one only in office hours is usage-driven.
+        hrs = g["hours"]
+        office = sum(v for h, v in hrs.items() if 9 <= h < 18)
+        night = g["count"] - office
+        if g["count"] >= 4 and office >= 0.8 * g["count"]:
+            when_pat = "office hours"
+        elif g["count"] >= 4 and night >= 0.8 * g["count"]:
+            when_pat = "after hours / night"
+        else:
+            when_pat = "spread across the day"
+        # TREND: is it getting worse? compare the count in the recent half of its lifespan vs the earlier half.
+        times = sorted(g["times"])
+        trend = "steady"
+        if len(times) >= 4 and (times[-1] - times[0]) > 0:
+            mid = (times[0] + times[-1]) / 2
+            early = sum(1 for t in times if t < mid)
+            late = len(times) - early
+            if late >= early * 2:
+                trend = "rising"
+            elif early >= late * 2:
+                trend = "fading"
+        # CONFIDENCE in the verdict (0-100): how strongly the evidence agrees. Mass clustering, many PCs and a
+        # repeated signal make a false-alarm verdict confident; a lone, one-off genuine signal is lower.
+        if verdict == "likely_false":
+            conf = 60 + min(35, pc_count * 5) + (5 if burst >= 3 else 0)
+        elif verdict == "genuine":
+            conf = 55 + min(30, g["count"] * 5) + (10 if when_pat == "after hours / night" else 0)
+        else:
+            conf = 40
+        conf = max(0, min(100, conf))
         signals.append({"kind": g["kind"], "item": g["item"], "pcs": sorted(g["pcs"].keys()),
                         "pc_count": pc_count, "count": g["count"],
                         "first": _t.strftime("%d %b %H:%M", _t.localtime(g["first"])) if g["first"] else "",
                         "last": _t.strftime("%d %b %H:%M", _t.localtime(g["last"])) if g["last"] else "",
                         "span_min": span_min, "burst": burst, "mass": mass,
+                        "when_pattern": when_pat, "trend": trend, "confidence": conf,
                         "verdict": verdict, "sample_detail": g["sample_detail"]})
     # worst first: genuine before check before likely_false, then by PC count
     vrank = {"genuine": 0, "check": 1, "likely_false": 2}

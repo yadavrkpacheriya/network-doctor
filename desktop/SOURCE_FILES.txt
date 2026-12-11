@@ -47,6 +47,8 @@ nd_endpoint.py
 nd_brain.py
 nd_brainpack.py
 nd_guests.py
+nd_names.py
+nd_daytimeline.py
 nd_threatbrain.py
 nd_report.py
 nd_poe.py

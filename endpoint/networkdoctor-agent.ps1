@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1314,6 +1314,108 @@ function Write-UsageData {
             try { [System.IO.File]::WriteAllText($wmFile, ($fresh[-1].last), [System.Text.Encoding]::UTF8) } catch {}
         }
     } catch {}
+}
+
+function Get-ForegroundApp {
+    # The app the user is actually looking at right now: the process that owns the foreground window, and its
+    # window title. Read from SYSTEM via the foreground window handle -> its process. Returns @{app;title;pid}.
+    try {
+        if (-not ("Nd.Fg" -as [type])) {
+            Add-Type -Namespace Nd -Name Fg -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern System.IntPtr GetForegroundWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern int GetWindowThreadProcessId(System.IntPtr h, out int pid);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Auto)]
+public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+'@ -ErrorAction SilentlyContinue
+        }
+        $h = [Nd.Fg]::GetForegroundWindow()
+        if ($h -eq [System.IntPtr]::Zero) { return $null }
+        $pid = 0; [void][Nd.Fg]::GetWindowThreadProcessId($h, [ref]$pid)
+        $sb = New-Object System.Text.StringBuilder 512
+        [void][Nd.Fg]::GetWindowText($h, $sb, 512)
+        $title = $sb.ToString()
+        $app = ""
+        try { $app = (Get-Process -Id $pid -ErrorAction SilentlyContinue).ProcessName } catch {}
+        return @{ app = $app; title = $title; pid = $pid }
+    } catch { return $null }
+}
+
+function Sample-Activity {
+    # One row of the per-PC DAY TIMELINE (Rakesh, 11 Dec: a full-day history - idle vs working, which app/site and
+    # for how long, productivity). Written ~once a minute, append-only, one CSV per day, synced to the IT PC like
+    # the other reports. Cheap: no screenshot here, just idle seconds + the foreground app/title. The desktop side
+    # (nd_daytimeline) turns these rows into the idle/active, per-app runtime and productivity view.
+    try {
+        # idle: prefer the console session's real idle (quser) - GetLastInputInfo under SYSTEM sees only session 0.
+        $idleSec = 999 * 60
+        try {
+            foreach ($line in @(quser 2>$null)) {
+                if ($line -match '\s(\d+|\d+\+\d+:\d+|\d+:\d+|none|\.)\s+\d{1,2}/\d{1,2}/\d{2,4}') {
+                    $t = $Matches[1]
+                    if ($t -eq '.' -or $t -eq 'none') { $idleSec = 0 }
+                    elseif ($t -match '^\d+$') { $idleSec = [int]$t * 60 }
+                    elseif ($t -match '^(\d+)\+?(\d+):(\d+)$') { $idleSec = (([int]$Matches[1]*1440)+([int]$Matches[2]*60)+[int]$Matches[3]) * 60 }
+                    elseif ($t -match '^(\d+):(\d+)$') { $idleSec = (([int]$Matches[1]*60)+[int]$Matches[2]) * 60 }
+                    break
+                }
+            }
+        } catch {}
+        $loggedOn = @(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0
+        $fg = Get-ForegroundApp
+        $app = ""; $title = ""
+        if ($fg) { $app = "$($fg.app)"; $title = "$($fg.title)" }
+        # CSV-safe
+        $app = ($app -replace '[",\r\n]',' '); $title = ($title -replace '[",\r\n]',' ')
+        $state = if (-not $loggedOn) { "off" } elseif ($idleSec -ge 300) { "idle" } else { "active" }
+        $logName = "activity-" + $pc + "-" + (Get-Date -Format "yyyyMMdd") + ".csv"
+        $header = "epoch,state,idle_s,app,title"
+        $line = @([int64](Get-Date -UFormat %s), $state, [int]$idleSec, $app, $title) -join ","
+        Append $logName $header $line
+    } catch {}
+}
+
+function Capture-Screen {
+    # A screenshot for the productivity view / to confirm the real site when history can't (Rakesh, 11 Dec). Saved
+    # as a downsized JPEG next to the reports so the app/phone can show it. Rare on purpose: only when the app asks
+    # (Want "screen-now") or on the slow productivity cadence, and only when somebody is actually at the PC - never
+    # a stream. Employees are informed monitoring is on (Rakesh's standing note); this never leaves the office LAN.
+    param([switch]$ForName)
+    try {
+        $fg = Get-ForegroundApp
+        if (-not ("System.Windows.Forms" -as [type])) { Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue }
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+        $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        if (-not $bounds -or $bounds.Width -le 0) { return $null }
+        $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+        $g.Dispose()
+        # downscale to max 1280 wide to keep it small
+        $scale = [math]::Min(1.0, 1280.0 / $bounds.Width)
+        $w = [int]($bounds.Width * $scale); $h = [int]($bounds.Height * $scale)
+        $small = New-Object System.Drawing.Bitmap $w, $h
+        $g2 = [System.Drawing.Graphics]::FromImage($small)
+        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $fname = "shot-" + $pc + "-" + $stamp + ".jpg"
+        $encs = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+        $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]55)
+        foreach ($d in (Dirs)) {
+            try { $small.Save((Join-Path $d $fname), $encs, $ep) } catch {}
+        }
+        $small.Dispose()
+        # also record the real site/app name from the foreground title alongside the shot (that is the "confused
+        # name -> capture the screen -> real name" path the app uses when history didn't resolve it).
+        if ($fg) {
+            $t = ("$($fg.title)" -replace '[",\r\n]',' ')
+            Append ("screennames-" + $pc + ".csv") "epoch,app,title,shot" (
+                @([int64](Get-Date -UFormat %s), ("$($fg.app)" -replace '[",\r\n]',' '), $t, $fname) -join ",")
+        }
+        return $fname
+    } catch { return $null }
 }
 
 function Write-SelfReport {
@@ -3265,6 +3367,14 @@ while ($true) {
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     if ($tick % 600 -eq 0) { Write-UsageData }       # every ~30 min: apps + browser history - ALWAYS, busy or free (Rakesh, 9 Dec). Light + background priority.
+    if ($tick % 20 -eq 0) { try { Sample-Activity } catch {} }  # every ~60s: one row of the day timeline (idle/active + foreground app) - Rakesh, 11 Dec
+    if (($tick % 200 -eq 0) -or (Want "screen-now")) {          # ~every 10 min, plus on demand: a screenshot for the
+        try {                                                   # productivity view / real-site confirmation (only when
+            if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) {  # someone is at the PC; not a stream
+                [void](Capture-Screen)
+            }
+        } catch {}
+    }
     if ($tick % 1200 -eq 0) { [System.GC]::Collect() }    # every ~1 h: give back what the event handlers held
     if ($tick % 28800 -eq 0) {
         # Every ~24 h, start a fresh copy and let this one go. A PowerShell process that has been running

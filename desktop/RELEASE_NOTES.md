@@ -1,3 +1,29 @@
+## Network Doctor 7.98
+
+#### agent version 2.8.0
+
+### Real site/app names in usage, a full-day productivity timeline, and a smarter pattern engine
+
+**Usage now shows the REAL site, not a CDN/IP guess.** When the network only sees a CDN or cloud address (so the
+site would show as "CDN (various)", an IP, or a shared Google/Meta address), Network Doctor now reads the PC's own
+browser history around that moment and names the real site behind it (e.g. Flipkart behind an Akamai address). If
+history still can't place it, the agent captures the active tab's name from the screen and reports the real site -
+so the usage list stops saying "unknown" and shows what the person was actually on.
+
+**New: a full-day productivity timeline per PC.** Open Computers → a PC → History & usage → "Day timeline": pick a
+day and see how long the PC was working vs idle vs off, a work / personal / neutral productivity split, and every
+app/site with its active minutes, idle minutes and how many times it was opened - with a plain verdict like "used
+regularly", "opened once, then left idle" or "left open in background". The agent records one lightweight sample a
+minute while someone is at the PC, and takes a screenshot about every 10 minutes (and on demand) so you can see
+what was on screen. Employees have been informed that monitoring is on; nothing leaves the office network.
+
+**Smarter Fixer AI pattern engine.** Each signal in Root cause now shows WHEN it tends to fire (office hours vs
+after hours / night), whether it is getting worse (rising / steady / fading), and a confidence score for the
+verdict. A security signal that fires only at night, when staff are gone, is flagged for a closer look; a health
+signal that clusters across many PCs in office hours is confidently marked a false alarm.
+
+---
+
 ## Network Doctor 7.97
 
 #### agent version 2.7.9

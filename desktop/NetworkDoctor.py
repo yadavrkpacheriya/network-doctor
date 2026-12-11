@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.97"
+VERSION = "7.98"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2038,11 +2038,79 @@ class App(tk.Tk):
             for h in sorted(hist, key=lambda x: x.get("last", ""), reverse=True)[:500]:
                 tt.insert("", "end", values=(h.get("last", ""), h.get("user", ""), h.get("title", ""), h.get("url", "")))
             tt.pack(fill="both", expand=True)
+            # --- Day timeline (productivity): idle vs working, per-app run-time, screenshots ---
+            fd = ttk.Frame(nb); nb.add(fd, text="Day timeline (productivity)")
+            self._build_day_timeline(fd, pc)
+
             ttk.Label(w, text="Collected by the agent on %s. History kept 30 days. Employees have been informed "
                       "of monitoring." % me.get("at", ""), foreground="#667085").pack(anchor="w", padx=8, pady=(0, 6))
 
         import threading
         threading.Thread(target=work, daemon=True).start()
+
+    def _build_day_timeline(self, parent, pc):
+        """The full-day productivity view for one PC: a day picker, the idle/working summary, each app's run-time
+        with 'used regularly / opened once then idle' verdict, an hour-by-hour band, and the screenshots taken that
+        day (Rakesh, 11 Dec). Reads activity-<PC>-<date>.csv via EP.read_day_timeline, off the UI thread."""
+        import tkinter as tk
+        from tkinter import ttk
+        top = ttk.Frame(parent); top.pack(fill="x", pady=(2, 4))
+        ttk.Label(top, text="Day:").pack(side="left")
+        daysel = ttk.Combobox(top, state="readonly", width=12); daysel.pack(side="left", padx=(4, 8))
+        summ = tk.StringVar(value="Loading the day timeline...")
+        ttk.Label(parent, textvariable=summ, font=("Segoe UI", 10, "bold"), wraplength=840,
+                  justify="left").pack(anchor="w", pady=(0, 4))
+        cols = ("app", "site", "active", "idle", "sessions", "verdict")
+        tv = ttk.Treeview(parent, columns=cols, show="headings", height=12)
+        for c, t, wi in (("app", "App / site", 200), ("site", "Site", 160), ("active", "Active (min)", 90),
+                         ("idle", "Idle (min)", 80), ("sessions", "Times opened", 95), ("verdict", "Pattern", 170)):
+            tv.heading(c, text=t); tv.column(c, width=wi, anchor="w")
+        tv.pack(fill="both", expand=True)
+        shots_var = tk.StringVar(value="")
+        ttk.Label(parent, textvariable=shots_var, foreground="#475569", wraplength=840,
+                  justify="left").pack(anchor="w", pady=(4, 0))
+
+        def load(date=None):
+            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+
+            def work():
+                try:
+                    rep = EP.read_day_timeline(folder, pc, date)
+                except Exception as e:  # noqa: BLE001
+                    rep = {"error": str(e), "apps": [], "days": []}
+                self.q.put(("call", lambda: show(rep)))
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+
+        def show(rep):
+            days = rep.get("days") or []
+            if days and not daysel["values"]:
+                daysel["values"] = ["%s-%s-%s" % (d[:4], d[4:6], d[6:]) for d in days]
+                if days:
+                    daysel.current(0)
+            tv.delete(*tv.get_children())
+            if rep.get("error") or not rep.get("samples"):
+                summ.set("No day timeline for %s yet. The agent records it once a minute while someone is at the "
+                         "PC (needs agent 2.8.0+). Try again later today." % pc)
+                return
+            p = rep.get("productivity", {})
+            summ.set("%s on %s:  working %d min, idle %d min, off %d min  (working %d%% of the time it was on; "
+                     "first seen %s, last %s).\nProductivity: work %d%% | personal %d%% | neutral %d%%."
+                     % (pc, rep.get("date", ""), rep.get("active_min", 0), rep.get("idle_min", 0),
+                        rep.get("off_min", 0), rep.get("working_pct", 0), rep.get("first", ""), rep.get("last", ""),
+                        p.get("work_pct", 0), p.get("personal_pct", 0), p.get("neutral_pct", 0)))
+            for a in rep.get("apps", []):
+                tv.insert("", "end", values=(a.get("app", ""), a.get("site", ""), a.get("active_min", 0),
+                                             a.get("idle_min", 0), a.get("sessions", 0), a.get("verdict", "")))
+            shots = rep.get("shots", [])
+            shots_var.set(("Screenshots that day (%d): " % len(shots)) +
+                          (", ".join("%s %s" % (s.get("at", ""), s.get("app", "")) for s in shots[:20])
+                           if shots else "none yet") +
+                          "\nScreenshots are saved on the PC's report folder and shown on the phone; capture is "
+                          "~every 10 min while someone is active, and on demand.")
+
+        daysel.bind("<<ComboboxSelected>>", lambda e: load(daysel.get().replace("-", "")))
+        load()
 
     def _livepcs_fix_one(self, pc, job, label):
         from tkinter import messagebox
@@ -5692,6 +5760,13 @@ class App(tk.Tk):
                 t.insert("end", f"  {'[REAL] ' if s['verdict']=='genuine' else '[CHECK] '}", tag)
                 t.insert("end", f"{s['kind']}: {s['item']}  ", "mono")
                 t.insert("end", f"on {s['pc_count']} PC(s), {s['count']}x, {s['first']} -> {s['last']}\n", "mute")
+                # the upgraded pattern engine's read: when it tends to fire, whether it is getting worse, and how
+                # sure the app is of this verdict (Rakesh, 11 Dec: find better patterns and logic).
+                extra = f"       pattern: {s.get('when_pattern','')}, {s.get('trend','steady')}; " \
+                        f"confidence {s.get('confidence',0)}%"
+                if s.get("when_pattern") == "after hours / night":
+                    extra += "  (fires when staff are gone - worth a close look)"
+                t.insert("end", extra + "\n", "mute")
                 if s["pc_count"] <= 6 and s["pcs"]:
                     t.insert("end", f"       PCs: {', '.join(s['pcs'])}\n", "mute")
             t.insert("end", "\n")
