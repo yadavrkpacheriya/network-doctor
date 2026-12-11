@@ -296,6 +296,36 @@ def _is_well_known_cloud(text):
     return False
 
 
+# Narrow hosting / VPS / cloud ranges (DigitalOcean, Linode, Vultr, OVH, Hetzner, Oracle Cloud). Mirrors the agent's
+# Is-HostingProvider. A steady connection to one of these is an app back-end / SaaS API, not a covert phone-home.
+_HOSTING_PREFIXES = (
+    "104.131.", "104.236.", "107.170.", "138.197.", "138.68.", "142.93.", "143.110.", "146.190.", "157.230.",
+    "159.65.", "159.89.", "161.35.", "165.22.", "165.227.", "167.71.", "167.99.", "174.138.", "178.62.", "188.166.",
+    "45.33.", "45.56.", "45.79.", "50.116.", "66.175.", "96.126.", "139.144.", "139.162.", "172.104.", "172.105.",
+    "173.230.", "173.255.", "176.58.", "178.79.", "192.46.", "192.53.", "192.155.", "198.58.", "198.74.",
+    "45.32.", "45.63.", "45.76.", "45.77.", "63.209.", "64.176.", "66.42.", "95.179.", "104.207.", "108.61.",
+    "136.244.", "140.82.", "144.202.", "149.28.", "155.138.", "207.148.", "208.167.", "216.128.",
+    "51.38.", "51.68.", "51.75.", "51.77.", "51.79.", "51.81.", "51.83.", "51.89.", "51.91.", "51.195.", "51.222.",
+    "51.254.", "51.255.", "54.36.", "54.37.", "54.38.", "54.39.", "92.222.", "137.74.", "139.99.", "142.44.",
+    "147.135.", "158.69.", "164.132.", "167.114.", "176.31.", "178.32.", "178.33.", "188.165.", "198.27.", "198.50.",
+    "5.9.", "5.75.", "23.88.", "49.12.", "49.13.", "78.46.", "78.47.", "88.99.", "88.198.", "91.107.", "94.130.",
+    "95.216.", "95.217.", "116.202.", "116.203.", "128.140.", "135.181.", "136.243.", "138.201.", "142.132.",
+    "144.76.", "148.251.", "157.90.", "159.69.", "162.55.", "167.233.", "168.119.", "176.9.", "178.63.", "195.201.",
+    "129.146.", "129.151.", "129.153.", "129.154.", "129.159.", "130.61.", "132.145.", "132.226.", "140.238.",
+    "141.147.", "143.47.", "144.24.", "146.56.", "150.136.", "152.67.", "152.69.", "152.70.", "158.101.", "158.178.",
+)
+
+
+def _is_hosting_ip(text):
+    """True if `text` contains an IPv4 in a known hosting/VPS/cloud range (narrow list; the live agent also uses
+    reverse-DNS, which this static check cannot)."""
+    import re
+    for ip in re.findall(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b", str(text or "")):
+        if any(ip.startswith(p) for p in _HOSTING_PREFIXES):
+            return True
+    return False
+
+
 # Programs the office runs every day. A "a program is hiding" finding naming one of these, with no outbound call and
 # no confirmed-bad marker, is a false match on a legitimate business/OS app - not a breach (Rakesh, 11 Dec: 100+
 # "a program is hiding - OneDrive/WPS/Tally/Office/Chrome" alerts, all normal apps, burying the 4 real issues).
@@ -358,6 +388,12 @@ def mass_signature(kind, item):
                  "power_loss", "slow_startup", "windows_update"}
     if k not in GROUPABLE:
         return ""
+    # A beacon's item is the destination IP, which DIFFERS on every PC - so per-IP grouping never catches the
+    # fleet-wide "everyone is phoning home to various outside IPs" pattern (Rakesh, 11 Dec: 113 beacon alerts to 113
+    # different IPs, all flagged REAL). Collapse all beacon/new-destination alerts to the kind alone, so when the
+    # same "steady phone-home" signal fires across the fleet it is recognised as environmental and down-ranked.
+    if k == "beacon":
+        return k
     it = (item or "").lower().strip()
     it = re.split(r"\s+at\s+\d|\s+\(|\s+-\s", it)[0].strip()   # drop "at <time>", "(path...)", " - detail"
     m = re.search(r"([a-z0-9_.-]+\.exe)", it)                  # prefer the executable name if present
@@ -450,6 +486,17 @@ def judge_alert(kind, item, detail):
             return {"verdict": "likely_false", "reason": "This address belongs to a major cloud / DNS provider "
                     "(Google, Microsoft, AWS, Cloudflare and the like) that every PC talks to normally - not a "
                     "phone-home. A real breach calls an obscure, random address."}
+        # A bare "steady phone-home to <IP>" BEACON to a HOSTING/cloud range, with no bad program behind it, is
+        # normal background traffic (app back-ends, SaaS APIs, update mirrors) - not a covert phone-home, which goes
+        # to a truly obscure address. 113 of these fired fleet-wide for ordinary hosted IPs (Rakesh, 11 Dec). Mark a
+        # lone beacon to a hosting-range IP likely_false; an obscure IP (real C2) still stays genuine below.
+        if (k == "beacon" or ("phone-home" in d and "keeps connecting" in d)) and _is_hosting_ip(blob):
+            corrob = any(s in d for s in ("score ", "hidden", "encoded", "download", "no name behind", "nameless",
+                                          "unsigned", "deleted while", "confirmed", "known bad", "rogue"))
+            if not corrob:
+                return {"verdict": "likely_false", "reason": "A steady connection to this hosted address, on its "
+                        "own, is normal background traffic (app updates, telemetry, sync, an online service) - not a "
+                        "breach. A real phone-home goes to an obscure address AND has a suspicious program behind it."}
         # A browser (or Office) launching a plain shell is normal unless the shell runs HIDDEN/DOWNLOADED code.
         # Chrome/Edge legitimately start cmd.exe for updates and file handlers (Rakesh, 10 Dec: Chrome flagged as a
         # virus). Only a shell running hidden/encoded/downloaded code is the real attack.
