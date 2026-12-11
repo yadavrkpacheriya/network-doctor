@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "7.98"
+VERSION = "7.99"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2066,9 +2066,36 @@ class App(tk.Tk):
                          ("idle", "Idle (min)", 80), ("sessions", "Times opened", 95), ("verdict", "Pattern", 170)):
             tv.heading(c, text=t); tv.column(c, width=wi, anchor="w")
         tv.pack(fill="both", expand=True)
+        ttk.Label(parent, text="Screenshots (stored on THIS IT PC only - the user cannot see or delete them):",
+                  foreground="#334155", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(6, 0))
+        shots_lb = tk.Listbox(parent, height=5)
+        shots_lb.pack(fill="x")
         shots_var = tk.StringVar(value="")
         ttk.Label(parent, textvariable=shots_var, foreground="#475569", wraplength=840,
-                  justify="left").pack(anchor="w", pady=(4, 0))
+                  justify="left").pack(anchor="w", pady=(2, 0))
+        self._daytl_shots = []
+
+        def open_shot(_=None):
+            sel = shots_lb.curselection()
+            if not sel or sel[0] >= len(self._daytl_shots):
+                return
+            fn = self._daytl_shots[sel[0]].get("shot", "")
+            if not fn:
+                return
+            import os as _os
+            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+            path = _os.path.join(folder, fn)
+            if not _os.path.exists(path):
+                from tkinter import messagebox
+                messagebox.showinfo(APP, "That screenshot isn't in the IT PC's report folder (it may have been "
+                                    "pruned, or the PC's share was down when it was taken).")
+                return
+            try:    # open with the default image viewer on the IT PC
+                _os.startfile(path)  # noqa: S606 - Windows, IT PC only
+            except Exception:  # noqa: BLE001
+                import subprocess
+                subprocess.Popen(["xdg-open", path])
+        shots_lb.bind("<Double-1>", open_shot)
 
         def load(date=None):
             folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
@@ -2103,11 +2130,14 @@ class App(tk.Tk):
                 tv.insert("", "end", values=(a.get("app", ""), a.get("site", ""), a.get("active_min", 0),
                                              a.get("idle_min", 0), a.get("sessions", 0), a.get("verdict", "")))
             shots = rep.get("shots", [])
-            shots_var.set(("Screenshots that day (%d): " % len(shots)) +
-                          (", ".join("%s %s" % (s.get("at", ""), s.get("app", "")) for s in shots[:20])
-                           if shots else "none yet") +
-                          "\nScreenshots are saved on the PC's report folder and shown on the phone; capture is "
-                          "~every 10 min while someone is active, and on demand.")
+            self._daytl_shots = shots
+            shots_lb.delete(0, "end")
+            for s in shots:
+                shots_lb.insert("end", "%s   %s   %s" % (s.get("at", ""), s.get("app", "") or "-",
+                                                         (s.get("title", "") or "")[:70]))
+            shots_var.set("%d screenshot(s) that day. Double-click one to open it. Capture is ~every 10 min while "
+                          "someone is active, and on demand. They are written only to this IT PC - never left on "
+                          "the user's machine." % len(shots))
 
         daysel.bind("<<ComboboxSelected>>", lambda e: load(daysel.get().replace("-", "")))
         load()

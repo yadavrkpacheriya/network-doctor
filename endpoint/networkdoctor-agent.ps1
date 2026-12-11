@@ -52,6 +52,13 @@ function Write-Report($dir, $name, $text, $append, $header) {
 function Append($name, $header, $line) {
     foreach ($d in Dirs) { [void](Write-Report $d $name $line $true $header) }
 }
+function Append-Central($name, $header, $line) {
+    # Append ONLY to the IT PC's share, never to the user's own PC (Rakesh, 11 Dec: productivity/monitoring records
+    # must live on my PC so the user cannot see or delete them). If the share is down, the row is dropped - nothing
+    # is ever kept on the user's local disk.
+    if (-not $Central -or $script:CentralDead) { return $false }
+    return (Write-Report $Central $name $line $true $header)
+}
 function Csv($v) { '"' + ("$v" -replace '"', '""') + '"' }
 
 # ---------- who asks this PC for a website passkey / security key ----------
@@ -1302,16 +1309,20 @@ function Write-UsageData {
         if ($fresh.Count) {
             $logName = "histlog-" + $pc + "-" + (Get-Date -Format "yyyyMM") + ".csv"
             $header = "time,pc,user,browser,domain,url,title,visits"
+            # IT-PC ONLY (Rakesh, 11 Dec): the clear-proof browsing log is a monitoring record - it must live on my
+            # PC, not the user's, so they cannot see or delete it. Advance the watermark ONLY if the central write
+            # succeeded, so a brief share outage does not silently lose the visits (they are re-sent next cycle).
+            $wrote = $true
             foreach ($h in $fresh) {
-                # keep each field CSV-safe (strip commas/newlines/quotes from title and url text)
                 $dom = ($h.url -replace '^https?://(www\.)?','' -replace '/.*$','')
                 $u = ($h.url -replace '[",\r\n]',' ')
                 $t = ($h.title -replace '[",\r\n]',' ')
                 $line = @($h.last, $pc, $h.user, $h.browser, $dom, $u, $t, $h.visits) -join ","
-                Append $logName $header $line
+                if (-not (Append-Central $logName $header $line)) { $wrote = $false; break }
             }
-            # advance the watermark to the newest visit we just logged
-            try { [System.IO.File]::WriteAllText($wmFile, ($fresh[-1].last), [System.Text.Encoding]::UTF8) } catch {}
+            if ($wrote) {
+                try { [System.IO.File]::WriteAllText($wmFile, ($fresh[-1].last), [System.Text.Encoding]::UTF8) } catch {}
+            }
         }
     } catch {}
 }
@@ -1372,16 +1383,21 @@ function Sample-Activity {
         $logName = "activity-" + $pc + "-" + (Get-Date -Format "yyyyMMdd") + ".csv"
         $header = "epoch,state,idle_s,app,title"
         $line = @([int64](Get-Date -UFormat %s), $state, [int]$idleSec, $app, $title) -join ","
-        Append $logName $header $line
+        # IT-PC ONLY: the day timeline is a monitoring record - it must not sit on the user's own PC (Rakesh, 11 Dec)
+        [void](Append-Central $logName $header $line)
     } catch {}
 }
 
 function Capture-Screen {
-    # A screenshot for the productivity view / to confirm the real site when history can't (Rakesh, 11 Dec). Saved
-    # as a downsized JPEG next to the reports so the app/phone can show it. Rare on purpose: only when the app asks
-    # (Want "screen-now") or on the slow productivity cadence, and only when somebody is actually at the PC - never
-    # a stream. Employees are informed monitoring is on (Rakesh's standing note); this never leaves the office LAN.
+    # A screenshot for the productivity view / to confirm the real site when history can't (Rakesh, 11 Dec).
+    # PRIVACY (Rakesh, 11 Dec): the screenshot is for the IT PC ONLY. It must NEVER stay on the user's own PC - the
+    # user must not be able to see or delete it. So it goes ONLY to the central share ($Central, the IT PC); it is
+    # NEVER written to $local. The image is encoded into an in-memory stream and the bytes are written straight to
+    # the share, so no file is ever created on the user's disk. If the share is not reachable, the shot is dropped
+    # (nothing is kept locally) - the per-minute activity row still records what was on screen.
     param([switch]$ForName)
+    if (-not $Central -or $script:CentralDead) { return $null }   # no IT-PC share -> do not capture (never local)
+    $small = $null; $bmp = $null; $ms = $null
     try {
         $fg = Get-ForegroundApp
         if (-not ("System.Windows.Forms" -as [type])) { Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue }
@@ -1392,30 +1408,45 @@ function Capture-Screen {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
         $g.Dispose()
-        # downscale to max 1280 wide to keep it small
-        $scale = [math]::Min(1.0, 1280.0 / $bounds.Width)
+        $scale = [math]::Min(1.0, 1280.0 / $bounds.Width)          # downscale to max 1280 wide to keep it small
         $w = [int]($bounds.Width * $scale); $h = [int]($bounds.Height * $scale)
         $small = New-Object System.Drawing.Bitmap $w, $h
         $g2 = [System.Drawing.Graphics]::FromImage($small)
-        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
-        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-        $fname = "shot-" + $pc + "-" + $stamp + ".jpg"
+        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose(); $bmp = $null
+        # encode JPEG (quality 55) to a MEMORY stream - never a local file
         $encs = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
         $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
         $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]55)
-        foreach ($d in (Dirs)) {
-            try { $small.Save((Join-Path $d $fname), $encs, $ep) } catch {}
+        $ms = New-Object System.IO.MemoryStream
+        $small.Save($ms, $encs, $ep); $small.Dispose(); $small = $null
+        $bytes = $ms.ToArray(); $ms.Dispose(); $ms = $null
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $fname = "shot-" + $pc + "-" + $stamp + ".jpg"
+        # write the bytes STRAIGHT to the IT PC's share - only there, never $local
+        try {
+            [System.IO.File]::WriteAllBytes((Join-Path $Central $fname), $bytes)
+        } catch {
+            $script:CentralDead = $true                            # share gone: drop the shot, keep nothing local
+            return $null
         }
-        $small.Dispose()
-        # also record the real site/app name from the foreground title alongside the shot (that is the "confused
-        # name -> capture the screen -> real name" path the app uses when history didn't resolve it).
+        # record the real site/app name alongside the shot - ALSO only on the IT PC (Append writes to Dirs(), which
+        # includes $local, so write this one straight to $Central ourselves).
         if ($fg) {
             $t = ("$($fg.title)" -replace '[",\r\n]',' ')
-            Append ("screennames-" + $pc + ".csv") "epoch,app,title,shot" (
-                @([int64](Get-Date -UFormat %s), ("$($fg.app)" -replace '[",\r\n]',' '), $t, $fname) -join ",")
+            $line = @([int64](Get-Date -UFormat %s), ("$($fg.app)" -replace '[",\r\n]',' '), $t, $fname) -join ","
+            $snPath = Join-Path $Central ("screennames-" + $pc + ".csv")
+            try {
+                if (-not (Test-Path $snPath)) { "epoch,app,title,shot" | Out-File -FilePath $snPath -Encoding utf8 }
+                $line | Out-File -FilePath $snPath -Encoding utf8 -Append
+            } catch {}
         }
         return $fname
     } catch { return $null }
+    finally {
+        if ($small) { $small.Dispose() }
+        if ($bmp) { $bmp.Dispose() }
+        if ($ms) { $ms.Dispose() }
+    }
 }
 
 function Write-SelfReport {

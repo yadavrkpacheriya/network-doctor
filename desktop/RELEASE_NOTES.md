@@ -1,3 +1,21 @@
+## Network Doctor 7.99
+
+#### agent version 2.8.0
+
+### Screenshots and monitoring records stay on the IT PC only - never on the user's machine
+
+The productivity screenshots, the per-minute day-timeline log, and the clear-proof browsing log are now written
+ONLY to the IT PC. The screenshot is encoded in memory and the bytes go straight to the IT PC's share - no image
+file is ever created on the user's own PC, so the user cannot see or delete them. If the IT PC is unreachable the
+screenshot is simply skipped (nothing is kept locally); the browsing log holds its place and re-sends next time so
+nothing is lost. In the Day timeline view the screenshots are now a double-click-to-open list, labelled as stored
+on the IT PC only.
+
+(Also fixes the 7.98 release build, which failed on a timezone-sensitive test so 7.98 never published - 7.99
+carries all of 7.98's changes plus this.)
+
+---
+
 ## Network Doctor 7.98
 
 #### agent version 2.8.0

@@ -105,17 +105,41 @@ class AgentActivityAndScreen(unittest.TestCase):
         self.assertIn('Want "screen-now"', self.A)
         self.assertIn("Sample-Activity", self.A)
 
+    def test_screenshots_and_activity_go_to_it_pc_only(self):
+        # Rakesh, 11 Dec: the user must not be able to see or delete the screenshots / monitoring logs - they live
+        # on the IT PC only, never on the user's own machine.
+        cap = self.A[self.A.index("function Capture-Screen"):self.A.index("function Write-SelfReport")]
+        # the shot is written straight to the central share, and dropped (never kept local) when the share is down
+        self.assertIn("Join-Path $Central", cap)
+        self.assertIn("MemoryStream", cap)                 # encoded in memory, no local file
+        self.assertNotIn("foreach ($d in (Dirs))", cap)    # must NOT fan out to $local
+        self.assertIn("function Append-Central", self.A)
+        # the per-minute activity timeline uses the central-only writer
+        samp = self.A[self.A.index("function Sample-Activity"):self.A.index("function Capture-Screen")]
+        self.assertIn("Append-Central", samp)
+        self.assertNotIn("Append $logName", samp)
+
 
 class FixerPatternEngine(unittest.TestCase):
+    @staticmethod
+    def _at_local_hour(hour):
+        """An epoch time that falls on a given LOCAL hour today, whatever the machine's timezone (the code buckets
+        by localtime, so the test must build its times the same way - a fixed UTC offset made this flaky on CI)."""
+        lt = list(time.localtime())
+        lt[3], lt[4], lt[5] = hour, 0, 0
+        lt[8] = -1
+        return time.mktime(tuple(lt))
+
     def test_night_genuine_vs_office_mass_false(self):
         now = time.time()
+        office = self._at_local_hour(11)     # 11:00 local = office hours
+        night = self._at_local_hour(2)       # 02:00 local = after hours
         rows = []
         for pc in range(6):
             for i in range(3):
                 rows.append({"pc": f"PC{pc}", "kind": "crashes", "item": "0 blue screen",
                              "severity": "warning", "detail": "5 unexpected restart and 0 blue screen",
-                             "t": now - 3600 + i * 60})
-        night = time.mktime(time.localtime(now)[:3] + (2, 0, 0, 0, 0, -1))
+                             "t": office + i * 60})
         for i in range(5):
             rows.append({"pc": "RAHUL", "kind": "rogue_program", "item": "find.exe", "severity": "critical",
                          "detail": "find.exe is calling an unknown address", "t": night + i * 120})
