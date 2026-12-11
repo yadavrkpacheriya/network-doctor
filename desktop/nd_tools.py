@@ -711,7 +711,7 @@ DOH_IPS = (
 
 
 def block_doh_commands(doh_ips=DOH_IPS):
-    """RouterOS (apply, undo): drop HTTPS (and DoT) to the well-known public DNS-over-HTTPS resolvers, so devices
+    """RouterOS (apply, undo): drop HTTPS (port 443) to the well-known public DNS-over-HTTPS resolvers, so devices
     using 'Private DNS' / browser Secure-DNS fall back to the router's DNS and their site names become visible.
     Reversible. Pair with force_dns_commands (plain-53 redirect) for the full 'name every connection' fix."""
     lst = ",".join(doh_ips)

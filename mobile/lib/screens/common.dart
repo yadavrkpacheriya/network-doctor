@@ -136,7 +136,9 @@ class DeviceList extends StatelessWidget {
             child: Row(children: [
               Icon(catIcon(c), size: 18, color: Theme.of(context).colorScheme.primary),
               const SizedBox(width: 8),
-              Text('$c  (${groups[c]!.length})', style: Theme.of(context).textTheme.titleSmall),
+              Flexible(
+                  child: Text('$c  (${groups[c]!.length})',
+                      style: Theme.of(context).textTheme.titleSmall, overflow: TextOverflow.ellipsis)),
             ]),
           ),
           for (final d in groups[c]!) DeviceTile(device: d),

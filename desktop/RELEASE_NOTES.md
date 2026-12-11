@@ -1,3 +1,26 @@
+## Network Doctor 8.15 (phone app 1.81.0)
+
+### Phone: an alert brain that learns which alerts are real in YOUR office, plus a bug sweep
+
+- **Alert brain (machine learning on the phone).** A small decision tree trained on the phone from your own
+  answers. Open an alert and tap "Real problem" or "False alarm"; pressing a Fix, Approve, Reject or Mark fixed
+  teaches it too. Each alert then shows "AI 87% real" with the reason, the "Needs you" list puts the most likely
+  real ones first, and alerts it is sure are noise fold into a "Probably noise" section at the bottom. It never
+  folds a "Fix now" alert and never stops a notification. Its answers stay on the phone; "Forget" clears them.
+- **Live phone alerts reconnect.** The instant-alert connection used to die for good when the phone changed
+  network, so alerts only came through the slow background check until the app was restarted. It now reconnects
+  by itself and catches up on anything missed.
+- **No double or lost notifications.** The same alert could ring twice (live connection and background check),
+  and two alerts in the same second replaced each other. Both fixed.
+- **No blank first screen.** On a new Android phone the app waited for the notification-permission answer before
+  showing anything; it now opens first and asks after.
+- **App update can't hang.** A download that stalled half-way used to spin forever; it now stops with a clear
+  message after 30 seconds of silence.
+- **Clearer pairing errors** when something other than Network Doctor answers at the PC's address, and one odd
+  device entry can no longer blank the whole device list on the phone.
+- **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
+  status said "saved" after only reading it.
+
 ## Network Doctor 8.14
 
 #### agent version 2.8.6

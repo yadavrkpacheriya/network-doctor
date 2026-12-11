@@ -70,6 +70,16 @@ class FoundPc {
   final String version;
 }
 
+/// Decodes a JSON object answer. Another web server on the same address (a printer, the router) answers with
+/// HTML, which used to surface as a raw "FormatException" - say what actually happened instead.
+Map<String, dynamic> _jsonMap(String body, String what) {
+  try {
+    final j = jsonDecode(body);
+    if (j is Map) return j.cast<String, dynamic>();
+  } catch (_) {}
+  throw PcError('Could not $what - something other than Network Doctor answered at that address.');
+}
+
 class PcLink {
   static const _key = 'paired_pcs';
 
@@ -185,7 +195,7 @@ class PcLink {
 
   static Future<Map<String, dynamic>> hello(String host, {int port = pcPort}) async {
     final r = await _send(() => http.get(Uri.parse('http://$host:$port/api/hello')), 'reach the PC');
-    return jsonDecode(r.body) as Map<String, dynamic>;
+    return _jsonMap(r.body, 'reach the PC');
   }
 
   static Future<PairedPc> pair(String host, String code, String phoneName, {int port = pcPort}) async {
@@ -193,9 +203,11 @@ class PcLink {
         () => http.post(Uri.parse('http://$host:$port/api/pair'),
             headers: {'Content-Type': 'application/json'}, body: jsonEncode({'code': code, 'phone': phoneName})),
         'pair');
-    final j = jsonDecode(r.body) as Map<String, dynamic>;
+    final j = _jsonMap(r.body, 'pair');
     if (r.statusCode != 200) throw PcError((j['error'] ?? 'pairing failed').toString());
-    return PairedPc(name: (j['name'] ?? host).toString(), host: host, port: port, token: j['token'] as String);
+    final token = '${j['token'] ?? ''}';
+    if (token.isEmpty) throw PcError('The PC did not send a pairing key - update Network Doctor on the PC and try again.');
+    return PairedPc(name: (j['name'] ?? host).toString(), host: host, port: port, token: token);
   }
 
   /// Turn a non-200 reply into the clearest possible message. A 403 carries the PC's real reason in the body
@@ -453,7 +465,7 @@ class PcLink {
     final preferRemote = viaRemote.contains(pc.host) && rem != null;
     final tries = <MapEntry<Uri, bool>>[];
     if (preferRemote) {
-      tries.add(MapEntry(rem!, true));
+      tries.add(MapEntry(rem, true));
       tries.add(MapEntry(lan, false));
     } else {
       tries.add(MapEntry(lan, false));
@@ -542,7 +554,7 @@ class PcLink {
       throw PcError('The PC did not answer. Is the phone on the office Wi-Fi and the PC app open with '
           '"Phone app link" switched on?');
     } else if (lastErr is http.ClientException) {
-      throw PcError('Could not $what (${(lastErr as http.ClientException).message}).');
+      throw PcError('Could not $what (${lastErr.message}).');
     }
     throw PcError('Could not $what. Check that the phone is on the office Wi-Fi and the PC app is running '
         'with "Phone app link" switched on.');

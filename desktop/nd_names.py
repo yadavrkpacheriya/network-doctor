@@ -180,7 +180,7 @@ def _visit_epoch(v):
 def _clean_title(title):
     """A browser tab title like 'Cart (3) - Flipkart.com - Google Chrome' -> 'Cart (3) - Flipkart.com'."""
     t = (title or "").strip()
-    for tail in (" - Google Chrome", " - Microsoft​ Edge", " - Microsoft Edge", " and 1 more page - Personal",
+    for tail in (" - Google Chrome", " - Microsoft\u200b Edge", " - Microsoft Edge", " and 1 more page - Personal",
                  " - Brave", " — Mozilla Firefox", " - Mozilla Firefox", " - Opera"):
         if t.endswith(tail):
             t = t[: -len(tail)]

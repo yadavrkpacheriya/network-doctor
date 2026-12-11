@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../net/pc_link.dart';
-import 'common.dart';
 
 /// Full-day productivity timeline + screenshots on the phone (Rakesh, 11 Dec: "I want this function on mobile, set
 /// the password on mobile, and get screenshot access on mobile too").

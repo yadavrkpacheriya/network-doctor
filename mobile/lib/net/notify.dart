@@ -25,6 +25,7 @@ const _ntfyBase = 'https://ntfy.sh';
 const _topicKey = 'push_topic';
 const _sinceKey = 'push_since';          // unix seconds of the last alert we've shown (dedup across polls)
 const _bgTask = 'nd-alert-poll';
+const _seenKey = 'push_seen_ids';        // ntfy message ids already shown (stream and background poll share it)
 
 final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
 bool _inited = false;
@@ -69,10 +70,30 @@ Future<void> _saveToHistory(String title, String body, int ts) async {
   } catch (_) {}
 }
 
+/// True the first time an ntfy message id is seen. The live stream (app open) and the background poll (a separate
+/// isolate with its own preference cache) both deliver the same message, so the shared list is re-read from disk
+/// first - otherwise one alert could ring twice.
+Future<bool> _firstSighting(String msgId) async {
+  if (msgId.isEmpty) return true;
+  try {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    final seen = p.getStringList(_seenKey) ?? <String>[];
+    if (seen.contains(msgId)) return false;
+    seen.add(msgId);
+    if (seen.length > 300) seen.removeRange(0, seen.length - 300);
+    await p.setStringList(_seenKey, seen);
+  } catch (_) {}
+  return true;
+}
+
+var _notifSeq = 0;
+
 Future<void> _show(String title, String body) async {
   await _ensureInited();
   final nowMs = DateTime.now().millisecondsSinceEpoch;
-  final id = (nowMs ~/ 1000) & 0x7fffffff;   // seconds-based notification id
+  // unique per notification: a seconds-only id made two alerts in the same second replace each other
+  final id = ((nowMs ~/ 1000) * 16 + (_notifSeq++ % 16)) & 0x7fffffff;
   await _saveToHistory(title, body, nowMs);  // history stores millis (the UI reads it as millis)
   const details = NotificationDetails(
     android: AndroidNotificationDetails('nd_alerts', 'Network Doctor alerts',
@@ -98,11 +119,11 @@ Future<int> _pollOnce(String topic, int since) async {
       try {
         final m = jsonDecode(line) as Map<String, dynamic>;
         if (m['event'] != 'message') continue;          // ntfy sends 'open'/'keepalive' too
-        final ts = (m['time'] ?? 0) as int;
-        if (ts <= since) continue;
+        final ts = ((m['time'] ?? 0) as num).toInt();
+        if (ts < since) continue;              // same-second messages are told apart by id below
         final title = (m['title'] ?? 'Network Doctor alert').toString();
         final body = (m['message'] ?? '').toString();
-        await _show(title, body);
+        if (await _firstSighting('${m['id'] ?? ''}')) await _show(title, body);
         if (ts > newest) newest = ts;
       } catch (_) {}
     }
@@ -113,6 +134,9 @@ Future<int> _pollOnce(String topic, int since) async {
 class NotifyService {
   static StreamSubscription? _sub;
   static http.Client? _client;
+  static String _liveTopic = '';
+  static Timer? _retry;
+  static int _retryDelay = 5;
 
   /// The app sets this to be told (text payload) when a notification is tapped, so it can open the Alerts screen.
   static void Function(String payload)? onTap;
@@ -188,31 +212,66 @@ class NotifyService {
   }
 
   /// Live stream while the app is open: ntfy keeps the /json connection open and pushes each message as a line.
+  /// The connection drops whenever the phone changes network or ntfy restarts; it used to stay dead until the
+  /// app was restarted, so live alerts silently stopped. Now it reconnects (5 s, doubling to 5 min) and catches
+  /// up on anything missed meanwhile with one poll.
   static Future<void> _startStream(String topic) async {
     await stopStream();
     if (topic.isEmpty) return;
+    _liveTopic = topic;
+    await _connect(topic);
+  }
+
+  static void _scheduleReconnect(String topic) {
+    if (_liveTopic != topic) return; // stopped or switched topic meanwhile
+    _retry?.cancel();
+    final wait = _retryDelay;
+    _retryDelay = (_retryDelay * 2).clamp(5, 300);
+    _retry = Timer(Duration(seconds: wait), () => _connect(topic));
+  }
+
+  static Future<void> _connect(String topic) async {
+    if (_liveTopic != topic) return;
+    try {
+      _sub?.cancel();
+    } catch (_) {}
+    try {
+      _client?.close();
+    } catch (_) {}
     final p = await SharedPreferences.getInstance();
     try {
-      _client = http.Client();
-      final req = http.Request('GET', Uri.parse('$_ntfyBase/$topic/json'));
-      final resp = await _client!.send(req);
+      // catch up on what arrived while disconnected (dedup by message id stops repeats)
+      await p.reload();
+      final since = p.getInt(_sinceKey) ?? 0;
+      final newest = await _pollOnce(topic, since);
+      if (newest > since) await p.setInt(_sinceKey, newest);
+      final client = http.Client();
+      _client = client;
+      final resp = await client.send(http.Request('GET', Uri.parse('$_ntfyBase/$topic/json')));
+      if (resp.statusCode != 200) throw http.ClientException('ntfy ${resp.statusCode}');
+      _retryDelay = 5; // connected - reset the back-off
       _sub = resp.stream.transform(utf8.decoder).transform(const LineSplitter()).listen((line) async {
         if (line.trim().isEmpty) return;
         try {
           final m = jsonDecode(line) as Map<String, dynamic>;
           if (m['event'] != 'message') return;
-          final ts = (m['time'] ?? 0) as int;
+          final ts = ((m['time'] ?? 0) as num).toInt();
           final title = (m['title'] ?? 'Network Doctor alert').toString();
           final body = (m['message'] ?? '').toString();
-          await _show(title, body);
+          if (await _firstSighting('${m['id'] ?? ''}')) await _show(title, body);
           final since = p.getInt(_sinceKey) ?? 0;
           if (ts > since) await p.setInt(_sinceKey, ts);
         } catch (_) {}
-      }, onError: (_) {}, cancelOnError: false);
-    } catch (_) {}
+      }, onError: (_) => _scheduleReconnect(topic), onDone: () => _scheduleReconnect(topic), cancelOnError: true);
+    } catch (_) {
+      _scheduleReconnect(topic);
+    }
   }
 
   static Future<void> stopStream() async {
+    _liveTopic = '';
+    _retry?.cancel();
+    _retry = null;
     try {
       await _sub?.cancel();
     } catch (_) {}
