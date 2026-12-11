@@ -277,3 +277,38 @@ class CgnatDetection(unittest.TestCase):
     def test_active_vpn_is_inconclusive(self):
         self._set("49.36.1.1", vpn=True)
         self.assertEqual(self.NET.cgnat_status("49.36.1.1")["verdict"], "unknown")
+
+
+class PhoneProductivityAccess(unittest.TestCase):
+    """11 Dec (Rakesh: I want the day timeline + screenshots + password on the phone). The phone reaches them via
+    PC actions; the data path (read the day, decrypt a shot with the phone-supplied password) is tested here."""
+    PW = "test-pass-123"
+
+    def _make(self):
+        import tempfile, os, nd_vault as V
+        d = tempfile.mkdtemp()
+        priv = os.path.join(d, EP.PRIVATE_SUBDIR)
+        os.makedirs(priv)
+        with open(os.path.join(priv, "activity-HR-20261211.csv"), "w") as fh:
+            fh.write("epoch,state,idle_s,app,title\n1000,active,0,tally,Tally\n")
+        img = b"\xff\xd8\xff\xe0 shot " * 10
+        p = os.path.join(priv, "shot-HR-20261211-100000.jpg")
+        with open(p, "wb") as fh:
+            fh.write(img)
+        V.encrypt_file(p, self.PW)
+        return d, img
+
+    def test_day_is_listed_and_readable_from_private(self):
+        d, _ = self._make()
+        self.assertIn("20261211", EP.list_activity_days(d, "HR"))
+        rep = EP.read_day_timeline(d, "HR", "20261211")
+        self.assertGreater(rep["samples"], 0)
+
+    def test_encrypted_shot_needs_the_password(self):
+        import os, nd_vault as V
+        d, img = self._make()
+        enc = os.path.join(EP.private_dir(d), "shot-HR-20261211-100000.jpg.enc")
+        self.assertTrue(os.path.exists(enc))
+        with self.assertRaises(ValueError):
+            V.decrypt(open(enc, "rb").read(), "wrong")
+        self.assertEqual(V.decrypt(open(enc, "rb").read(), self.PW), img)

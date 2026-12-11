@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.03"
+VERSION = "8.04"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1158,6 +1158,67 @@ class App(tk.Tk):
                 return pw
             messagebox.showerror(APP, "Wrong password.")
         return None
+
+    def _remote_productivity(self, name, a):
+        """Phone access to the full-day timeline + screenshots, and the screenshot password - everything the Day
+        timeline window shows, now from the phone (Rakesh, 11 Dec). Screenshots stay owner-only (admin role) and a
+        shot is decrypted here with the password the phone supplies, sent as base64; it is never stored in the clear
+        and never leaves this PC except to the signed-in owner's phone over the token-protected link."""
+        import nd_vault as V
+        cfg = self._settings().get("endpoint_dir") or ""
+        if name == "shot_password_status":
+            return {"ok": True, "enabled": bool(self._settings().get("shot_vault"))}
+        if name == "set_shot_password":
+            pw = str(a.get("password") or "")
+            if a.get("off"):
+                self._settings().pop("shot_vault", None)
+                self._shot_pw_cache = None
+                self._save_settings()
+                return {"ok": True, "message": "Screenshot password turned off for new screenshots.", "enabled": False}
+            if len(pw) < 6:
+                return {"ok": False, "message": "Please use at least 6 characters."}
+            self._settings()["shot_vault"] = V.make_verifier(pw)
+            self._shot_pw_cache = pw
+            self._save_settings()
+            import threading as _th
+            _th.Thread(target=self._secure_private_records, daemon=True).start()
+            return {"ok": True, "message": "Screenshot password set. Screenshots are encrypted now.", "enabled": True}
+        if name == "day_timeline_days":
+            pc = str(a.get("pc") or "").strip()
+            return {"ok": True, "days": EP.list_activity_days(EP.reports_dir(cfg), pc) if pc else []}
+        if name == "day_timeline":
+            pc = str(a.get("pc") or "").strip()
+            if not pc:
+                return {"ok": False, "message": "no PC given"}
+            rep = EP.read_day_timeline(EP.reports_dir(cfg), pc, str(a.get("date") or "") or None)
+            return {"ok": True, "timeline": rep}
+        if name == "day_shot":
+            import base64
+            import os as _os
+            fn = str(a.get("file") or "")
+            if not fn or "/" in fn or "\\" in fn or ".." in fn:
+                return {"ok": False, "message": "bad file"}
+            cands = [_os.path.join(EP.private_dir(cfg), fn), _os.path.join(EP.private_dir(cfg), fn + ".enc"),
+                     _os.path.join(EP.reports_dir(cfg), fn), _os.path.join(EP.reports_dir(cfg), fn + ".enc")]
+            path = next((p for p in cands if _os.path.exists(p)), None)
+            if not path:
+                return {"ok": False, "message": "That screenshot isn't on the IT PC any more."}
+            try:
+                if path.endswith(".enc"):
+                    pw = str(a.get("password") or "")
+                    if not pw:
+                        return {"ok": False, "need_password": True, "message": "This screenshot is password-locked."}
+                    data = V.decrypt(open(path, "rb").read(), pw)   # may raise on wrong password
+                else:
+                    data = open(path, "rb").read()
+            except ValueError:
+                return {"ok": False, "need_password": True, "message": "Wrong password."}
+            except OSError:
+                return {"ok": False, "message": "Could not read that screenshot."}
+            if len(data) > 6_000_000:          # keep the JSON response sane
+                return {"ok": False, "message": "That screenshot is too large to send to the phone."}
+            return {"ok": True, "jpeg_b64": base64.b64encode(data).decode("ascii")}
+        return {"ok": False, "message": "unknown"}
 
     def _tab_inventory(self):
         f = self.nav.page("inventory")
@@ -9195,6 +9256,8 @@ class App(tk.Tk):
                         (label, ("%d PCs" % done) if done else "all PCs")}
             self.queue_agent_want(pc, name, True)
             return {"ok": True, "message": "%s queued for %s (applies within ~2 minutes)." % (label, pc)}
+        if name in ("day_timeline", "day_timeline_days", "day_shot", "shot_password_status", "set_shot_password"):
+            return self._remote_productivity(name, a)
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
             # Act on the auto-containment notification. `pc` = the PC name the contained alert carries.
             pc = str(a.get("pc") or "").strip()

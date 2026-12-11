@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../net/notify.dart';
 import '../net/pc_link.dart';
 import 'common.dart';
+import 'day_timeline_screen.dart';
 
 /// Everything the phone can DO on the office PC (PC app 3.16+): alerts with Troubleshoot, the network map,
 /// health checks, tools (slow website, ping / traceroute, network guard, router commands) and device actions.
@@ -1769,6 +1770,17 @@ class LivePcsTab extends StatelessWidget {
                         style: t.bodySmall?.copyWith(color: Colors.orange.shade800)),
                   ],
                 ]),
+                const SizedBox(height: 4),
+                // Full-day productivity timeline + screenshots for this PC, on the phone (Rakesh, 11 Dec).
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.timeline, size: 18),
+                    label: const Text('Day timeline & screenshots'),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => DayTimelineScreen(pcName: '${r['pc'] ?? ''}'))),
+                  ),
+                ),
                 if ('${r['contained'] ?? ''}'.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text(

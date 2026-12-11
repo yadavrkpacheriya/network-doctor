@@ -35,6 +35,10 @@ NEEDS = {
     "uncontain": "operator", "contain_limited": "operator", "netshield_off": "operator", "netshield_on": "operator",
     "update_all_agents": "admin",   # pushes software to every PC - admin only
     "account": "admin", "settings": "admin",
+    # Productivity / screenshots from the phone (Rakesh, 11 Dec). The day timeline is operator-level data the IT
+    # person reads; the screenshots and the screenshot password are sensitive, so admin (owner) only.
+    "day_timeline": "operator", "day_timeline_days": "operator",
+    "day_shot": "admin", "shot_password_status": "admin", "set_shot_password": "admin",
 }
 # A paired phone is already a trusted device (it holds the pairing token); a 12-hour user sign-in meant re-typing
 # the password every day, which was a constant nuisance (Rakesh, 11 Dec: "sign-in on this PC has ended" over and

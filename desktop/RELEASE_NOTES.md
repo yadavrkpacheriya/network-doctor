@@ -1,3 +1,24 @@
+## Network Doctor 8.04
+
+#### agent version 2.8.0
+
+### Day timeline, screenshots and the screenshot password - all on the phone now
+
+Everything the productivity view does on the PC is now on the phone too (Computers tab -> a PC -> "Day timeline &
+screenshots"):
+
+- The full-day timeline: working vs idle vs off time, a work / personal / neutral productivity bar, and every
+  app/site with its active/idle minutes and "used regularly / opened once then idle" verdict. Pick any day on file.
+- The screenshots: tap one to open it full-screen (pinch to zoom). They are served from the IT PC only - never
+  stored on the phone.
+- Set or change the screenshot password from the phone (lock icon, top right). When a screenshot is password-
+  locked, the phone asks for the password once and the PC decrypts it just to show you - it is never sent or stored
+  in the clear.
+
+Screenshots and the password are owner-only: they need the admin (owner) sign-in on the phone.
+
+---
+
 ## Network Doctor 8.03
 
 #### agent version 2.8.0
