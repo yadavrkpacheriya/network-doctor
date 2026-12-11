@@ -34,6 +34,7 @@ NEEDS = {
     "defense_release": "operator",
     "uncontain": "operator", "contain_limited": "operator", "netshield_off": "operator", "netshield_on": "operator",
     "update_all_agents": "admin",   # pushes software to every PC - admin only
+    "agent_power": "admin",         # pause/resume monitoring on a PC or ALL - admin only (Rakesh, 11 Dec)
     "account": "admin", "settings": "admin",
     # Productivity / screenshots from the phone (Rakesh, 11 Dec). The day timeline is operator-level data the IT
     # person reads; the screenshots and the screenshot password are sensitive, so admin (owner) only.

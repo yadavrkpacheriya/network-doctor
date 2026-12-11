@@ -1,3 +1,19 @@
+## Network Doctor 8.11
+
+#### agent version 2.8.4
+
+### Stop (and resume) the agent from your phone — one PC or all
+
+You can now pause Network Doctor's monitoring on any PC, or on every PC at once, straight from the mobile app —
+useful when a machine is being worked on, reset, or you simply want recording off for a while. Open **All computers**:
+each PC now has a **Stop** / **Resume** button, and the top of the page has **Stop all** / **Resume all**.
+
+While a PC is paused it stops scanning, taking screenshots and reporting, and shows a "Monitoring PAUSED" badge — but
+the agent stays installed and protected (a user still can't delete it), and it keeps listening so one tap resumes it,
+or it updates itself as usual. Nothing is uninstalled and nothing is lost; resume and it picks up within about a minute.
+
+---
+
 ## Network Doctor 8.10
 
 #### agent version 2.8.3

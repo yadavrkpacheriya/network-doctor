@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1212,6 +1212,35 @@ function Lift-Containment {
             return
         }
     } catch {}
+}
+
+$PauseMarker = Join-Path $local "agent-paused.on"   # present = monitoring is PAUSED (IT stopped it from the phone/PC)
+
+function Agent-Paused {
+    return (Test-Path -LiteralPath $PauseMarker)
+}
+
+function Pause-Resume {
+    # IT pressed Stop / Start for this PC (or ALL) in Network Doctor or the phone app (Rakesh, 11 Dec:
+    # "stop agent through my mobile if needed in all or single pc"). PAUSE drops a marker; the main loop then
+    # skips all scanning, screen capture and reporting, but the agent stays installed, self-heals, and keeps
+    # listening for Resume/Update/Uninstall - so it can never be deleted by the user, and one tap brings it
+    # back. RESUME removes the marker and work starts again on the next cycle. Reversible, nothing is deleted.
+    if (Want "agent-pause") {
+        if (-not (Agent-Paused)) {
+            try { Set-Content -LiteralPath $PauseMarker -Value ((Get-Date).ToString("s")) -Encoding ASCII } catch {}
+        }
+        Health-Row "agent_power" "warning" "Monitoring" "PAUSED by IT - this PC is not being scanned or recorded. The agent stays installed; resume anytime."
+        Sync-Http
+    }
+    if (Want "agent-resume") {
+        $was = Agent-Paused
+        Remove-Item -LiteralPath $PauseMarker -Force -ErrorAction SilentlyContinue
+        if ($was) {
+            Health-Row "agent_power" "ok" "Monitoring" "RESUMED by IT - scanning and recording are back on."
+            Sync-Http
+        }
+    }
 }
 
 function Read-ChromeHistory {
@@ -3603,9 +3632,31 @@ while ($true) {
     foreach ($d in $known) { if ($now   -notcontains $d) { Log-Usb "USB_OUT" "Removable drive removed"   $d 0 } }
     $known = $now
     $tick++
+    if ($tick % 20 -eq 0) { Pause-Resume }                # every ~60s: did IT press Stop / Start for this PC?
     if ($tick % 20 -eq 0) {                               # every ~60s: tamper check
         if (Uninstall-Allowed) { Do-Uninstall }          # IT turned it off from Network Doctor -> remove cleanly
         else { Self-Heal }                               # otherwise make sure nothing was removed by a user
+    }
+    # PAUSED: monitoring is stopped by IT. Keep only the lifelines - tamper check (above), self-update and
+    # uninstall (below) - so the agent survives, stays undeletable, and can be resumed or updated; skip all
+    # scanning, screen capture, connections and reporting until it is resumed.
+    if (Agent-Paused) {
+        if ($tick % 20 -eq 0 -or $tick % 40 -eq 0) {
+            $forced = ($tick % 20 -eq 0) -and (Want "update-now")
+            if ($forced -or ($tick % 40 -eq 0)) {
+                if (Update-Self) {
+                    $mtx.ReleaseMutex()
+                    Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                    exit
+                }
+            }
+        }
+        if ($tick % 28800 -eq 0) {                        # still recycle daily so it never bloats while paused
+            $mtx.ReleaseMutex()
+            Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+            exit
+        }
+        continue
     }
     if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
     if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it

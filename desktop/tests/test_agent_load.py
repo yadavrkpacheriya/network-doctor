@@ -247,3 +247,38 @@ class NoRuntimeCompilerFlicker(unittest.TestCase):
             ns, nm = m.group(1), m.group(2)
             window = self.a[max(0, m.start() - 400):m.start()]
             self.assertIn("%s.%s" % (ns, nm), window, "Add-Type %s.%s is not guarded by its real type name" % (ns, nm))
+
+
+class PauseResume(unittest.TestCase):
+    """11 Dec (Rakesh: stop the agent from my mobile, all or single PC). Stop PAUSES monitoring - it must NOT
+    uninstall - and the paused agent must still be able to RESUME, UPDATE and UNINSTALL, and must self-heal so a
+    user still cannot delete it. While paused it must skip the scanning/recording work."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_pause_resume_wants_are_handled(self):
+        self.assertIn('Want "agent-pause"', self.a)
+        self.assertIn('Want "agent-resume"', self.a)
+        self.assertIn("$PauseMarker", self.a)
+
+    def test_loop_checks_pause_and_short_circuits(self):
+        loop = self.a[self.a.rindex("while ($true) {"):]
+        self.assertIn("Pause-Resume", loop)            # the loop asks every ~60s
+        self.assertIn("if (Agent-Paused)", loop)       # and gates the rest of the cycle
+        self.assertIn("continue", loop)                # paused => skip the rest of this tick
+
+    def test_paused_agent_still_self_heals_and_can_update(self):
+        loop = self.a[self.a.rindex("while ($true) {"):]
+        # tamper/self-heal + uninstall check runs BEFORE the paused short-circuit, so a user still can't delete it
+        heal = loop.index("Self-Heal")
+        paused = loop.index("if (Agent-Paused)")
+        self.assertLess(heal, paused, "Self-Heal must run before the paused short-circuit")
+        self.assertLess(loop.index("Uninstall-Allowed"), paused, "uninstall check must survive a paused agent")
+        # inside the paused branch the agent can still pull its own update
+        branch = loop[paused:loop.index("continue", paused)]
+        self.assertIn("Update-Self", branch, "a paused agent must still be able to update itself")
+
+    def test_pause_does_not_uninstall(self):
+        pr = self.a[self.a.index("function Pause-Resume"):self.a.index("function Read-ChromeHistory")]
+        for destructive in ("Do-Uninstall", "Remove-Item -LiteralPath $DST", "schtasks /Delete"):
+            self.assertNotIn(destructive, pr, "pausing must never uninstall or tear down the agent")

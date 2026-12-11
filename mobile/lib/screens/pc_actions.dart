@@ -1731,6 +1731,46 @@ class LivePcsTab extends StatelessWidget {
                   child: Text('Save one admin login on the PC first (Setup → Deploy the PC agent).',
                       style: t.bodySmall?.copyWith(color: Colors.grey)),
                 ),
+              const SizedBox(height: 8),
+              // Stop / resume monitoring on EVERY PC at once (Rakesh, 11 Dec: stop the agent from mobile,
+              // all or single PC). Stop pauses scanning/recording but keeps the agent installed and resumable.
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.pause_circle_outline),
+                    label: const Text('Stop all'),
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red.shade700),
+                    onPressed: rows.isEmpty
+                        ? null
+                        : () async {
+                            if (!await _confirm(context, 'Stop monitoring on ALL PCs',
+                                'Pause Network Doctor on every PC? Scanning, screen capture and reporting '
+                                'stop, but the agent stays installed and cannot be deleted by users. You can '
+                                'resume anytime. Takes effect within ~60s.')) {
+                              return;
+                            }
+                            if (context.mounted) {
+                              await runOnPc(context, 'agent_power', const {'on': true}, title: 'Stop all monitoring');
+                              onRefresh();
+                            }
+                          },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.play_circle_outline),
+                    label: const Text('Resume all'),
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.green.shade700),
+                    onPressed: rows.isEmpty
+                        ? null
+                        : () async {
+                            await runOnPc(context, 'agent_power', const {'on': false}, title: 'Resume all monitoring');
+                            onRefresh();
+                          },
+                  ),
+                ),
+              ]),
             ]),
           ),
         ),
@@ -1770,17 +1810,55 @@ class LivePcsTab extends StatelessWidget {
                         style: t.bodySmall?.copyWith(color: Colors.orange.shade800)),
                   ],
                 ]),
+                if (r['paused'] == true) ...[
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    Icon(Icons.pause_circle_filled, size: 16, color: Colors.red.shade700),
+                    const SizedBox(width: 4),
+                    Text('Monitoring PAUSED — not scanning or recording',
+                        style: t.bodySmall?.copyWith(color: Colors.red.shade700, fontWeight: FontWeight.w600)),
+                  ]),
+                ],
                 const SizedBox(height: 4),
                 // Full-day productivity timeline + screenshots for this PC, on the phone (Rakesh, 11 Dec).
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
+                Wrap(spacing: 8, runSpacing: 4, children: [
+                  OutlinedButton.icon(
                     icon: const Icon(Icons.timeline, size: 18),
                     label: const Text('Day timeline & screenshots'),
                     onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                         builder: (_) => DayTimelineScreen(pcName: '${r['pc'] ?? ''}'))),
                   ),
-                ),
+                  // Stop / resume monitoring on THIS PC (Rakesh, 11 Dec: all or single PC).
+                  if (r['paused'] == true)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.play_arrow, size: 18),
+                      label: const Text('Resume'),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.green.shade700),
+                      onPressed: () async {
+                        await runOnPc(context, 'agent_power', {'pc': r['pc'], 'on': false},
+                            title: 'Resume ${r['pc']}');
+                        onRefresh();
+                      },
+                    )
+                  else
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.pause, size: 18),
+                      label: const Text('Stop'),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.red.shade700),
+                      onPressed: () async {
+                        if (!await _confirm(context, 'Stop monitoring on ${r['pc']}',
+                            'Pause Network Doctor on this PC? Scanning, screen capture and reporting stop, '
+                            'but the agent stays installed and cannot be deleted by the user. Resume anytime.')) {
+                          return;
+                        }
+                        if (context.mounted) {
+                          await runOnPc(context, 'agent_power', {'pc': r['pc'], 'on': true},
+                              title: 'Stop ${r['pc']}');
+                          onRefresh();
+                        }
+                      },
+                    ),
+                ]),
                 if ('${r['contained'] ?? ''}'.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text(
