@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.07"
+VERSION = "8.09"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -557,7 +557,6 @@ class App(tk.Tk):
             except Exception:
                 pass
         self.ui_font = nd_theme.apply(self)      # fonts, colours, spacing for the whole app (nd_theme.py)
-        st = ttk.Style(self)
         self.q = queue.Queue()
         self.stop_ev = threading.Event()
         self.db = core.load_db()
@@ -4544,7 +4543,7 @@ class App(tk.Tk):
                 return
 
             def done():
-                self.var_ro_info.set("saved")
+                self.var_ro_info.set("Wi-Fi password read" if wifi else "No Wi-Fi password found")
                 if not wifi:
                     messagebox.showinfo(APP, "No Wi-Fi password found on this router.\n\nThe Wi-Fi may be run by a "
                                         "separate access point - check that device - or this login can't read the "
@@ -8509,7 +8508,9 @@ class App(tk.Tk):
                     pool = threading.BoundedSemaphore(16)
                     res = {}
 
-                    def one(mac, ip):
+                    # pool/res bound per round: a ping that outlived join(10) used to write into the NEXT round's
+                    # results (late-binding closure), showing a stale up/down for that device
+                    def one(mac, ip, pool=pool, res=res):
                         with pool:
                             res[mac] = self._watch_ping(ip)
                     ths = [threading.Thread(target=one, args=(m, v[1]), daemon=True) for m, v in items]

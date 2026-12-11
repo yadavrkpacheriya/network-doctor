@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ml/alert_brain.dart';
 import '../net/notify.dart';
 import '../net/pc_link.dart';
 import 'common.dart';
@@ -191,6 +192,24 @@ enum _AlertFilter { needsYou, auto, fixed, all }
 class _AlertsTabState extends State<AlertsTab> {
   _AlertFilter _filter = _AlertFilter.needsYou;
   final Set<int> _collapsed = {}; // priorities the user folded shut
+  AlertBrain _brain = AlertBrain.empty(); // on-phone ML tree that learns which alerts are real here
+  bool _showNoise = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBrain();
+  }
+
+  Future<void> _loadBrain() async {
+    final b = await AlertBrain.load();
+    if (mounted) setState(() => _brain = b);
+  }
+
+  /// Open, not a fix-now (P1), and the alert brain is confident it's noise here - folded into its own section
+  /// at the bottom of "Needs you" instead of hidden (a wrong guess costs one tap, never a missed alert).
+  bool _probablyNoise(Map a, Map<String, String> cats) =>
+      ((a['prio'] as num?) ?? 3).toInt() != 1 && _brain.score(a, deviceCat: cats).likelyNoise;
 
   bool _isAuto(Map a) =>
       a['status'] == 'fixed' || a['autofix'] == 'trying' || a['autofix'] == 'done' || a['auto_safe'] == true;
@@ -216,19 +235,31 @@ class _AlertsTabState extends State<AlertsTab> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final all = _ms(widget.s['alerts']);
+    final cats = deviceCategories(widget.s);
     final open = all.where((a) => a['status'] == 'open').toList();
-    final needsYou = open.where((a) => !_isAuto(a) && a['verdict'] != 'likely_false').length;
+    final needsYouAll = open.where((a) => !_isAuto(a) && a['verdict'] != 'likely_false').toList();
+    final noise = needsYouAll.where((a) => _probablyNoise(a, cats)).toList();
+    final needsYou = needsYouAll.length - noise.length;
     final autoCount = all.where((a) => a['status'] != 'fixed' && _isAuto(a)).length;
     final fixedCount = all.where((a) => a['status'] == 'fixed').length;
 
     // group the filtered alerts by priority (1/2/3), each sorted newest-first inside
-    final shown = all.where(_matches).toList();
+    final shown = all
+        .where(_matches)
+        .where((a) => _filter != _AlertFilter.needsYou || !_probablyNoise(a, cats))
+        .toList();
     final byPrio = <int, List<Map<String, dynamic>>>{};
     for (final a in shown) {
       (byPrio[((a['prio'] as num?) ?? 3).toInt()] ??= []).add(a);
     }
+    // most-likely-real first (the alert brain's score), then newest first
+    final scoreOf = {for (final a in shown) a: _brain.score(a, deviceCat: cats).p};
     for (final list in byPrio.values) {
-      list.sort((a, b) => ((b['t'] as num?) ?? 0).compareTo((a['t'] as num?) ?? 0));
+      list.sort((a, b) {
+        final d = (scoreOf[b]! - scoreOf[a]!);
+        if (d.abs() > 0.05) return d > 0 ? 1 : -1;
+        return ((b['t'] as num?) ?? 0).compareTo((a['t'] as num?) ?? 0);
+      });
     }
     final prios = byPrio.keys.toList()..sort();
 
@@ -243,9 +274,10 @@ class _AlertsTabState extends State<AlertsTab> {
                 color: needsYou > 0 ? Colors.red.shade700 : Colors.green.shade700),
             title: Text(needsYou > 0 ? '$needsYou need your attention' : 'Nothing needs you',
                 style: t.titleMedium),
-            subtitle: Text(needsYou > 0
-                ? 'The brain is handling the rest automatically.'
-                : 'The brain is handling everything it can on its own.'),
+            subtitle: Text((needsYou > 0
+                    ? 'The brain is handling the rest automatically.'
+                    : 'The brain is handling everything it can on its own.') +
+                (noise.isNotEmpty ? ' ${noise.length} more look like noise (folded below).' : '')),
           ),
         ),
         const SizedBox(height: 8),
@@ -305,6 +337,8 @@ class _AlertsTabState extends State<AlertsTab> {
                         if (!await _confirm(context, 'Approve fix',
                             '${p['fix']}.\n\nThe PC applies this on the router now.')) return;
                         if (context.mounted) {
+                          await _brain.teach(p, true, how: 'approve', deviceCat: deviceCategories(widget.s));
+                          if (!context.mounted) return;
                           await runOnPc(context, 'alert_fix', {'id': p['id'], 'n': 0}, title: '${p['fix']}');
                           await widget.onRefresh();
                         }
@@ -314,6 +348,8 @@ class _AlertsTabState extends State<AlertsTab> {
                       icon: const Icon(Icons.close, size: 18),
                       label: const Text('Reject'),
                       onPressed: () async {
+                        await _brain.teach(p, false, how: 'reject', deviceCat: deviceCategories(widget.s));
+                        if (!context.mounted) return;
                         await runOnPc(context, 'approve_reject', {'id': p['id']});
                         await widget.onRefresh();
                       },
@@ -342,8 +378,29 @@ class _AlertsTabState extends State<AlertsTab> {
         for (final p in prios) ...[
           _sectionHeader(p, byPrio[p]!.length),
           if (!_collapsed.contains(p))
-            for (final a in byPrio[p]!) _alertCard(context, a, t),
+            for (final a in byPrio[p]!) _alertCard(context, a, t, cats),
         ],
+        if (_filter == _AlertFilter.needsYou && noise.isNotEmpty) ...[
+          InkWell(
+            onTap: () => setState(() => _showNoise = !_showNoise),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 14, bottom: 4, left: 4, right: 4),
+              child: Row(children: [
+                Icon(Icons.psychology_alt, size: 18, color: Colors.grey.shade600),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Probably noise (${noise.length}) - learned from your answers',
+                      style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey.shade700)),
+                ),
+                Icon(_showNoise ? Icons.expand_less : Icons.expand_more, size: 20, color: Colors.grey),
+              ]),
+            ),
+          ),
+          if (_showNoise)
+            for (final a in noise) _alertCard(context, a, t, cats),
+        ],
+        const SizedBox(height: 12),
+        _brainCard(t),
       ]),
     );
   }
@@ -377,7 +434,37 @@ class _AlertsTabState extends State<AlertsTab> {
     );
   }
 
-  Widget _alertCard(BuildContext context, Map<String, dynamic> a, TextTheme t) {
+  Widget _brainCard(TextTheme t) {
+    final acc = _brain.accuracy;
+    final n = _brain.answers;
+    return Card(
+      child: ListTile(
+        leading: Icon(Icons.psychology, color: Colors.purple.shade400),
+        title: const Text('Alert brain (learns on this phone)'),
+        subtitle: Text(n == 0
+            ? 'Open an alert and answer "Real problem" or "False alarm" - it learns what matters in your office.'
+            : 'Learned from $n answer${n == 1 ? '' : 's'}'
+                '${acc != null ? ' · right ${(acc * 100).round()}% of the time on your past answers' : ''}'
+                '${_brain.trained ? '' : ' · needs a few real and false answers to start'}'),
+        trailing: n == 0
+            ? null
+            : IconButton(
+                tooltip: 'Forget what it learned',
+                icon: const Icon(Icons.restart_alt),
+                onPressed: () async {
+                  if (!await _confirm(context, 'Forget the alert brain?',
+                      'Deletes the $n answers stored on this phone. Alerts are not changed.')) return;
+                  await _brain.forget();
+                  if (mounted) setState(() {});
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _alertCard(BuildContext context, Map<String, dynamic> a, TextTheme t, Map<String, String> cats) {
+    final bs = _brain.score(a, deviceCat: cats);
+    final bc = bs.p >= 0.7 ? Colors.red.shade700 : (bs.p >= 0.3 ? Colors.orange.shade800 : Colors.grey.shade600);
     final fixed = a['status'] == 'fixed';
     final trying = a['autofix'] == 'trying';
     final auto = _isAuto(a);
@@ -405,6 +492,12 @@ class _AlertsTabState extends State<AlertsTab> {
             ),
             Text(hhmm((a['t'] as num?) ?? 0), style: t.bodySmall),
             if (count > 1) Text('· $count×', style: t.bodySmall),
+            if (!fixed)
+              Tooltip(
+                message: bs.reason,
+                child: Text('· ${bs.learned ? 'AI' : 'est.'} ${bs.percent}% real',
+                    style: t.bodySmall?.copyWith(color: bc, fontWeight: FontWeight.w600)),
+              ),
           ]),
           const SizedBox(height: 2),
           Text('Fix: ${a['fix']}', style: t.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -419,7 +512,10 @@ class _AlertsTabState extends State<AlertsTab> {
         trailing: const Icon(Icons.chevron_right),
         onTap: () => Navigator.of(context)
             .push(MaterialPageRoute(builder: (_) => TroubleshootPage(alert: a, s: widget.s)))
-            .then((_) => widget.onRefresh()),
+            .then((_) async {
+          await _loadBrain(); // pick up an answer given on that page
+          await widget.onRefresh();
+        }),
       ),
     );
   }
@@ -505,6 +601,61 @@ class TroubleshootPage extends StatefulWidget {
 
 class _TroubleshootPageState extends State<TroubleshootPage> {
   final _done = <int>{};
+  AlertBrain? _brain;
+
+  @override
+  void initState() {
+    super.initState();
+    AlertBrain.load().then((b) {
+      if (mounted) setState(() => _brain = b);
+    });
+  }
+
+  Future<void> _teach(bool real, String how) async {
+    final b = _brain ?? await AlertBrain.load();
+    await b.teach(widget.alert, real, how: how, deviceCat: deviceCategories(widget.s));
+    if (mounted) setState(() => _brain = b);
+  }
+
+  Widget _brainBox(Map<String, dynamic> a, TextTheme t) {
+    final b = _brain;
+    if (b == null || a['id'] == null) return const SizedBox.shrink();
+    final bs = b.score(a, deviceCat: deviceCategories(widget.s));
+    final mine = b.answerFor('${a['id']}');
+    return Card(
+      color: Colors.purple.withValues(alpha: 0.06),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.psychology, color: Colors.purple.shade400),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Alert brain: ${bs.percent}% likely a real problem', style: t.titleSmall)),
+          ]),
+          const SizedBox(height: 4),
+          Text('Why: ${bs.reason}', style: t.bodySmall),
+          const SizedBox(height: 8),
+          Text(mine == null ? 'Is this a real problem in your office? Your answer teaches it.' : 'Thanks - it learned this.',
+              style: t.bodySmall),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, children: [
+            ChoiceChip(
+              avatar: const Icon(Icons.thumb_up_alt_outlined, size: 18),
+              label: const Text('Real problem'),
+              selected: mine == 1,
+              onSelected: (_) => _teach(true, 'answer'),
+            ),
+            ChoiceChip(
+              avatar: const Icon(Icons.thumb_down_alt_outlined, size: 18),
+              label: const Text('False alarm'),
+              selected: mine == 0,
+              onSelected: (_) => _teach(false, 'answer'),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -528,6 +679,8 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
         const SizedBox(height: 10),
         if ('${a['why'] ?? ''}'.isNotEmpty) Text('${a['why']}'),
         const SizedBox(height: 8),
+        _brainBox(a, t),
+        const SizedBox(height: 8),
         Text('Fix: ${a['fix']}', style: t.titleSmall),
         const SizedBox(height: 8),
         // The REAL fix for this kind of alert, run on the office PC it is about (Rakesh, 11 Dec: Fix now didn't
@@ -542,6 +695,7 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
               final pcName = '${a['pc'] ?? ''}';
               if (!await _confirm(context, '${a['pc_job_label']} on ${pcName.isEmpty ? 'the PC' : pcName}',
                   'The PC agent runs this safe repair within ~2 minutes. Continue?')) return;
+              await _teach(true, 'fix');
               if (context.mounted) {
                 await runOnPc(context, '${a['pc_job']}', {if (pcName.isNotEmpty) 'pc': pcName},
                     title: '${a['pc_job_label']}');
@@ -568,6 +722,7 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
                 label: Text(fixes[i]),
                 onPressed: () async {
                   if (!await _confirm(context, fixes[i], 'The PC sends this to the router now. Continue?')) return;
+                  await _teach(true, 'fix');
                   if (context.mounted) await runOnPc(context, 'alert_fix', {'id': a['id'], 'n': i}, title: fixes[i]);
                 },
               ),
@@ -601,6 +756,8 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
               icon: Icon(a['status'] == 'fixed' ? Icons.undo : Icons.check),
               label: Text(a['status'] == 'fixed' ? 'Re-open' : 'Mark fixed'),
               onPressed: () async {
+                if (a['status'] != 'fixed') await _teach(true, 'fixed');
+                if (!context.mounted) return;
                 await runOnPc(context, 'alert_status', {'id': a['id'], 'status': a['status'] == 'fixed' ? 'open' : 'fixed'});
                 if (context.mounted) Navigator.pop(context);
               },

@@ -495,8 +495,6 @@ def grow_pool_script(net, need_free=20, add=20, hard_max=254):
         return ""
     if n.num_addresses < 256:
         return ""
-    base = int(n.network_address)
-    cap = str(ipaddress.IPv4Address(base + hard_max))
     # RouterOS: find the pool, read its ranges, compute free count, grow the end if low. Pools are "a.b.c.first-last".
     return (
         # reclaim stale/ghost dynamic leases FIRST (a rotated-MAC phone leaves its old IP behind when it moves),

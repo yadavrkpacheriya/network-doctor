@@ -120,18 +120,21 @@ class Device {
   }
 
   factory Device.fromPc(Map<String, dynamic> j) {
-    final d = Device((j['ip'] ?? '') as String);
+    // '${...}' not 'as String': one device with a number or list in a text field used to throw and blank the
+    // whole device list on the phone.
+    String s(String k) => j[k] == null ? '' : '${j[k]}';
+    final d = Device(s('ip'));
     d.fromPc = true;
-    d.name = (j['name'] ?? '') as String;
+    d.name = s('name');
     d.allIps = ((j['ips'] as List?) ?? const []).map((e) => e.toString()).toList();
-    d.mac = (j['mac'] ?? '') as String;
-    d.vendor = (j['vendor'] ?? '') as String;
-    d.category = Cat.normalise((j['category'] ?? '') as String);
-    d.reason = (j['reason'] ?? '') as String;
-    d.status = (j['status'] ?? '') as String;
+    d.mac = s('mac');
+    d.vendor = s('vendor');
+    d.category = Cat.normalise(s('category'));
+    d.reason = s('reason');
+    d.status = s('status');
     d.online = j['online'] == true;
-    d.ipType = (j['ip_type'] ?? '') as String;
-    d.ipTypeWhy = (j['ip_type_why'] ?? '') as String;
+    d.ipType = s('ip_type');
+    d.ipTypeWhy = s('ip_type_why');
     for (final p in (j['ports'] as List?) ?? const []) {
       if (p is int) d.ports.add(p);
     }

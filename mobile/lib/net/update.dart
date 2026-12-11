@@ -178,7 +178,9 @@ Future<File> downloadApk(AppUpdate update, {void Function(int received, int tota
     final total = resp.contentLength ?? -1;
     var received = 0;
     final buf = <int>[];
-    await for (final chunk in resp.stream) {
+    // a dropped connection after the headers used to leave the download spinning forever
+    await for (final chunk in resp.stream.timeout(const Duration(seconds: 30),
+        onTimeout: (sink) => sink.addError(UpdateError('The download stalled - check the connection and try again.')))) {
       buf.addAll(chunk);
       received += chunk.length;
       onProgress?.call(received, total);
@@ -191,6 +193,7 @@ Future<File> downloadApk(AppUpdate update, {void Function(int received, int tota
     String expected;
     try {
       final r = await http.get(Uri.parse(update.shaUrl!)).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) throw UpdateError('HTTP ${r.statusCode}');
       expected = r.body.trim().split(RegExp(r'\s+')).first.toLowerCase();
     } catch (e) {
       throw UpdateError('Could not download the checksum ($e).');
