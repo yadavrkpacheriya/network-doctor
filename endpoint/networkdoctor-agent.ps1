@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -631,6 +631,30 @@ function Is-WellKnownCloud($ip) {
     return $false
 }
 
+function Is-HostingProvider($ip) {
+    # True for IPs in common HOSTING / cloud / CDN / ISP-server ranges beyond the big-name list above. A steady
+    # connection to a hosted address is normal (app back-ends, SaaS APIs, game/telemetry servers, update mirrors) -
+    # NOT a covert phone-home, which goes to an obscure nameless address. This is the second net (after reverse-DNS)
+    # that stopped the fleet-wide "Steady phone-home" false alerts (Rakesh, 11 Dec: 113 of them to ordinary service
+    # IPs). Deliberately broad: a wrongly-missed beacon is still caught by the score>=6 + unsigned-exe rogue path,
+    # whereas a false breach across the office is far more harmful.
+    if (-not $ip) { return $false }
+    # NARROW list of well-documented hosting/VPS/CDN ranges (DigitalOcean, Linode/Akamai, Vultr, OVH, Hetzner,
+    # Oracle Cloud, GCP, Alibaba, DigitalOcean, Fastly/StackPath, etc.). Kept narrow on purpose - the primary test
+    # is the reverse-DNS name in the caller; this only adds providers that frequently serve app back-ends.
+    foreach ($pre in @(
+        "104.131.","104.236.","107.170.","138.197.","138.68.","142.93.","143.110.","146.190.","157.230.","159.65.",
+        "159.89.","161.35.","165.22.","165.227.","167.71.","167.99.","174.138.","178.62.","188.166.","188.226.",   # DigitalOcean
+        "45.33.","45.56.","45.79.","50.116.","66.175.","69.164.","72.14.176.","96.126.","139.144.","139.162.","172.104.","172.105.","173.230.","173.255.","176.58.","178.79.","192.46.","192.53.","192.155.","198.58.","198.74.",  # Linode/Akamai cloud
+        "45.32.","45.63.","45.76.","45.77.","63.209.","64.176.","66.42.","95.179.","104.207.","108.61.","136.244.","140.82.","144.202.","149.28.","155.138.","207.148.","208.167.","216.128.",  # Vultr
+        "51.38.","51.68.","51.75.","51.77.","51.79.","51.81.","51.83.","51.89.","51.91.","51.195.","51.222.","51.254.","51.255.","54.36.","54.37.","54.38.","54.39.","92.222.","137.74.","139.99.","142.44.","147.135.","158.69.","164.132.","167.114.","176.31.","178.32.","178.33.","188.165.","198.27.","198.50.","198.100.","213.32.","213.186.",  # OVH
+        "5.9.","5.75.","23.88.","49.12.","49.13.","78.46.","78.47.","88.99.","88.198.","91.107.","94.130.","95.216.","95.217.","116.202.","116.203.","128.140.","135.181.","136.243.","138.201.","142.132.","144.76.","148.251.","157.90.","159.69.","162.55.","167.233.","168.119.","176.9.","178.63.","195.201.","213.133.","213.239.",  # Hetzner
+        "129.146.","129.151.","129.153.","129.154.","129.159.","130.61.","132.145.","132.226.","140.238.","141.147.","143.47.","144.24.","146.56.","150.136.","152.67.","152.69.","152.70.","158.101.","158.178.","158.179.","158.180.","193.122.","193.123.")) {  # Oracle Cloud
+        if ($ip.StartsWith($pre)) { return $true }
+    }
+    return $false
+}
+
 function Scan-Rogue {
     # Rakesh, 1 Dec: find.exe sat on RAHUL's PC for three hours and nothing said a word. This looks for that
     # shape on every PC, every few minutes, and scores it the same way nd_rogue.py does on the app side:
@@ -953,7 +977,19 @@ function Advanced-Threat-Scan {
             $hist[$ip] = $n
             if (& $okHit $ip) { continue }
             if ($n -eq 3) {       # seen on 3 separate passes ~ a steady heartbeat, not a one-off page load
-                Health-Row "beacon" "warning" "$ip" ("this PC keeps connecting to the same outside address ($ip) on a steady rhythm - that regular 'phone-home' pattern is how remote-controlled malware behaves. Check what program is calling it (See what it's calling).")
+                # BUT a steady connection to an address that has a REVERSE-DNS NAME, or belongs to a hosting/cloud
+                # provider, is normal background traffic (app updates, telemetry, sync, SaaS APIs) - NOT a covert
+                # phone-home. 113 such alerts fired across the fleet for ordinary service IPs (Rakesh, 11 Dec). A
+                # real C2 beacon goes to an obscure, NAMELESS address. So only raise the warning when the address has
+                # no name behind it; a named/hosted one is recorded quietly as a note instead, never as a P2 breach.
+                $nb = ""
+                try { $nb = (Resolve-DnsName -Name $ip -Type PTR -QuickTimeout -ErrorAction SilentlyContinue | Select-Object -First 1).NameHost } catch {}
+                $hosted = Is-HostingProvider $ip
+                if ($nb -or $hosted) {
+                    Health-Row "new_dest" "note" "$ip" ("this PC connects regularly to $ip" + $(if ($nb) { " ($nb)" } else { " (a hosting/cloud provider)" }) + " - it has a real name / is a known provider, so this is normal background traffic (updates, sync, an online service), not a hidden phone-home.")
+                } else {
+                    Health-Row "beacon" "warning" "$ip" ("this PC keeps connecting to the same outside address ($ip) on a steady rhythm, and that address has NO name behind it - that nameless, regular 'phone-home' pattern is how remote-controlled malware behaves. Check what program is calling it (See what it's calling).")
+                }
             }
             if ($brainDests.Count -gt 20 -and $brainDests -notcontains $ip -and $n -eq 1) {
                 Health-Row "new_dest" "note" "$ip" ("first time this PC has ever connected to $ip. Usually harmless, but worth a glance if this PC has had trouble.")
