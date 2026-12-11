@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.7"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1851,6 +1851,7 @@ function Do-Requests {
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     if (Want "fix-cpuram")   { Fix-CpuRam }
     if (Want "fix-disk")     { Fix-Disk }
+    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.8: the app's automatic, no-delete disk repair
     if (Want "fix-slow")     { Fix-Slow }
     if (Want "fix-security") { Fix-Security }
     if (Want "fix-crash")    { Fix-Crash }
@@ -1900,17 +1901,20 @@ function Fix-CpuRam {
     } catch { Health-Row "fix_cpuram" "warning" "Free CPU/RAM" "could not read processes: $($_.Exception.Message)" }
 }
 
-function Fix-Disk {
+function Fix-Disk([switch]$RepairOnly) {
+    # -RepairOnly (2.8.8) is the AUTOMATIC repair the app queues by itself for a disk/SSD error: it deletes
+    # nothing (no temp cleanup, no cleanmgr) and, if the physical disk is wearing out, schedules no check at all -
+    # a full check stresses a dying disk; the files should be rescued first.
     # Free up AND REPAIR the disk (Rakesh, 11 Dec: SSD errors / bad partition must be SOLVED, not just flagged).
     #   1. Clear temp/cache safely + Windows disk cleanup.
     #   2. REPAIR the file system on every fixed volume: an online spot-fix first (no downtime), and if the volume
-    #      still reports errors (a corrupt/"bad" partition), SCHEDULE a full offline chkdsk /f /r for the next
+    #      still reports errors (a corrupt/"bad" partition), SCHEDULE Windows' own disk check (chkdsk) for the next
     #      restart - that is the real fix for file-system corruption and it recovers readable data from, and marks
     #      off, bad sectors. We never force a reboot; it runs when the user next restarts.
     #   3. Read SMART. SMART read-errors that are physically worsening cannot be software-fixed, so those still warn
     #      "replace the disk" - but a logical/file-system fault is now actually repaired here.
     $freed = 0
-    try {
+    if (-not $RepairOnly) { try {
         foreach ($t in @("$env:TEMP", "$env:WINDIR\Temp", "$env:LOCALAPPDATA\Temp")) {
             if (Test-Path $t) {
                 Get-ChildItem $t -Recurse -Force -ErrorAction SilentlyContinue |
@@ -1919,7 +1923,19 @@ function Fix-Disk {
             }
         }
     } catch {}
-    try { Start-Process cleanmgr -ArgumentList "/verylowdisk" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+    try { Start-Process cleanmgr -ArgumentList "/verylowdisk" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {} }
+
+    # Read SMART first, so a wearing-out disk is never put through a full check by the automatic repair.
+    $smart = "disk SMART health OK"; $smartBad = $false
+    try {
+        $bad = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.HealthStatus -ne 'Healthy' }
+        if ($bad) { $smartBad = $true; $smart = "the physical disk reports '" + (($bad | ForEach-Object HealthStatus) -join ", ") + "' - this is hardware wear, not a file-system fault: back up now and replace the disk" }
+        # worsening uncorrected read errors = physical bad sectors software cannot cure
+        foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+            $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            if ($c -and $c.ReadErrorsUncorrected -gt 0) { $smartBad = $true; $smart = "$($c.ReadErrorsUncorrected) unreadable sector(s) on the physical disk - back up and replace it; a disk check will mark them off but they will spread" }
+        }
+    } catch {}
 
     # ---- repair the file system on every fixed NTFS volume ----
     $repaired = @(); $scheduled = @()
@@ -1935,31 +1951,21 @@ function Fix-Disk {
                 $v2 = Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue
                 if ("$($v2.HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:" ; continue }
             } catch {}
-            # Still not healthy -> schedule a full offline chkdsk /f /r at next restart (handles a "bad partition" /
-            # structural corruption and recovers/marks bad sectors). fsutil sets the dirty bit so autochk runs it.
-            try {
-                Start-Process "chkdsk.exe" -ArgumentList "$($dl): /f /r /x" -WindowStyle Hidden -ErrorAction SilentlyContinue
-            } catch {}
+            # Still not healthy -> mark the volume dirty so Windows' own check (autochk = chkdsk /f) repairs it at the
+            # next restart. 2.8.8: no longer starts "chkdsk X: /f /r /x" right away - on a data drive (D:) that ran
+            # at once and force-dismounted it, cutting off open files such as Tally data mid-day. On a wearing-out
+            # disk the automatic repair schedules nothing (see -RepairOnly above).
+            if ($RepairOnly -and $smartBad) { continue }
             try { Start-Process "fsutil.exe" -ArgumentList "dirty set $($dl):" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
             $scheduled += "${dl}:"
         }
     } catch {}
 
-    $smart = "disk SMART health OK"; $smartBad = $false
-    try {
-        $bad = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.HealthStatus -ne 'Healthy' }
-        if ($bad) { $smartBad = $true; $smart = "the physical disk reports '" + (($bad | ForEach-Object HealthStatus) -join ", ") + "' - this is hardware wear, not a file-system fault: back up now and replace the disk" }
-        # worsening uncorrected read errors = physical bad sectors software cannot cure
-        foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
-            $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
-            if ($c -and $c.ReadErrorsUncorrected -gt 0) { $smartBad = $true; $smart = "$($c.ReadErrorsUncorrected) unreadable sector(s) on the physical disk - back up and replace it; chkdsk will mark them off but they will spread" }
-        }
-    } catch {}
-
     $mb = [math]::Round($freed / 1MB)
-    $parts = @("cleared ~${mb} MB of temp files")
+    $parts = @()
+    if ($RepairOnly) { $parts += "automatic repair (nothing deleted)" } else { $parts += "cleared ~${mb} MB of temp files" }
     if ($repaired)  { $parts += "repaired the file system on " + ($repaired -join ", ") + " (online, done now)" }
-    if ($scheduled) { $parts += "scheduled a full repair (chkdsk /f /r) on " + ($scheduled -join ", ") + " for the next restart - a bad/corrupt partition is fixed then" }
+    if ($scheduled) { $parts += "scheduled a file-system repair (chkdsk) on " + ($scheduled -join ", ") + " for the next restart - a bad/corrupt partition is fixed then" }
     if (-not $repaired -and -not $scheduled) { $parts += "the file system is already healthy" }
     $parts += $smart
     $sev = if ($smartBad) { "warning" } elseif ($scheduled) { "ok" } else { "ok" }
@@ -2781,8 +2787,7 @@ if ($Mode -eq "fix") {
         } else { Write-Host "     Windows is healthy." }
         # DISK recovery + bad-partition repair (Rakesh, 11 Dec: Fix my PC did everything EXCEPT disk recovery). Same
         # as the Fix-Disk repair: repair the file system online now; if a volume still reports errors (a corrupt or
-        # "bad" partition) schedule a full chkdsk /f /r for the next restart - that recovers readable data from, and
-        # marks off, bad sectors. Physical wear / unreadable sectors are reported as "replace the disk".
+        # "bad" partition) schedule Windows' own disk check (chkdsk) for the next restart. Physical wear / unreadable sectors are reported as "replace the disk".
         Write-Host "   - Disk recovery & bad-partition repair"; Set-Status "RUNNING|Disk recovery & repair"
         $repaired = @(); $scheduled = @()
         foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue |
@@ -2793,7 +2798,8 @@ if ($Mode -eq "fix") {
                 Repair-Volume -DriveLetter $dl -SpotFix -ErrorAction Stop | Out-Null
                 if ("$((Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue).HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:"; continue }
             } catch {}
-            try { Start-Process "chkdsk.exe" -ArgumentList "${dl}: /f /r /x" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+            # 2.8.8: only mark it for Windows' own check at the next restart - starting "chkdsk /f /r /x" now
+            # force-dismounted a data drive (D:) and cut off files that were open on it.
             try { Start-Process "fsutil.exe" -ArgumentList "dirty set ${dl}:" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
             $scheduled += "${dl}:"
         }
@@ -2803,7 +2809,7 @@ if ($Mode -eq "fix") {
             if (($d.HealthStatus -ne 'Healthy') -or ($c -and $c.ReadErrorsUncorrected -gt 0)) { $diskBad = $true }
         }
         if ($repaired)  { Write-Host ("     Repaired the file system on " + ($repaired -join ", ") + " now.") -ForegroundColor Green }
-        if ($scheduled) { Write-Host ("     A full disk repair (chkdsk /f /r) is scheduled on " + ($scheduled -join ", ") + " for the next restart.") -ForegroundColor Yellow }
+        if ($scheduled) { Write-Host ("     A disk repair (chkdsk) is scheduled on " + ($scheduled -join ", ") + " for the next restart.") -ForegroundColor Yellow }
         if (-not $repaired -and -not $scheduled) { Write-Host "     The file system is healthy." }
         if ($diskBad) { Write-Host "     NOTE: the physical disk reports wear / unreadable sectors - back up and plan to REPLACE it (software cannot cure that)." -ForegroundColor Red }
 

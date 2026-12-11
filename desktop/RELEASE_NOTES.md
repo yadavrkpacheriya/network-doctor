@@ -1,3 +1,21 @@
+## Network Doctor 8.18 (PC agent 2.8.8)
+
+- **Real PC problems now repair themselves.** When an office PC reports a disk or SSD error, or malware / a rogue
+  program, Network Doctor now sends that PC's agent the repair on its own, at most once a day per PC, and writes
+  the result back onto the alert (the phone shows it under the alert). A disk alert closes once the repair is
+  done; a confirmed virus or breach stays open for you to decide on quarantine, with the clean-up result on it.
+  Every automatic repair is listed in `pc-autofix-log.jsonl` in the app's data folder.
+  - Disk/SSD error: an online repair now and Windows' own disk check at the next restart. It deletes nothing.
+    If the disk itself is wearing out it only warns, so a dying disk is not stressed before its files are rescued.
+  - Malware / rogue / breach: firewall and Defender real-time protection on, Windows Update allowed, and a
+    Defender quick scan. Anything Defender removes stays in its own quarantine (Windows Security > Protection
+    history), so it can be restored.
+  - Blue-screen repair, "Fix slow" and "Free CPU/RAM" stay one-press buttons, because they can interrupt
+    someone's work. Set `auto_pc_fix` to false in settings.json to turn automatic repairs off.
+- **Fixed:** the disk repair started `chkdsk /f /r /x` straight away on a data drive (for example D:), which
+  force-dismounted it and cut off files open on it. It now only marks the drive for Windows' check at the next
+  restart (agent 2.8.8, also in "Fix my PC").
+
 ## Network Doctor 8.17
 
 #### agent version 2.8.7
