@@ -1,3 +1,15 @@
+## Network Doctor 8.05
+
+#### agent version 2.8.0
+
+### Fixed "Download setup (.cmd)" from the phone (PC answered 500)
+
+Tapping "Download setup" on the phone's Home tab failed with "PC answered 500". The code that builds the setup file
+was, on the phone's request, reading a window setting from the wrong thread, which crashed the request. Fixed - the
+setup file downloads from the phone again.
+
+---
+
 ## Network Doctor 8.04
 
 #### agent version 2.8.0

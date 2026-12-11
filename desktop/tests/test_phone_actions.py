@@ -92,6 +92,18 @@ class PhoneActions(unittest.TestCase):
         self.assertIn("Setup-NetworkDoctor.cmd", hdrs.get("Content-Disposition", ""))
         self.assertEqual(self.calls[-1][0], "setup_cmd")
 
+    def test_agent_report_route_does_not_touch_tk_off_thread(self):
+        # The phone's "Download setup" runs on the share HTTP thread. _agent_report_route must NOT call
+        # _ensure_share there, because _ensure_share reads self.var_share (a Tk variable), which raises off the main
+        # thread and became "PC answered 500" on the phone (Rakesh, 11 Dec). It must start the share via the queue.
+        import os
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src = open(os.path.join(here, "NetworkDoctor.py"), encoding="utf-8").read()
+        i = src.index("def _agent_report_route")
+        body = src[i:src.index("def _ensure_share", i)]
+        self.assertNotIn("self._ensure_share()", body)            # no direct call on the calling thread
+        self.assertIn('self.q.put(("call", self._ensure_share))', body)   # started on the main thread instead
+
     def test_action_needs_pairing_then_works(self):
         code, _ = self.post("/api/action", {"action": "tag", "args": {"mac": "x"}})
         self.assertEqual(code, 401)

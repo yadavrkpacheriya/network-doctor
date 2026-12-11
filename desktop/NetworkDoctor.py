@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.04"
+VERSION = "8.05"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8877,12 +8877,15 @@ class App(tk.Tk):
         if not st.get("reports_enabled"):
             st["reports_enabled"] = True
             self._save_settings()
-        if not (self.share and self.share.running):     # (already running when the phone asked for the file)
+        # Do NOT call _ensure_share() here: this can run on the share server's HTTP thread (the phone asked for the
+        # setup file), and _ensure_share() reads self.var_share, a Tk variable, which raises off the main thread and
+        # became a 500 on the phone's "Download setup" (Rakesh, 11 Dec). The share is already running whenever the
+        # phone reaches this, so just use it; if it somehow isn't, start it from the MAIN thread via the queue.
+        if not (self.share and self.share.running):
             try:
-                self._ensure_share()
+                self.q.put(("call", self._ensure_share))
             except Exception:  # noqa: BLE001
                 pass
-        if not (self.share and self.share.running):
             return [], ""
         urls = []
         for host in (self.lip, _socket.gethostname()):
