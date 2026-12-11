@@ -94,6 +94,46 @@ class FailedLoginsReportedOnce(unittest.TestCase):
         self.assertIn("foreach ($e in $fresh)", self.fn)
 
 
+class NoConsoleFlashFromTasks(unittest.TestCase):
+    """11 Dec (Rakesh: "pop-ups are still flickering again and again" - even after the v8.10 compile fix). A SYSTEM
+    scheduled task launching powershell/cmd directly makes Windows flash a console window before -WindowStyle Hidden
+    applies. The agent must launch every restart/task through a hidden VBS (WScript.Shell.Run mode 0 = no window),
+    and Self-Heal must UPGRADE old direct-launch tasks (already-installed PCs) to the hidden form."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_restart_start_process_is_hidden(self):
+        # every "Start-Process powershell ... -Mode background/recorder" that restarts the agent must pass
+        # -WindowStyle Hidden ON the Start-Process itself, not only inside the child's ArgumentList
+        import re
+        for m in re.finditer(r"Start-Process powershell ([^\n]*networkdoctor-agent\.ps1[^\n]*)", self.a):
+            seg = self.a[m.start():m.start() + 60]
+            self.assertIn("-WindowStyle Hidden", seg, "a Start-Process agent restart is missing -WindowStyle Hidden")
+
+    def test_there_is_a_hidden_vbs_launcher(self):
+        self.assertIn("function Ensure-HiddenLauncher", self.a)
+        self.assertIn("nd-launch.vbs", self.a)
+        self.assertIn("sh.Run ps, 0, False", self.a)          # window mode 0 = hidden, no console
+
+    def test_run_line_uses_the_vbs(self):
+        fn = self.a[self.a.index("function Agent-RunLine"):self.a.index("function Agent-RunLine") + 600]
+        self.assertIn("wscript.exe //B //Nologo", fn)
+        self.assertIn("$LaunchVbs", fn)
+
+    def test_self_heal_upgrades_old_tasks_to_hidden(self):
+        heal = self.a[self.a.index("function Self-Heal"):]
+        heal = heal[:heal.index("function ", 10)]
+        self.assertIn("Task-UsesHiddenLauncher", heal)         # recreate a task that is missing OR not hidden
+        self.assertIn("nd-watchdog.vbs", heal)                 # watchdog runs hidden too
+        self.assertNotIn('("cmd /c `"$wd`"")', heal)           # the old flashing watchdog /TR is gone
+
+    def test_hidden_check_matches_wscript(self):
+        fn = self.a[self.a.index("function Task-UsesHiddenLauncher"):]
+        fn = fn[:fn.index("function ", 10)]
+        self.assertIn("Task To Run", fn)
+        self.assertIn("wscript", fn)
+
+
 class LongRun(unittest.TestCase):
     def setUp(self):
         self.s = read(AGENT)

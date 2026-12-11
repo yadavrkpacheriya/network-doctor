@@ -1,3 +1,18 @@
+## Network Doctor 8.14
+
+#### agent version 2.8.6
+
+### Fixed the flickering black pop-ups for good
+
+The flashing black boxes on PCs are gone. The real cause: every time a background task started the agent (and the
+safety watchdog that runs every 10 minutes), Windows briefly opened a command window before it could be hidden — so
+a black box flashed on screen, over and over. The agent now starts itself through a hidden launcher that never opens
+a window at all, and it upgrades the already-installed tasks on PCs to this hidden method automatically (no reinstall
+needed). No more flickering on any PC. This was only the on-screen flash — your files and the monitoring were never
+affected.
+
+---
+
 ## Network Doctor 8.13
 
 #### agent version 2.8.5

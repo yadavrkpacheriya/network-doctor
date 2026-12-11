@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3072,9 +3072,53 @@ $BootName  = "NetworkDoctor Agent Boot"
 $WdName     = "NetworkDoctor Agent Watchdog"
 $FixName   = "NetworkDoctor Fix"
 $AgentPath = Join-Path $DST "networkdoctor-agent.ps1"
+$LaunchVbs = Join-Path $DST "nd-launch.vbs"
+
+function Ensure-HiddenLauncher {
+    # Rakesh, 11 Dec: "pop-ups are still flickering again and again". When a SYSTEM scheduled task (or the 10-min
+    # watchdog) launches powershell.exe or cmd.exe DIRECTLY, Windows creates a console window (conhost.exe) for an
+    # instant BEFORE PowerShell's own -WindowStyle Hidden can take effect - so a black box flashes on screen every
+    # time a task fires. The only way to stop that flash completely is to launch through WScript, which starts the
+    # process with its window already hidden (mode 0): no console is ever created, so nothing flashes. This tiny
+    # VBS is the launcher; every task runs "wscript nd-launch.vbs <mode>" instead of powershell/cmd directly.
+    $vbs = @'
+' NetworkDoctor hidden launcher - starts the agent with NO console window (no flicker). Arg 0 = mode.
+Dim mode : mode = "background"
+If WScript.Arguments.Count > 0 Then mode = WScript.Arguments(0)
+Dim sh : Set sh = CreateObject("WScript.Shell")
+Dim ps : ps = "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""%AGENT%"" -Mode " & mode
+' 0 = hidden window, False = don't wait. The agent is a long-running loop, so we never wait on it.
+sh.Run ps, 0, False
+'@
+    $vbs = $vbs.Replace("%AGENT%", $AgentPath)
+    try {
+        $cur = ""
+        if (Test-Path -LiteralPath $LaunchVbs) { $cur = Get-Content -LiteralPath $LaunchVbs -Raw -ErrorAction SilentlyContinue }
+        if ($cur -ne $vbs) { Set-Content -LiteralPath $LaunchVbs -Value $vbs -Encoding ASCII }
+    } catch {}
+}
 
 function Agent-RunLine($mode) {
+    # Launch via the hidden VBS so no console window ever flashes (Rakesh, 11 Dec). Fall back to a direct, hidden
+    # powershell launch only if the launcher file somehow isn't there yet (first run before Ensure-HiddenLauncher).
+    Ensure-HiddenLauncher
+    if (Test-Path -LiteralPath $LaunchVbs) {
+        return "wscript.exe //B //Nologo `"$LaunchVbs`" $mode"
+    }
     return "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AgentPath`" -Mode $mode"
+}
+
+function Task-UsesHiddenLauncher($name) {
+    # True only when the task EXISTS and its action already runs through wscript (the hidden launcher). A task that
+    # is missing, or still launches powershell/cmd directly (the old flashing form), returns $false so Self-Heal
+    # recreates it in the hidden form. Reads the task's command line from schtasks' verbose CSV output.
+    try {
+        $out = schtasks /Query /TN $name /FO LIST /V 2>$null
+        if (-not $out) { return $false }
+        $taskRun = ($out | Where-Object { $_ -match '^\s*Task To Run:\s*(.+)$' } | Select-Object -First 1)
+        if (-not $taskRun) { return $false }
+        return ($taskRun -match 'wscript')
+    } catch { return $false }
 }
 
 # Re-create anything a user removed. Runs as SYSTEM, so a standard user cannot stop it from coming back.
@@ -3109,17 +3153,24 @@ function Is-ServerPc {
 
 function Self-Heal {
     try {
-        # the background task(s) must exist
-        if (-not (schtasks /Query /TN $BgName 2>$null)) {
-            schtasks /Create /TN $BgName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null
-        }
-        if (-not (schtasks /Query /TN $BootName 2>$null)) {
-            schtasks /Create /TN $BootName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null
-        }
-        if (-not (schtasks /Query /TN $WdName 2>$null)) {
-            $wd = Join-Path $DST "watchdog.cmd"
-            if (Test-Path $wd) {
-                schtasks /Create /TN $WdName /TR ("cmd /c `"$wd`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
+        # the background task(s) must exist AND run through the hidden VBS launcher. On PCs installed before the
+        # hidden-launcher fix the tasks still launch powershell/cmd directly, which flashes a console window every
+        # time they fire (Rakesh, 11 Dec: flickering). A self-update only replaces this .ps1, never re-runs the
+        # installer - so the agent upgrades its OWN tasks here: if a task is missing, or its action does not already
+        # go through wscript, (re)create it in the hidden form. "Task-IsHidden" reads the task's current action.
+        Ensure-HiddenLauncher
+        $bgLine = Agent-RunLine "background"
+        if (-not (Task-UsesHiddenLauncher $BgName))   { schtasks /Create /TN $BgName   /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONLOGON 2>$null | Out-Null }
+        if (-not (Task-UsesHiddenLauncher $BootName)) { schtasks /Create /TN $BootName /TR $bgLine /RU SYSTEM /RL HIGHEST /F /SC ONSTART 2>$null | Out-Null }
+        # Watchdog: run it hidden too (a bare "cmd /c watchdog.cmd" every 10 min flashed a window). Write a tiny
+        # VBS that runs the watchdog with no window, and point the task at it.
+        $wd = Join-Path $DST "watchdog.cmd"
+        if (Test-Path $wd) {
+            $wdVbs = Join-Path $DST "nd-watchdog.vbs"
+            $wdBody = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"cmd /c `"`"$wd`"`"`", 0, False`r`n"
+            try { if (-not (Test-Path -LiteralPath $wdVbs) -or (Get-Content -LiteralPath $wdVbs -Raw -ErrorAction SilentlyContinue) -ne $wdBody) { Set-Content -LiteralPath $wdVbs -Value $wdBody -Encoding ASCII } } catch {}
+            if (-not (Task-UsesHiddenLauncher $WdName)) {
+                schtasks /Create /TN $WdName /TR ("wscript.exe //B //Nologo `"$wdVbs`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
             }
         }
         # the folder lock-down (standard users: read+execute only)
@@ -3417,7 +3468,7 @@ $mtx = New-Object System.Threading.Mutex($false, "Global\NetworkDoctorAgentBG")
 if (-not $mtx.WaitOne(0)) { exit }
 if (Update-Self) {
     $mtx.ReleaseMutex()
-    Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
     exit
 }
 Lower-Priority      # housekeeping never outranks the user's own programs (2.0.0)
@@ -3663,14 +3714,14 @@ while ($true) {
             if ($forced -or ($tick % 40 -eq 0)) {
                 if (Update-Self) {
                     $mtx.ReleaseMutex()
-                    Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
                     exit
                 }
             }
         }
         if ($tick % 28800 -eq 0) {                        # still recycle daily so it never bloats while paused
             $mtx.ReleaseMutex()
-            Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+            Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
             exit
         }
         continue
@@ -3689,7 +3740,7 @@ while ($true) {
         if ($forced -or ($tick % 40 -eq 0)) {
             if (Update-Self) {
                 $mtx.ReleaseMutex()
-                Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+                Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
                 exit
             } elseif ($forced) {
                 # IT asked for an update but there is nothing newer to pull - say so, so the health list isn't silent.
@@ -3726,7 +3777,7 @@ while ($true) {
         # event handlers and Get-WinEvent queries for days keeps growing whatever it is told to release; a
         # daily recycle costs nothing and is what stops it ending up as the biggest thing on the PC.
         $mtx.ReleaseMutex()
-        Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
+        Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
         exit
     }
 }
