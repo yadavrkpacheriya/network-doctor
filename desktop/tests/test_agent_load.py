@@ -218,3 +218,32 @@ class FixMyPcIsSafeForTheForeground(unittest.TestCase):
     def test_no_forced_search_reindex(self):
         # restarting WSearch forces a full reindex that pins the disk - must not be in the fix path
         self.assertNotIn("Restart-Service WSearch", self.fix)
+
+
+class NoRuntimeCompilerFlicker(unittest.TestCase):
+    """11 Dec (Rakesh: flickering pop-ups after the update). Add-Type with a C# snippet invokes the compiler
+    (csc.exe), which flashes a console window. Each such block MUST be guarded by a check for its REAL type name,
+    or it recompiles on every call and flickers the screen. The Idle-Minutes guard checked 'NdIdle' but the type is
+    'Nd.Idle', so it never matched and flickered constantly."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_idle_minutes_guard_matches_its_type(self):
+        idle = self.a[self.a.index("function Idle-Minutes"):self.a.index("function Idle-Minutes") + 900]
+        self.assertIn("-Namespace Nd -Name Idle", idle)
+        self.assertIn('"Nd.Idle" -as [type]', idle)        # correct guard
+        self.assertNotIn('"NdIdle" -as [type]', idle)       # the old broken guard
+
+    def test_foreground_app_does_not_compile_csharp(self):
+        fg = self.a[self.a.index("function Get-ForegroundApp"):self.a.index("function Sample-Activity")]
+        # must NOT Add-Type a C# member-definition snippet (that runs csc and flashes a window) in this per-minute fn
+        self.assertNotIn("-MemberDefinition", fg)
+        self.assertIn("UIAutomationClient", fg)             # compile-free assembly load instead
+
+    def test_every_membercode_addtype_is_guarded_by_its_real_type(self):
+        import re
+        # each Add-Type -Namespace X -Name Y -MemberDefinition must have a guard mentioning X.Y somewhere near it
+        for m in re.finditer(r"Add-Type -Namespace (\w+) -Name (\w+) -MemberDefinition", self.a):
+            ns, nm = m.group(1), m.group(2)
+            window = self.a[max(0, m.start() - 400):m.start()]
+            self.assertIn("%s.%s" % (ns, nm), window, "Add-Type %s.%s is not guarded by its real type name" % (ns, nm))

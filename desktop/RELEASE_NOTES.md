@@ -1,4 +1,4 @@
-## Network Doctor 8.09 (phone app 1.77.0)
+## Network Doctor 8.11 (phone app 1.79.0)
 
 ### Phone: an alert brain that learns which alerts are real in YOUR office, plus a bug sweep
 
@@ -18,6 +18,41 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+## Network Doctor 8.10
+
+#### agent version 2.8.3
+
+### Fixed the flickering pop-ups on PCs
+
+After the update, some PCs showed black command windows flickering on screen over and over. Cause: a small internal
+check used the wrong name, so the agent kept re-compiling a tiny helper every minute — and compiling flashes a
+console window each time. Fixed: the helper is now built at most once, and the piece that reads which app is in
+front (for the day timeline) no longer compiles anything at all. No more flickering on any PC. This did not affect
+your files or the monitoring — only the on-screen flashing.
+
+---
+
+## Network Doctor 8.09
+
+#### agent version 2.8.2
+
+### The "Steady phone-home" flood is gone — a steady connection to an ordinary service is not a breach
+
+You saw 113 "Steady phone-home" alerts across the fleet, all marked REAL, all to different outside IPs. Almost
+none were real — a steady connection to an ordinary service address (an app's back-end, telemetry, sync, an online
+service, an update mirror) is normal background traffic, not a covert phone-home. A real one goes to an obscure,
+nameless address AND has a suspicious program behind it. Fixed three ways:
+
+- **The agent now checks the address before raising a beacon:** if the address has a real name (reverse-DNS) or is
+  a known hosting/cloud provider, it is recorded as a quiet note, not a P2 "phone-home". Only a nameless, obscure
+  address on a steady rhythm raises the warning.
+- **These alerts no longer each count as a separate real issue:** the same "phone-home" pattern across many PCs is
+  now recognised as one fleet-wide (environmental) signal and down-ranked, instead of 113 separate P2s.
+- **A lone beacon to a hosting address is auto-closed as a false alarm**, while a real obscure address with a bad
+  program behind it still shows as a genuine breach.
+
+---
+
 ## Network Doctor 8.08
 
 #### agent version 2.8.1

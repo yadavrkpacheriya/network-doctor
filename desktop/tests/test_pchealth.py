@@ -556,3 +556,27 @@ class ConfirmedMalwareRemovedBeyondBolt(unittest.TestCase):
         self.assertIn("$sharedRoots", self.QUAR)
         self.assertIn("$isNestedSpecific", self.QUAR)
         self.assertIn("move ONLY the rogue's file", self.QUAR)
+
+
+class FleetPhoneHomeFalseAlarms(unittest.TestCase):
+    """11 Dec (Rakesh: 113 'Steady phone-home' alerts to 113 different IPs, all flagged REAL P2). A steady
+    connection to an ordinary service IP is normal background traffic, not a covert beacon. Two fixes: beacons
+    collapse to one mass signature (so the fleet-wide pattern is caught), and a lone beacon to a hosting IP is
+    likely_false - while a real obscure C2 still stays genuine."""
+    def test_beacons_collapse_to_one_mass_signature(self):
+        sigs = {PH.mass_signature("beacon", ip) for ip in
+                ("108.128.190.122", "72.154.7.100", "146.59.55.107", "103.231.99.208")}
+        self.assertEqual(sigs, {"beacon"})
+
+    def test_lone_beacon_to_hosting_ip_is_false(self):
+        d = "Steady phone-home to 159.65.1.2. this PC keeps connecting to the same outside address (159.65.1.2)"
+        self.assertEqual(PH.judge_alert("beacon", "159.65.1.2", d)["verdict"], "likely_false")
+
+    def test_real_obscure_c2_beacon_is_not_downgraded_to_false(self):
+        # a bare beacon to an OBSCURE (non-hosting, non-cloud) address is a lead to look at (v8.08 makes it "check"),
+        # NOT a hosting false alarm - it must never be auto-closed as likely_false.
+        v = PH.judge_alert("beacon", "46.8.127.244", "keeps connecting phone-home")["verdict"]
+        self.assertNotEqual(v, "likely_false")
+        # one with a bad program behind it is a real breach
+        self.assertEqual(PH.judge_alert("beacon", "46.8.127.244",
+                                        "find.exe keeps connecting phone-home, score 13, unsigned")["verdict"], "genuine")
