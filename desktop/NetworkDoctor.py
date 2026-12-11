@@ -83,7 +83,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.12"
+VERSION = "8.13"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1675,6 +1675,17 @@ class App(tk.Tk):
                    command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 4))
         ttk.Button(a, text="History & usage",
                    command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 4))
+        # Stop / resume monitoring on this PC (Rakesh, 11 Dec: stop the agent, one PC or all).
+        if self._agent_paused(pc):
+            ttk.Button(a, text="Resume monitoring",
+                       command=lambda p=pc: self._livepcs_act("agent_power", p, on=False)).pack(side="left", padx=(8, 4))
+        else:
+            ttk.Button(a, text="Stop monitoring",
+                       command=lambda p=pc: self._livepcs_act("agent_power", p, on=True)).pack(side="left", padx=(8, 4))
+        # Remove a stale (renamed / reset / retired) PC from the list.
+        if r.get("stale"):
+            ttk.Button(a, text="Remove from list",
+                       command=lambda p=pc: self._livepcs_forget(p)).pack(side="left", padx=(8, 4))
         if r.get("contained"):
             ttk.Button(a, text="Undo - full internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(10, 4))
@@ -2162,15 +2173,37 @@ class App(tk.Tk):
         import threading
         threading.Thread(target=work, daemon=True).start()
 
-    def _livepcs_act(self, action, pc):
+    def _livepcs_act(self, action, pc, **extra):
         from tkinter import messagebox
+        if action == "agent_power" and extra.get("on"):
+            if not messagebox.askyesno(APP, "Stop Network Doctor on %s?\n\nScanning, screen capture and reporting "
+                                       "stop, but the agent stays installed and the user still cannot delete it. "
+                                       "You can resume it anytime." % pc):
+                return
         try:
-            res = self._remote(action, {"pc": pc})
+            res = self._remote(action, dict(extra, pc=pc))
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not do that: %s" % e)
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _livepcs_forget(self, pc):
+        """Remove a stale (renamed / reset / retired) PC's old records from the list. Confirms first (it deletes
+        the old report files), and re-reads so the row disappears. The PC itself is untouched; a live agent simply
+        re-appears on its next report."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Remove %s from the list?\n\nThis clears its OLD report records - use it "
+                                   "for a PC that was renamed, reset or retired. It does NOT touch the PC. If its "
+                                   "agent is still alive, it will re-appear on its next report." % pc):
+            return
+        try:
+            res = self._remote("forget_pc", {"pc": pc, "force": 1})
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not remove it: %s" % e)
+            return
+        messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
+        self.after(600, self._livepcs_refresh)
 
     def _livepcs_scan_one(self, pc, what):
         from tkinter import messagebox
@@ -9391,6 +9424,28 @@ class App(tk.Tk):
             self.queue_agent_want(pc, want_off, False)
             return {"ok": True, "message": "%s monitoring on %s (within ~60s). It stays installed; resume anytime." %
                     (verb, pc)}
+        if name == "forget_pc":
+            # Remove a stale PC's old report files so it stops showing in the list - for a PC that was renamed,
+            # reset or retired (Rakesh, 11 Dec: reset RAHUL's PC and renamed it, old name still shows). Only
+            # clears the OLD records; if that PC's agent is still live it simply re-appears on its next report, so
+            # this is safe. It does NOT touch the PC itself. A LIVE (not stale) PC is refused unless force=1, so a
+            # working PC is never wiped from the list by accident.
+            pc = str(a.get("pc") or "").strip()
+            if not pc:
+                return {"ok": False, "message": "which PC?"}
+            row = (getattr(self, "_livepcs_rows", {}) or {}).get(pc.upper()) \
+                or (getattr(self, "_livepcs_rows", {}) or {}).get(pc)
+            if row and not row.get("stale") and not a.get("force"):
+                return {"ok": False, "message": "%s is still reporting (live), not stale - it will just re-appear. "
+                        "Remove it only after it is renamed/retired." % pc, "needs_force": True}
+
+            def do():
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                n = EP.forget_pc(folder, pc)
+                self.q.put(("call", self._livepcs_refresh))
+                return n
+            n = do()
+            return {"ok": True, "message": "Removed %s from the list (%d old record file(s) cleared)." % (pc, n)}
         if name in ("day_timeline", "day_timeline_days", "day_shot", "shot_password_status", "set_shot_password"):
             return self._remote_productivity(name, a)
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):

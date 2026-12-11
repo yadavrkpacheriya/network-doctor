@@ -1858,6 +1858,26 @@ class LivePcsTab extends StatelessWidget {
                         }
                       },
                     ),
+                  // Remove a STALE PC from the list - for one that was renamed, reset or retired (Rakesh, 11 Dec).
+                  // Only offered when the PC is stale (not reporting); a live PC would just re-appear.
+                  if (r['stale'] == true)
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      label: const Text('Remove from list'),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.grey.shade700),
+                      onPressed: () async {
+                        if (!await _confirm(context, 'Remove ${r['pc']} from the list',
+                            'This PC has not reported in a while. Remove its old records from the list? Use this '
+                            'when the PC was renamed, reset or retired. It does NOT touch the PC. If its agent is '
+                            'still alive, it will simply re-appear on its next report.')) {
+                          return;
+                        }
+                        if (context.mounted) {
+                          await runOnPc(context, 'forget_pc', {'pc': r['pc']}, title: 'Remove ${r['pc']}');
+                          onRefresh();
+                        }
+                      },
+                    ),
                 ]),
                 if ('${r['contained'] ?? ''}'.isNotEmpty) ...[
                   const SizedBox(height: 6),

@@ -1,3 +1,20 @@
+## Network Doctor 8.13
+
+#### agent version 2.8.5
+
+### Remove a renamed / reset / retired PC from the computer list
+
+When you rename or reset a PC, its OLD name keeps showing in the computer list as a stale row (the agent only
+re-registers under the new name after the PC restarts and the agent is reinstalled, and the old records don't delete
+themselves). There is now a **Remove from list** button on any stale PC — in the PC app's All-computers view and in
+the mobile app — that clears its old records so only the current PCs remain. It does not touch the PC; if that PC's
+agent is still alive it simply re-appears on its next report. The name matching is exact, so removing RAHUL-ACCOUNTS
+never affects a different RAHUL or a RAHUL-NEW.
+
+Also: the per-PC **Stop / Resume monitoring** control from 8.11 is now in the PC app too, not just mobile.
+
+---
+
 ## Network Doctor 8.12
 
 #### agent version 2.8.5

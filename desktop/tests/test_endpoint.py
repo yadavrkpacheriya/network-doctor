@@ -348,3 +348,25 @@ def test_fixer_summary_counts_and_patterns(tmp_path):
     assert d["false"] == 1 and d["open"] == 1
     assert d["fixer"] and d["fixer"][0]["confidence"] == 100
     assert d["fixer_recent"] and d["fixer_recent"][0]["kind"] == "dhcp_full"
+
+def test_forget_pc_removes_only_that_pcs_files(tmp_path):
+    """11 Dec (Rakesh: reset RAHUL's PC and renamed it; the old name still shows). forget_pc clears ONE PC's old
+    report files so the stale row disappears, matching the full name on a '-'/'.' boundary so RAHUL-ACCOUNTS is
+    never confused with a different RAHUL or RAHUL-NEW."""
+    import nd_endpoint as EP
+    for f in ("pc-RAHUL-ACCOUNTS-202612.json", "conn-RAHUL-ACCOUNTS-202612.csv", "health-RAHUL-ACCOUNTS-202612.csv",
+              "pc-RAHUL-202612.json", "pc-RAHUL-NEW-202612.json"):
+        (tmp_path / f).write_text("x", "utf-8")
+    n = EP.forget_pc(str(tmp_path), "RAHUL-ACCOUNTS")
+    left = sorted(p.name for p in tmp_path.iterdir())
+    assert n == 3
+    assert "pc-RAHUL-202612.json" in left           # a different, shorter name survives
+    assert "pc-RAHUL-NEW-202612.json" in left        # the renamed PC survives
+    assert not any("RAHUL-ACCOUNTS" in x.upper() for x in left)
+
+
+def test_forget_pc_blank_name_is_a_noop(tmp_path):
+    import nd_endpoint as EP
+    (tmp_path / "pc-X-202612.json").write_text("x", "utf-8")
+    assert EP.forget_pc(str(tmp_path), "") == 0
+    assert (tmp_path / "pc-X-202612.json").exists()
