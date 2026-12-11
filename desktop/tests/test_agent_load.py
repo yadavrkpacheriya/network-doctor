@@ -69,6 +69,31 @@ class Idle(unittest.TestCase):
         self.assertIn("Pc-Is-Idle", fn[:1200])
 
 
+class FailedLoginsReportedOnce(unittest.TestCase):
+    """11 Dec (Rakesh: "same alert without anything happening is showing again and again"). The failed-login
+    (Event 4625) check read a sliding time window with NO watermark, so every 5-min pass (and the 60/720-min
+    look-backs) re-read and re-appended the SAME attempts, inflating the count and re-raising the identical alert.
+    Send-Auth must watermark on RecordId and report only events newer than last time."""
+    def setUp(self):
+        self.a = read(AGENT)
+        self.fn = self.a[self.a.index("function Send-Auth"):self.a.index("function Removable")]
+
+    def test_it_watermarks_on_record_id(self):
+        self.assertIn("auth-seen.txt", self.fn)
+        self.assertIn("$_.RecordId -gt $wm", self.fn)       # only events newer than last time
+        self.assertIn("Set-Content -LiteralPath $wmFile", self.fn)
+
+    def test_first_run_seeds_and_raises_nothing_historical(self):
+        self.assertIn("$firstRun = ($wm -eq 0)", self.fn)
+        self.assertIn("if ($firstRun) { return }", self.fn)  # installing must not dump old events as new attacks
+
+    def test_no_fresh_events_means_no_append(self):
+        # when nothing is newer than the watermark, it returns before aggregating/appending (so no re-alert)
+        self.assertIn("if (-not $fresh) { return }", self.fn)
+        # the aggregation must run over $fresh, not the whole window
+        self.assertIn("foreach ($e in $fresh)", self.fn)
+
+
 class LongRun(unittest.TestCase):
     def setUp(self):
         self.s = read(AGENT)

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2546,8 +2546,25 @@ function Send-Auth($mins = 6) {
     $ev = @(Get-WinEvent -FilterHashtable @{LogName = 'Security'; Id = 4625; StartTime = $since} `
             -MaxEvents 1000 -ErrorAction SilentlyContinue)
     if (-not $ev) { return }
+    # Only report 4625 events we have NOT reported before. Without this, every 5-min pass (and the 60/720-min
+    # look-backs) re-reads the SAME failed logons still inside the time window and re-appends them, so the app
+    # re-raises the identical "8 failed logins ... Last at 13:05:32" alert again and again with nothing new having
+    # happened (Rakesh, 11 Dec: "same alert without anything happening is showing again and again"). Watermark on
+    # the event RecordId (monotonic, survives restarts), like the browser-history logger. First run: record the
+    # newest id and report nothing old, so installing the agent does not dump the whole history as "new attacks".
+    $wmFile = Join-Path $local "auth-seen.txt"
+    $wm = [int64]0
+    try { if (Test-Path -LiteralPath $wmFile) { $wm = [int64]((Get-Content -LiteralPath $wmFile -TotalCount 1 -ErrorAction SilentlyContinue).Trim()) } } catch { $wm = 0 }
+    $maxId = $wm
+    foreach ($e in $ev) { if ([int64]$e.RecordId -gt $maxId) { $maxId = [int64]$e.RecordId } }
+    $firstRun = ($wm -eq 0)
+    # advance the watermark now so a mid-run failure can't replay these (append below is idempotent-safe)
+    try { Set-Content -LiteralPath $wmFile -Value ([string]$maxId) -Encoding ASCII } catch {}
+    if ($firstRun) { return }                      # first sight: seed the watermark, raise nothing historical
+    $fresh = @($ev | Where-Object { [int64]$_.RecordId -gt $wm })
+    if (-not $fresh) { return }                    # nothing newer than last time -> no re-alert
     $agg = @{}
-    foreach ($e in $ev) {
+    foreach ($e in $fresh) {
         $d = @{}
         try { foreach ($n in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$n.Name] = [string]$n.'#text' } } catch { continue }
         $acct = $d['TargetUserName']; if (-not $acct) { $acct = '?' }

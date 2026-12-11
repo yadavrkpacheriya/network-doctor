@@ -1,3 +1,17 @@
+## Network Doctor 8.12
+
+#### agent version 2.8.5
+
+### Stopped the repeating "failed logins" alert that fired with nothing happening
+
+A "failed logins / someone is guessing a password" alert was popping up again and again — the same event, the same
+time ("Last at 13:05:32"), even though nothing new had happened on the PC. Cause: the agent re-read the same recent
+failed-login events on every check and reported them each time, so the count kept inflating and the alert kept
+re-firing. Fixed: the agent now remembers which events it has already reported and only raises new ones. A genuine
+new guessing attempt still alerts immediately; an old one no longer repeats.
+
+---
+
 ## Network Doctor 8.11
 
 #### agent version 2.8.4
