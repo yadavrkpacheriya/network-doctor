@@ -46,6 +46,7 @@ nd_pcengine.py
 nd_endpoint.py
 nd_brain.py
 nd_brainpack.py
+nd_confirm.py
 nd_guests.py
 nd_names.py
 nd_daytimeline.py

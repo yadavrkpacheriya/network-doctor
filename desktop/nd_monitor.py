@@ -29,6 +29,7 @@ from collections import Counter, defaultdict, deque, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import nd_core as core
+import nd_confirm as CF
 import nd_sni
 import nd_tools as tools
 
@@ -906,7 +907,7 @@ def parse_router_line(text):
     if m:
         sp = re.search(r"speed (\S+)", t)
         return "link_up", "info", {"iface": m.group(1).strip(",:"), "speed": (sp.group(1) if sp else "").strip(",")}
-    if "own address as source" in tl or "loop detected" in tl or "loopback detected" in tl or re.search(r"\bloop\b", tl):
+    if CF.is_loop_log(t):   # only phrases routers log for a real loop - not any line with the word "loop"
         m = re.search(RX_IFACE, t)
         return "loop", "critical", {"iface": m.group(1).rstrip(":") if m else ""}
     if "flapping between" in tl or "mac flap" in tl or "macflap" in tl:
@@ -1195,7 +1196,7 @@ class Monitor:
             iface = core._scapy_iface(self.gw)
             win = Counter()
             win_t = [time.time()]
-            spoof_seen = Counter()
+            spoof_seen = {}   # mac -> {n, first, fired} (nd_confirm.arp_spoof_step)
 
             def cb(p):
                 try:
@@ -1227,8 +1228,9 @@ class Monitor:
                         if self.gw_mac is None:
                             self.gw_mac = mac
                         elif mac != self.gw_mac and mac not in self.trusted_router_macs:
-                            spoof_seen[mac] += 1
-                            if spoof_seen[mac] in (1, 50):
+                            # confirmed only after several claims spread over seconds (nd_confirm) - one
+                            # gratuitous ARP from a second router port / VRRP / an AP is not an attack
+                            if CF.arp_spoof_step(spoof_seen.setdefault(mac, {}), time.time()):
                                 self.event("critical", "Sniffer",
                                            f"ARP spoofing: {mac} claims to be the router {self.gw} (real router "
                                            f"{self.gw_mac}). Someone may be running NetCut / a hacking tool, or a "
