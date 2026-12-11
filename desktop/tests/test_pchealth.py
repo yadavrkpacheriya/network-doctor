@@ -466,3 +466,90 @@ class BusinessProgramsAreFalse(unittest.TestCase):
     def test_unknown_in_programdata_is_surfaced(self):
         self.assertNotEqual(self.v(r"A program is hiding on this PC - zzq.exe (C:\ProgramData\zzq.exe)"),
                             "likely_false")
+
+
+class BreachDetectionIsAdvanced(unittest.TestCase):
+    """11 Dec (Rakesh: scanning/breach must be more advanced - false alerts gone, real breach never bypasses, and
+    not just BoltDownloader). The agent now scores living-off-the-land command lines, recognises many malware
+    families, and does not let a signed program calling an unknown C2 slip past the signature check."""
+    @classmethod
+    def setUpClass(cls):
+        import nd_agent
+        cls.A = nd_agent.FILES["networkdoctor-agent.ps1"]
+        cls.SCAN = cls.A[cls.A.index("function Scan-Rogue"):cls.A.index("function Clean-Rogues")]
+
+    def test_signed_file_calling_unknown_is_not_skipped(self):
+        # the signature fast-path must be guarded by "-not $hasUnknownCall" so a signed LOLBin / abused cert on a C2
+        # call is still scored.
+        self.assertIn("$hasUnknownCall", self.SCAN)
+        self.assertIn("-not $hasUnknownCall", self.SCAN)
+
+    def test_untrusted_root_signature_is_not_a_pass(self):
+        # a self-signed cert (Subject == Issuer) must NOT count as a valid-publisher pass.
+        self.assertIn("SignerCertificate.Issuer", self.SCAN)
+
+    def test_lolbin_command_lines_scored(self):
+        for sig in ("encoded", "downloadstring", "mshta", "rundll32", "regsvr32", "certutil", "bitsadmin",
+                    "living-off-the-land"):
+            self.assertIn(sig, self.SCAN.lower(), sig)
+
+    def test_many_malware_families_known_not_just_bolt(self):
+        for fam in ("xmrig", "redline", "asyncrat", "mimikatz", "lockbit", "cobaltstrike"):
+            self.assertIn(fam, self.SCAN.lower(), fam)
+
+    def test_unknown_call_with_corroboration_crosses_threshold(self):
+        # an unknown no-reverse-DNS call, when corroborated (odd path / LOLBin / bad file / deleted), scores +3.
+        self.assertIn("$corroborated", self.SCAN)
+        self.assertIn("a classic phone-home", self.SCAN)
+
+
+class DiskErrorsAreRepairedNotJustFlagged(unittest.TestCase):
+    """11 Dec (Rakesh: SSD errors / bad partition must be SOLVED). Fix-Disk now repairs the file system online and
+    schedules a full chkdsk /f /r for a corrupt/bad partition; the judge separates a repairable logical fault from
+    physical wear that needs replacement."""
+    @classmethod
+    def setUpClass(cls):
+        import nd_agent
+        a = nd_agent.FILES["networkdoctor-agent.ps1"]
+        cls.FIX = a[a.index("function Fix-Disk"):a.index("function Fix-Slow")]
+
+    def test_fix_disk_repairs_filesystem(self):
+        self.assertIn("Repair-Volume", self.FIX)
+        self.assertIn("SpotFix", self.FIX)
+        self.assertIn("chkdsk", self.FIX.lower())
+        self.assertIn("/f /r", self.FIX)
+
+    def test_physical_wear_still_says_replace(self):
+        self.assertIn("replace", self.FIX.lower())
+
+    def test_judge_separates_logical_from_physical(self):
+        import nd_pchealth as PH
+        logical = PH.judge_alert("disk_smart", "C:", "the NTFS file system on C: needs repair - spot fix needed")
+        self.assertEqual(logical["verdict"], "genuine")
+        self.assertIn("repairable", logical["reason"].lower())
+        physical = PH.judge_alert("disk_smart", "C:", "10 unreadable sectors on the disk")
+        self.assertEqual(physical["verdict"], "genuine")
+        self.assertIn("replace", physical["reason"].lower())
+
+
+class ConfirmedMalwareRemovedBeyondBolt(unittest.TestCase):
+    """11 Dec (Rakesh: clean other malware too, not just BoltDownloader - but never break the PC). Clean-Rogues
+    removes any confirmed-bad family from an odd folder even without a random-GUID name, keeps the signed-file guard
+    only for UNCONFIRMED programs, and Quarantine-Rogue never moves a shared/system root folder wholesale."""
+    @classmethod
+    def setUpClass(cls):
+        import nd_agent
+        a = nd_agent.FILES["networkdoctor-agent.ps1"]
+        cls.CLEAN = a[a.index("function Clean-Rogues"):a.index("function NetShield-Wanted")]
+        cls.QUAR = a[a.index("function Quarantine-Rogue"):a.index("function Undo-Quarantine")]
+
+    def test_confirmed_removed_without_random_folder(self):
+        self.assertIn("if ($r.Confirmed) { if (-not $odd) { continue } }", self.CLEAN)
+
+    def test_signed_guard_only_for_unconfirmed(self):
+        self.assertIn('-eq "Valid" -and -not $r.Confirmed', self.CLEAN)
+
+    def test_quarantine_never_moves_shared_root(self):
+        self.assertIn("$sharedRoots", self.QUAR)
+        self.assertIn("$isNestedSpecific", self.QUAR)
+        self.assertIn("move ONLY the rogue's file", self.QUAR)

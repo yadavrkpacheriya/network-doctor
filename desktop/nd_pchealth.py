@@ -386,12 +386,18 @@ def judge_alert(kind, item, detail):
             return default
 
     # --- disks ---
-    if k in ("disk_smart", "disk_health"):
+    if k in ("disk_smart", "disk_health", "chkdsk", "disk_repair"):
         read_err = num(r"(\d+)\s+unreadable")
         wear = num(r"life used\s+(\d+)")
         temp = num(r"(\d+)\s*c\b")
+        # A FILE-SYSTEM / partition fault (corruption, "bad partition", dirty volume, "spot fix needed", chkdsk) is
+        # a LOGICAL fault the Fix-Disk repair actually solves - not a reason to replace the disk. Mark it genuine so
+        # it is surfaced, but it is the repairable kind (Rakesh, 11 Dec: bad partition etc. should be solved).
+        if any(s in d for s in ("file system", "file-system", "spot fix", "scan needed", "chkdsk", "corrupt",
+                                "bad partition", "dirty", "needs repair", "ntfs")) and not (read_err and read_err > 0):
+            return {"verdict": "genuine", "reason": "This is a file-system / partition fault, not disk wear - it is repairable. Open this PC and press 'Free & check disk': an online repair runs now and a full chkdsk /f /r is scheduled for the next restart, which fixes a corrupt or bad partition and recovers readable data."}
         if read_err and read_err > 0:
-            return {"verdict": "genuine", "reason": "The disk has unreadable sectors - a real, worsening failure. Rescue the data and replace it."}
+            return {"verdict": "genuine", "reason": "The disk has unreadable sectors - a real, worsening PHYSICAL failure. A chkdsk will mark them off, but they spread: rescue the data and replace the disk."}
         if wear is not None and wear >= 80:
             return {"verdict": "genuine", "reason": "The SSD has used %d%% of its write life - genuinely near end of life. Plan a replacement." % int(wear)}
         # clean = no unreadable sectors AND wear below the end-of-life line (a disk at 2% or 10% life used is

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.7.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.7.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -676,10 +676,27 @@ function Scan-Rogue {
         # (Rakesh, 10 Dec: 3000 alerts, all normal apps). Trust any valid signature; unsigned adware like the
         # BoltDownloader find.exe is still caught. We check only files still on disk; a deleted-while-running file
         # can't be read and that genuinely IS the rogue shape, so it must still score.
-        if (Test-Path -LiteralPath $exe) {
+        # Does this process hold an ACTIVE outbound connection to an unknown (non-cloud, non-IT, no reverse-DNS)
+        # address? A signed program with a signature is normally safe - but a signed LOLBin (rundll32, mshta,
+        # regsvr32, certutil) or a program with a STOLEN/abused certificate calling an obscure C2 is exactly how a
+        # real breach gets past a pure "is it signed?" test (Rakesh, 11 Dec: a real breach must not bypass). So we
+        # compute this first: a valid signature lets us SKIP a program only when it is NOT calling such an address.
+        $hasUnknownCall = $false
+        foreach ($c in @($conns[[int]$p.ProcessId])) {
+            if (-not $c) { continue }
+            if ($knownIps -contains $c[0]) { continue }
+            if (Is-WellKnownCloud $c[0]) { continue }
+            $nb = ""
+            try { $nb = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
+            if (-not $nb) { $hasUnknownCall = $true; break }
+        }
+        if ((Test-Path -LiteralPath $exe) -and -not $hasUnknownCall) {
             try {
                 $s = Get-AuthenticodeSignature -LiteralPath $exe -ErrorAction SilentlyContinue
-                if ("$($s.Status)" -eq "Valid") { continue }
+                # Only a signature that is BOTH valid AND chains to a trusted root is a real pass. A "Valid" status on
+                # a self-signed / untrusted-root cert is not proof of a genuine publisher.
+                if ("$($s.Status)" -eq "Valid" -and "$($s.SignerCertificate.Issuer)" -ne "" -and
+                    -not ("$($s.SignerCertificate.Subject)" -eq "$($s.SignerCertificate.Issuer)")) { continue }
             } catch {}
         }
         # DismHost.exe is Windows' own servicing helper (DISM / Windows Update): it is copied into a GUID folder
@@ -725,6 +742,20 @@ function Scan-Rogue {
         # Also treat the known BoltDownloader/find.exe loader family (Rakesh's 1-Dec breach, C:\ProgramData\
         # BoltDownloader-<guid>\) as confirmed bad by name+path, so it is cleaned even on a PC whose brain hasn't
         # learned it yet (Rakesh, 10 Dec: why is BoltDownloader not deleted).
+        # Known malware families by name/path fragment - NOT just BoltDownloader (Rakesh, 11 Dec: other malware too).
+        # These are confirmed-bad loader/miner/stealer families; recognised even on a PC whose brain hasn't learned
+        # them yet, so they are cleaned fleet-wide the moment one appears.
+        $badFamilies = @('boltdownloader','virtucontainer','xmrig','nicehash','lolminer','phoenixminer','winminer',
+                         'nssm.exe','svhost','scvhost','lsmm','taskhostt','rundll23','csrsss','spoolsvc',
+                         'gh0st','njrat','quasar','asyncrat','remcos','agenttesla','formbook','lokibot','redline',
+                         'raccoon','vidar','azorult','emotet','trickbot','qakbot','cobaltstrike','beacon.exe',
+                         'mimikatz','lazagne','wannacry','ryuk','conti','lockbit')
+        foreach ($fam in $badFamilies) {
+            if ($nm -eq $fam -or $low -match [regex]::Escape('\' + $fam) -or $pkey -match [regex]::Escape($fam)) {
+                $confirmedBad = $true; if ($score -lt 6) { $score = 6 }
+                $why += "known malware family '$fam' (confirmed bad)"; break
+            }
+        }
         if ($low -match '\\programdata\\boltdownloader' -or ($nm -eq 'find.exe' -and $low -match '\\boltdownloader')) {
             $confirmedBad = $true; if ($score -lt 6) { $score = 6 }
             $why += "known BoltDownloader loader family (confirmed malware)"
@@ -732,6 +763,29 @@ function Scan-Rogue {
         # Novelty: a program never seen on this PC, running from an odd place, after warm-up, is more suspicious.
         if ($brainAge -ge $BrainWarmDays -and $odd -and -not $good -and ($seenProcs -notcontains $pkey)) {
             $score += 1; $why += "it has never run on this PC before"
+        }
+        # ---- Living-off-the-land (LOLBin) command line ----  Rakesh, 11 Dec: a real breach must not bypass.
+        # Modern attacks don't drop an unsigned .exe - they drive a SIGNED Windows tool (powershell, mshta,
+        # rundll32, regsvr32, certutil, wmic, cscript) with attack arguments: download-and-run, encoded commands,
+        # script-from-URL. The EXE is signed, so the signature test alone clears it. We score the ARGUMENTS instead.
+        $cmd = "$($p.CommandLine)".ToLower()
+        $lolHit = @()
+        if ($cmd) {
+            if ($nm -in @("powershell.exe","pwsh.exe")) {
+                if ($cmd -match '\-enc(odedcommand)?\s' ) { $lolHit += "a hidden (encoded) PowerShell command" }
+                if ($cmd -match '(downloadstring|downloadfile|invoke-webrequest|iwr |invoke-expression|iex[\s(]|net\.webclient|start-bitstransfer)') { $lolHit += "PowerShell downloading and running code from the internet" }
+                if ($cmd -match '\-w(indowstyle)?\s+hidden|\-noni|\-nop(rofile)?\s') { $lolHit += "PowerShell running hidden / without profile" }
+                if ($cmd -match 'frombase64string|[A-Za-z0-9+/]{120,}={0,2}') { $lolHit += "a large base64 blob in the command" }
+            }
+            if ($nm -eq "mshta.exe" -and $cmd -match 'http|javascript:|vbscript:') { $lolHit += "mshta running script from a URL" }
+            if ($nm -eq "rundll32.exe" -and $cmd -match 'javascript:|http|\.dll,\s*#?\d|shell32') { $lolHit += "rundll32 running script or a remote DLL" }
+            if ($nm -eq "regsvr32.exe" -and $cmd -match '/i:http|scrobj|\.sct') { $lolHit += "regsvr32 fetching a remote scriptlet (Squiblydoo)" }
+            if ($nm -eq "certutil.exe" -and $cmd -match 'urlcache|\-f\s+\-split|decode|encode') { $lolHit += "certutil used to download or decode a payload" }
+            if ($nm -in @("wmic.exe","mshta.exe","cscript.exe","wscript.exe") -and $cmd -match 'http') { $lolHit += "$nm fetching from a URL" }
+            if ($nm -eq "bitsadmin.exe" -and $cmd -match '/transfer|/addfile') { $lolHit += "bitsadmin downloading a file" }
+            if ($lolHit.Count) {
+                $score += 4; $why += ("it is running as a living-off-the-land attack - " + ($lolHit -join ", "))
+            }
         }
         # Content-level virus/breach check of the program/script file itself (metadata + hash only, no contents).
         $ft = File-Threat $exe
@@ -751,9 +805,18 @@ function Scan-Rogue {
             if (Is-WellKnownCloud $c[0]) { continue }       # Google/Microsoft/AWS/Cloudflare/etc - normal, skip
             $nameBehind = ""
             try { $nameBehind = (Resolve-DnsName -Name $c[0] -Type PTR -QuickTimeout -ErrorAction SilentlyContinue).NameHost } catch {}
-            # "no reverse-DNS name" is a WEAK signal - plenty of legitimate cloud IPs have none - so it is +1, not
-            # enough on its own to raise an alert (needs another real sign to reach the score-3 threshold).
-            if (-not $nameBehind) { $score += 1; $why += "it talks to $($c[0]) with no name behind that address"; break }
+            # "no reverse-DNS name" is a WEAK signal on its own - plenty of legitimate cloud IPs have none - so a
+            # normal program gets just +1. BUT when the SAME program also runs from an odd folder, carries no
+            # signature, or is a living-off-the-land tool, an unknown outbound call is a strong breach sign: +3, so
+            # it crosses the alert threshold by itself. This is what stops a real C2 call slipping past (Rakesh,
+            # 11 Dec), while a lone cloud call from a normal app still stays quiet.
+            if (-not $nameBehind) {
+                $corroborated = (($odd -and -not $good) -or ($lolHit -and $lolHit.Count) -or
+                                 ($ft -and $ft.bad) -or (-not (Test-Path -LiteralPath $exe)))
+                if ($corroborated) { $score += 3; $why += "it is calling an unknown outside address ($($c[0])) that has no name - a classic phone-home" }
+                else { $score += 1; $why += "it talks to $($c[0]) with no name behind that address" }
+                break
+            }
         }
         foreach ($c in @($conns[[int]$p.ProcessId])) {
             if ($c -and $knownIps -contains $c[0]) { continue }
@@ -941,11 +1004,17 @@ function Clean-Rogues($found) {
         $odd = ($plow -like "*\programdata\*" -or $plow -like "*\appdata\*" -or $plow -like "*\temp\*" -or
                 $plow -like "*\users\public\*" -or $plow -like "*\perflogs\*")
         $randfolder = ($path -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-')
-        if (-not ($odd -and $randfolder)) { continue }
+        # A CONFIRMED-BAD program (known malware family, or the brain has seen it bad) is removed from any odd folder
+        # even without the random-GUID folder name - the confirmation IS the proof, and a miner/stealer often sits
+        # in a plainly-named folder like \ProgramData\xmrig\ (Rakesh, 11 Dec: not just BoltDownloader). An
+        # UNCONFIRMED rogue still needs the odd+random-folder shape before anything is auto-removed.
+        if ($r.Confirmed) { if (-not $odd) { continue } }
+        else { if (-not ($odd -and $randfolder)) { continue } }
         if (Test-Path -LiteralPath $path) {
             try {
                 $s = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
-                if ("$($s.Status)" -eq "Valid") { continue }    # signed: never auto-removed
+                # signed is never auto-removed UNLESS it's a confirmed-bad family (abused/stolen cert on real malware)
+                if ("$($s.Status)" -eq "Valid" -and -not $r.Confirmed) { continue }
             } catch {}
         }
         # Stop it, then remove the whole random-named adware folder it ran from (that folder is the PUP, not a
@@ -1626,8 +1695,14 @@ function Fix-CpuRam {
 }
 
 function Fix-Disk {
-    # Free up and check the disk: clear temp/cache safely, run Windows disk cleanup silently, and read SMART
-    # health. A file-system repair that needs a reboot is SCHEDULED (chkdsk), never forced now.
+    # Free up AND REPAIR the disk (Rakesh, 11 Dec: SSD errors / bad partition must be SOLVED, not just flagged).
+    #   1. Clear temp/cache safely + Windows disk cleanup.
+    #   2. REPAIR the file system on every fixed volume: an online spot-fix first (no downtime), and if the volume
+    #      still reports errors (a corrupt/"bad" partition), SCHEDULE a full offline chkdsk /f /r for the next
+    #      restart - that is the real fix for file-system corruption and it recovers readable data from, and marks
+    #      off, bad sectors. We never force a reboot; it runs when the user next restarts.
+    #   3. Read SMART. SMART read-errors that are physically worsening cannot be software-fixed, so those still warn
+    #      "replace the disk" - but a logical/file-system fault is now actually repaired here.
     $freed = 0
     try {
         foreach ($t in @("$env:TEMP", "$env:WINDIR\Temp", "$env:LOCALAPPDATA\Temp")) {
@@ -1639,16 +1714,50 @@ function Fix-Disk {
         }
     } catch {}
     try { Start-Process cleanmgr -ArgumentList "/verylowdisk" -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
-    $smart = "disk health unknown"
+
+    # ---- repair the file system on every fixed NTFS volume ----
+    $repaired = @(); $scheduled = @()
+    try {
+        foreach ($v in @(Get-Volume -ErrorAction SilentlyContinue |
+                          Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -match 'NTFS|ReFS' })) {
+            $dl = $v.DriveLetter
+            $health = "$($v.HealthStatus)"          # Healthy / Scan Needed / Spot Fix Needed
+            if ($health -eq 'Healthy') { continue }
+            # Online spot-fix: fast, no downtime - fixes the common "Spot Fix Needed" dirty bit.
+            try {
+                Repair-Volume -DriveLetter $dl -SpotFix -ErrorAction Stop | Out-Null
+                $v2 = Get-Volume -DriveLetter $dl -ErrorAction SilentlyContinue
+                if ("$($v2.HealthStatus)" -eq 'Healthy') { $repaired += "${dl}:" ; continue }
+            } catch {}
+            # Still not healthy -> schedule a full offline chkdsk /f /r at next restart (handles a "bad partition" /
+            # structural corruption and recovers/marks bad sectors). fsutil sets the dirty bit so autochk runs it.
+            try {
+                Start-Process "chkdsk.exe" -ArgumentList "$($dl): /f /r /x" -WindowStyle Hidden -ErrorAction SilentlyContinue
+            } catch {}
+            try { Start-Process "fsutil.exe" -ArgumentList "dirty set $($dl):" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}
+            $scheduled += "${dl}:"
+        }
+    } catch {}
+
+    $smart = "disk SMART health OK"; $smartBad = $false
     try {
         $bad = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.HealthStatus -ne 'Healthy' }
-        if ($bad) { $smart = "WARNING: a disk reports '" + (($bad | ForEach-Object HealthStatus) -join ", ") + "' - back up and replace it" }
-        else { $smart = "disk SMART health OK" }
+        if ($bad) { $smartBad = $true; $smart = "the physical disk reports '" + (($bad | ForEach-Object HealthStatus) -join ", ") + "' - this is hardware wear, not a file-system fault: back up now and replace the disk" }
+        # worsening uncorrected read errors = physical bad sectors software cannot cure
+        foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+            $c = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            if ($c -and $c.ReadErrorsUncorrected -gt 0) { $smartBad = $true; $smart = "$($c.ReadErrorsUncorrected) unreadable sector(s) on the physical disk - back up and replace it; chkdsk will mark them off but they will spread" }
+        }
     } catch {}
+
     $mb = [math]::Round($freed / 1MB)
-    $sev = if ($smart -like "WARNING*") { "warning" } else { "ok" }
-    Health-Row "fix_disk" $sev "Free & check disk" ("cleared ~${mb} MB of temp files; " + $smart +
-        "; a deep file-system repair can be scheduled from the Disk button if errors are found")
+    $parts = @("cleared ~${mb} MB of temp files")
+    if ($repaired)  { $parts += "repaired the file system on " + ($repaired -join ", ") + " (online, done now)" }
+    if ($scheduled) { $parts += "scheduled a full repair (chkdsk /f /r) on " + ($scheduled -join ", ") + " for the next restart - a bad/corrupt partition is fixed then" }
+    if (-not $repaired -and -not $scheduled) { $parts += "the file system is already healthy" }
+    $parts += $smart
+    $sev = if ($smartBad) { "warning" } elseif ($scheduled) { "ok" } else { "ok" }
+    Health-Row "fix_disk" $sev "Free & check disk" ($parts -join "; ")
 }
 
 function Fix-Slow {
@@ -1924,11 +2033,29 @@ function Quarantine-Rogue($folder, $path, $name) {
         }
     } catch {}
 
-    # 1. finally, move the program's own folder into the vault (so undo can restore it)
+    # 1. finally, move the rogue into the vault (so undo can restore it). Guard-rail: NEVER move a shared/system
+    # root folder wholesale (C:\ProgramData, an AppData root, \Temp, a drive root, Windows, Program Files) - that
+    # would take legitimate data with it. Move the whole folder ONLY when it is a nested, rogue-specific folder;
+    # otherwise move just the rogue's own file. (Rakesh, 11 Dec: clean other malware too, but never break the PC.)
     $movedFolder = $false
+    $fl2 = ("$folder").ToLower().TrimEnd('\')
+    $sharedRoots = @("$($env:ProgramData)".ToLower(), "$($env:WINDIR)".ToLower(),
+                     "$($env:ProgramFiles)".ToLower(), "${env:ProgramFiles(x86)}".ToLower(),
+                     "$($env:TEMP)".ToLower(), "$($env:WINDIR)\temp".ToLower(), "c:\users\public")
+    $isNestedSpecific = ($folder -match '\\[A-Za-z][A-Za-z0-9]*-[0-9a-f]{8}-[0-9a-f]{4}-') -or (
+        ($fl2 -like "*\programdata\*" -or $fl2 -like "*\appdata\*" -or $fl2 -like "*\temp\*" -or
+         $fl2 -like "*\users\public\*") -and ($sharedRoots -notcontains $fl2) -and
+        (($fl2.Split('\').Count) -ge 4))     # at least one folder level below the shared root
     try {
-        Move-Item -LiteralPath $folder -Destination (Join-Path $vault "files") -Force -ErrorAction SilentlyContinue
-        $movedFolder = -not (Test-Path -LiteralPath $folder)
+        if ($isNestedSpecific -and ($sharedRoots -notcontains $fl2)) {
+            Move-Item -LiteralPath $folder -Destination (Join-Path $vault "files") -Force -ErrorAction SilentlyContinue
+            $movedFolder = -not (Test-Path -LiteralPath $folder)
+        } elseif (Test-Path -LiteralPath $path) {
+            # shared/system folder: move ONLY the rogue's file, never the folder
+            New-Item -ItemType Directory -Force -Path (Join-Path $vault "files") | Out-Null
+            Move-Item -LiteralPath $path -Destination (Join-Path $vault "files") -Force -ErrorAction SilentlyContinue
+            $movedFolder = -not (Test-Path -LiteralPath $path)
+        }
     } catch {}
     $man += "movedFolder=$movedFolder"
     try { Set-Content -LiteralPath (Join-Path $vault "manifest.txt") -Value ($man -join "`r`n") -Encoding UTF8 } catch {}

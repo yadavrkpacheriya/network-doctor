@@ -1,3 +1,34 @@
+## Network Doctor 7.97
+
+#### agent version 2.7.9
+
+### Smarter breach detection (any malware, not just BoltDownloader) and real disk repair
+
+**Breach detection is now much harder to fool and much harder to slip past:**
+
+- **Catches living-off-the-land attacks.** A real breach today often uses a *signed* Windows tool (PowerShell,
+  mshta, rundll32, regsvr32, certutil, bitsadmin) with attack arguments - encoded commands, "download and run",
+  remote scriptlets. The scanner now reads those command lines and scores them, so an attack that never drops its
+  own .exe is still caught.
+- **A signed program is no longer waved through if it is calling an unknown address.** Before, any valid signature
+  skipped the check. Now a signed program phoning an obscure, nameless address - a stolen-certificate or abused-tool
+  attack - is still scored. A self-signed/untrusted certificate no longer counts as a real publisher.
+- **Knows many malware families, not just BoltDownloader** - miners (XMRig, PhoenixMiner), stealers (RedLine,
+  Vidar, AgentTesla), RATs (AsyncRAT, Quasar, Remcos), Cobalt Strike, Mimikatz, LockBit and more are recognised and
+  removed fleet-wide the moment one appears, and the removal (with full backup/undo) now works even when the malware
+  sits in a plainly-named folder, not only a random one.
+- **Still no false alarms:** normal business/Windows apps in their normal folders stay quiet; only a real sign
+  (unknown call, attack command line, known-bad family) raises an alert. A guard-rail stops cleanup from ever
+  touching a shared Windows/ProgramData folder.
+
+**SSD / disk errors are now repaired, not just reported.** "Free & check disk" repairs the file system online
+straight away, and if a partition is corrupt or "bad" it schedules a full chkdsk /f /r for the next restart - the
+real fix for a corrupt/bad partition, which also recovers readable data from and marks off bad sectors. A file-
+system fault is now labelled "repairable" (and fixed here); only genuine physical wear / unreadable sectors still
+say "back up and replace the disk".
+
+---
+
 ## Network Doctor 7.96
 
 ### The fixer now clears false alarms by itself, and Root cause has a Fix button
