@@ -1,0 +1,62 @@
+Network Doctor 8.11 self-test, 43 pages
+ok    Home > Overview
+ok    Assistant > Fix Assistant
+ok    Scan & Devices > All devices
+ok    Scan & Devices > Network map
+ok    Scan & Devices > Login sweep
+ok    Scan & Devices > Guests
+ok    Inventory > Inventory
+ok    Inventory > IP-MAC binding
+ok    Cameras > Cameras & DVR/NVR
+ok    Computers > All computers
+ok    Fixer AI > Alerts & Fix all
+ok    Fixer AI > Root cause
+ok    Fixer AI > Problems
+ok    Fixer AI > Commands
+ok    Fixer AI > PC Care (repair & clean-up)
+ok    Fixer AI > Health checks
+ok    Fixer AI > History & trends
+ok    Internet & Usage > Live monitor
+ok    Internet & Usage > Usage
+ok    Internet & Usage > Bandwidth plan
+ok    Internet & Usage > Slow website?
+ok    Advanced Network > Switches (SNMP)
+ok    Advanced Network > Port scanner
+ok    Advanced Network > MAC lookup
+ok    Advanced Network > Wake-on-LAN
+ok    Advanced Network > Remote access (VPN)
+ok    Advanced Network > DNS test
+ok    Advanced Network > Website check
+ok    Advanced Network > Speed test
+ok    This PC & Wi-Fi > LAN speed (PC to PC)
+ok    This PC & Wi-Fi > Wi-Fi analyzer
+ok    This PC & Wi-Fi > Network adapters
+ok    This PC & Wi-Fi > MTU finder
+ok    This PC & Wi-Fi > Subnet calculator
+ok    Security > Login attempts
+ok    Security > Passkey prompts
+ok    Security > Critical devices
+ok    Firewall > Network guard
+ok    Firewall > Website firewall
+ok    Setup > Setup
+ok    Setup > What is missing
+ok    Setup > Config backup & diff
+ok    Setup > Pro / Activate
+ok    phone link /api/state: 49 kB, keys 42
+ok    phone link /api/action ping: Ping 127.0.0.1 from the PC started
+ok    bootstrap /api/setup-cmd (unpaired LAN): 334925 bytes
+ok    data: live_pcs finds the reporting PC
+ok    data: CPU from hw.cpu_load
+ok    data: RAM free = 100-used
+ok    data: Disk free = free/total
+ok    data: housekeeping stays ok (not warning)
+ok    data: old agent flagged
+ok    data: freshness label present
+ok    data: brute-force alert produced
+ok    data: external login classified as bruteforce
+ok    data: brute-force fix mentions Remote Desktop
+ok    data: alert shows source IP
+ok    data: alert fingerprint stable
+ok    data: real exposure still 'exposed'
+
+ERRORS: 0
