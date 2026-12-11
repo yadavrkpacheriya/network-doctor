@@ -2886,11 +2886,8 @@ class TroubleshootWindow(tk.Toplevel):
             title = self.alert.get("title") or self.alert.get("text") or ""
             for key, a in list(getattr(self.app, "alerts_active", {}).items()):
                 if key.startswith("bruteforce:") and a.get("title") and a["title"] in title:
-                    cleared = getattr(self.app, "_bruteforce_cleared", None)
-                    if cleared is None:
-                        cleared = self.app._bruteforce_cleared = {}
                     if a.get("fp"):
-                        cleared[a["fp"]] = max(cleared.get(a["fp"], 0), a.get("fails", 0))
+                        self.app._bf_remember(a["fp"], a.get("fails", 0))   # saved: survives a restart
                     self.app.alerts_active.pop(key, None)
         except Exception:  # noqa: BLE001
             pass

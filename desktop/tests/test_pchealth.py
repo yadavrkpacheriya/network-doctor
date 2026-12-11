@@ -571,7 +571,10 @@ class BreachDetectionIsAdvanced(unittest.TestCase):
 
     def test_untrusted_root_signature_is_not_a_pass(self):
         # a self-signed cert (Subject == Issuer) must NOT count as a valid-publisher pass.
-        self.assertIn("SignerCertificate.Issuer", self.SCAN)
+        # 2.9.0: the check moved into the cached Sig-Status helper that Scan-Rogue calls
+        sig = self.A[self.A.index("function Sig-Status"):self.A.index("function Scan-Rogue")]
+        self.assertIn("SignerCertificate.Issuer", sig)
+        self.assertIn('(Sig-Status $exe) -eq "trusted"', self.SCAN)
 
     def test_lolbin_command_lines_scored(self):
         for sig in ("encoded", "downloadstring", "mshta", "rundll32", "regsvr32", "certutil", "bitsadmin",

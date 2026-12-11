@@ -440,6 +440,10 @@ class ShareServer:
             token = self.want_fn(pc, what)
         except Exception:  # noqa: BLE001
             token = None
+        if what == "*":
+            # All of this PC's jobs at once (agent 2.9.0+): {"wants": {"fix-security": "<token>", ...}}
+            wants = token if isinstance(token, dict) else {}
+            return self._send(h, 200, {"wants": {str(k): str(v) for k, v in wants.items() if v}})
         return self._send(h, 200, {"when": token} if token else {})
 
     def _telemetry(self, h, client):

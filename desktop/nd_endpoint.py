@@ -59,6 +59,35 @@ def is_private_record(name):
     return any(n.startswith(p) for p in _PRIVATE_PREFIXES)
 
 
+_LOCKED = set()
+
+
+def lock_dir(d):
+    """Lock one folder so only THIS Windows user (plus SYSTEM/Administrators) can read it. Runs icacls ONCE per
+    folder per app run and without a console window (8.20: before, four icacls ran every 5 minutes and could
+    flash a black window - part of "app is itself making pc slow", Rakesh 11 Dec). No-op off Windows."""
+    if d in _LOCKED:
+        return
+    _LOCKED.add(d)
+    try:
+        import nd_core as core
+        if not core.IS_WIN:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        import getpass
+        import subprocess
+        user = os.environ.get("USERNAME") or getpass.getuser()
+        quiet = {"capture_output": True, "timeout": 15, "creationflags": 0x08000000}   # CREATE_NO_WINDOW
+        # /inheritance:r removes inherited (Users/Everyone) access; then grant only the owner + SYSTEM + Admins.
+        subprocess.run(["icacls", d, "/inheritance:r"], **quiet)
+        for who in (user, "SYSTEM", "Administrators"):
+            subprocess.run(["icacls", d, "/grant:r", "%s:(OI)(CI)F" % who], **quiet)
+    except Exception:  # noqa: BLE001 - if icacls is unavailable the folder still exists; records are no worse off
+        pass
+
+
 def secure_private_dir(configured=""):
     """Create reports_dir/private and lock it so only THIS Windows user (plus SYSTEM/Administrators) can read it -
     an ordinary employee, even one who can reach the share, cannot open or delete what is inside (Rakesh, 11 Dec).
@@ -68,22 +97,7 @@ def secure_private_dir(configured=""):
         os.makedirs(d, exist_ok=True)
     except OSError:
         return d
-    try:
-        import nd_core as core
-        if not core.IS_WIN:
-            return d
-    except Exception:  # noqa: BLE001
-        return d
-    try:
-        import getpass
-        import subprocess
-        user = os.environ.get("USERNAME") or getpass.getuser()
-        # /inheritance:r removes inherited (Users/Everyone) access; then grant only the owner + SYSTEM + Admins.
-        subprocess.run(["icacls", d, "/inheritance:r"], capture_output=True, timeout=15)
-        for who in (user, "SYSTEM", "Administrators"):
-            subprocess.run(["icacls", d, "/grant:r", "%s:(OI)(CI)F" % who], capture_output=True, timeout=15)
-    except Exception:  # noqa: BLE001 - if icacls is unavailable the folder still exists; records are no worse off
-        pass
+    lock_dir(d)
     return d
 
 

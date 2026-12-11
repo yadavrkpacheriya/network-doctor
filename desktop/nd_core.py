@@ -50,6 +50,29 @@ import nd_ranges as NR
 APP = "Network Doctor"
 VERSION = "3.18.0"
 IS_WIN = os.name == "nt"
+
+
+def _quiet_subprocesses():
+    """8.20 (Rakesh, 11 Dec: "Pop up are also flickering till now"): the app has no console of its own, so every
+    console tool it runs (arp, netsh, ping, icacls, powershell...) briefly flashed a black window unless that one
+    call remembered CREATE_NO_WINDOW - about 30 calls did not. Make it the default for every call; a call that
+    sets its own creationflags is left exactly as it is."""
+    if not IS_WIN or getattr(subprocess.Popen, "_nd_quiet", False):
+        return
+    base = subprocess.Popen
+
+    class QuietPopen(base):
+        _nd_quiet = True
+
+        def __init__(self, *a, **kw):
+            if not kw.get("creationflags") and len(a) < 13:
+                kw["creationflags"] = 0x08000000      # CREATE_NO_WINDOW
+            super().__init__(*a, **kw)
+
+    subprocess.Popen = QuietPopen
+
+
+_quiet_subprocesses()
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = not IS_WIN and not IS_MAC  # covers Linux and other Unix-likes - this app ships a Linux build only
 # Installed from the Microsoft Store (MSIX): Windows keeps it under ...\WindowsApps\ and the Store updates it
