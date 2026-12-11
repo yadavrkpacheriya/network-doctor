@@ -1,3 +1,22 @@
+## Network Doctor 8.03
+
+#### agent version 2.8.0
+
+### Phone: "Fix now" actually fixes, and you stay signed in
+
+- **The phone's Troubleshoot screen now has a real fix button.** Before, a disk / slow / crash / breach alert only
+  offered "Open Root cause" - a dead end. Now it shows "<repair> on <PC>" (e.g. "Free & check disk on HR") that
+  sends the matching repair straight to that PC's agent, the same one-press fix the Windows app has. "Open Root
+  cause" is still there as a secondary button.
+- **You stay signed in on the phone.** The sign-in used to end after 12 hours, so you had to re-type the password
+  every day. A paired phone is now signed in for 30 days and the session slides on every use, so an actively-used
+  phone never gets signed out - it only ends after 30 days of no use, a password change, or an explicit sign-out.
+
+Note on the alert count: the "N need your attention" number on the phone follows the PC. Once your office PCs
+update to 7.96+ (which auto-closes the known false alarms), that number drops to the few real issues on its own.
+
+---
+
 ## Network Doctor 8.02
 
 #### agent version 2.8.0

@@ -36,7 +36,11 @@ NEEDS = {
     "update_all_agents": "admin",   # pushes software to every PC - admin only
     "account": "admin", "settings": "admin",
 }
-SESSION_TTL = 12 * 3600
+# A paired phone is already a trusted device (it holds the pairing token); a 12-hour user sign-in meant re-typing
+# the password every day, which was a constant nuisance (Rakesh, 11 Dec: "sign-in on this PC has ended" over and
+# over). Give the sign-in 30 days, and slide it on every use (see who()), so an actively-used phone never gets
+# signed out; it only ends after 30 days of no use, a password/role change, or an explicit sign-out.
+SESSION_TTL = 30 * 24 * 3600
 _ITER = 200_000
 
 
@@ -196,6 +200,15 @@ class Accounts:
             if s["exp"] < time.time():
                 del self.sessions[k]
                 return None
+            # sliding expiry: each use pushes the end out, so a phone in regular use never gets signed out. Persist
+            # only when it moved by more than an hour, to avoid writing the sessions file on every single call.
+            new_exp = time.time() + SESSION_TTL
+            if new_exp - s["exp"] > 3600:
+                s["exp"] = new_exp
+                try:
+                    self._save_sessions()
+                except Exception:  # noqa: BLE001
+                    pass
             return dict(s)
 
     def logout(self, token):

@@ -39,6 +39,19 @@ class Accounts(unittest.TestCase):
         self.assertFalse(self.a.may(op, "poweroff")[0])  # containment power-off is admin-only
         self.assertFalse(self.a.may("bad-token", "view")[0])
 
+    def test_session_is_long_and_slides_on_use(self):
+        # Rakesh, 11 Dec: the phone kept saying "sign-in ended" - sessions are now 30 days and slide on each use,
+        # so an active phone never gets signed out.
+        import time
+        self.assertGreaterEqual(AU.SESSION_TTL, 30 * 24 * 3600)
+        self.a.add_user("boss", "secret1", "admin")
+        tok = self.a.login("boss", "secret1")["token"]
+        k = self.a._key(tok)
+        # force the stored expiry close to now, then a use should push it far out again
+        self.a.sessions[k]["exp"] = time.time() + 100
+        self.assertTrue(self.a.may(tok, "view")[0])
+        self.assertGreater(self.a.sessions[k]["exp"], time.time() + 29 * 24 * 3600)
+
     def test_last_admin_protected(self):
         self.a.add_user("boss", "secret1", "admin")
         with self.assertRaises(ValueError):

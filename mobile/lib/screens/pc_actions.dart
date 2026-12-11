@@ -529,9 +529,28 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
         const SizedBox(height: 8),
         Text('Fix: ${a['fix']}', style: t.titleSmall),
         const SizedBox(height: 8),
-        // The alert text often says "Open Root cause" - give it a real destination (Rakesh, 10 Dec: Root cause not
-        // even available on mobile). Opens the full fixer summary + appearance patterns.
-        FilledButton.icon(
+        // The REAL fix for this kind of alert, run on the office PC it is about (Rakesh, 11 Dec: Fix now didn't
+        // work - the only button was a dead-end "Open Root cause"). For a disk/slow/crash/breach alert this sends
+        // the matching repair (Free & check disk, Security clean, Blue-screen repair...) to that PC's agent.
+        if ('${a['pc_job'] ?? ''}'.isNotEmpty) ...[
+          FilledButton.icon(
+            icon: const Icon(Icons.build_circle),
+            label: Text('${a['pc_job_label'] ?? 'Fix'} on ${a['pc'] ?? 'the PC'}'),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            onPressed: () async {
+              final pcName = '${a['pc'] ?? ''}';
+              if (!await _confirm(context, '${a['pc_job_label']} on ${pcName.isEmpty ? 'the PC' : pcName}',
+                  'The PC agent runs this safe repair within ~2 minutes. Continue?')) return;
+              if (context.mounted) {
+                await runOnPc(context, '${a['pc_job']}', {if (pcName.isNotEmpty) 'pc': pcName},
+                    title: '${a['pc_job_label']}');
+              }
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+        // Root cause: the full fixer summary + appearance patterns (secondary now that the real fix is above).
+        OutlinedButton.icon(
           icon: const Icon(Icons.travel_explore),
           label: const Text('Open Root cause'),
           onPressed: () => Navigator.of(context)

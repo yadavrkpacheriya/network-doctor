@@ -82,7 +82,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.02"
+VERSION = "8.03"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1569,6 +1569,8 @@ class App(tk.Tk):
         "slow_disk": ("fix-disk", "Free & check disk"), "slow_startup": ("fix-slow", "Fix slow/hang"),
         "disk_space": ("fix-disk", "Free & check disk"), "disk_errors": ("fix-disk", "Free & check disk"),
         "filesystem": ("fix-disk", "Free & check disk"), "crashes": ("fix-crash", "Blue-screen repair"),
+        "disk_smart": ("fix-disk", "Free & check disk"), "disk_health": ("fix-disk", "Free & check disk"),
+        "chkdsk": ("fix-disk", "Free & check disk"),
         "rogue_program": ("fix-security", "Security clean"), "contained": ("fix-security", "Security clean"),
         "breach": ("fix-security", "Security clean"), "rogue": ("fix-security", "Security clean"),
         "malware": ("fix-security", "Security clean"), "fileless": ("fix-security", "Security clean"),
@@ -10101,6 +10103,14 @@ class App(tk.Tk):
                 verdict = _PHv.judge_alert(r["kind"], x.get("ip", ""), x["text"]).get("verdict", "check")
             except Exception:  # noqa: BLE001
                 verdict = "check"
+            # the PC the alert is about (its text is "PCNAME: ...") and the one-press PC repair for its kind, so the
+            # phone's Troubleshoot can show a real "Fix on the PC" button instead of a dead-end (Rakesh, 11 Dec).
+            pc_name = x.get("pc") or ""
+            if not pc_name and ":" in (x.get("text") or ""):
+                head = x["text"].split(":", 1)[0].strip()
+                if head and len(head) <= 40 and " " not in head.strip("- "):
+                    pc_name = head
+            pc_job, pc_job_label = self._ISSUE_FIX.get(r["kind"], (None, None))
             alerts.append({"id": x["id"], "t": x["t"], "last": x["last"], "prio": x["prio"],
                            "prio_text": AL.PRIO[x["prio"]], "text": x["text"], "title": r["title"], "why": r["why"],
                            "fix": x["fix"], "status": x.get("status", ""), "count": x.get("count", 1),
@@ -10109,6 +10119,9 @@ class App(tk.Tk):
                            "autofix": x.get("autofix", ""),           # "", "trying", "done" - brain handling state
                            "auto_note": x.get("auto_note", ""),       # e.g. "needs a router login to self-fix"
                            "auto_safe": r["kind"] in AL.AUTO_SAFE,    # the brain CAN auto-fix this kind
+                           "pc": pc_name,                             # which office PC this alert is about
+                           "pc_job": pc_job or "",                    # the agent job that fixes this kind on that PC
+                           "pc_job_label": pc_job_label or "",
                            "steps": r["steps"], "ip": x.get("ip", ""),
                            "fixes": [f["label"] for f in r["auto"] if f["where"] in ("router", "router_read")],
                            "pc_fixes": [f["label"] + ": " + f["cmd"] for f in r["auto"] if f["where"] == "pc"]})
