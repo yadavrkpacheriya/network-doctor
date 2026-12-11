@@ -121,6 +121,17 @@ def match_results(pending, health_rows):
     return out
 
 
+def closes_alert(job, ok, detail):
+    """Whether a finished automatic repair may close its alert. Only a disk repair the agent says is finished NOW
+    (repaired online, or the file system is already healthy) closes it. A repair waiting for a restart, a wearing
+    disk, and every security clean leave the alert open with the result written on it: a confirmed breach or virus
+    stays for a person to decide (quarantine/clean), as the app's own rule says (Rakesh, 11 Dec)."""
+    if not ok or job != "fix-disk-auto":
+        return False
+    d = (detail or "").lower()
+    return ("done now" in d or "already healthy" in d) and "next restart" not in d
+
+
 def log_line(path, item, now=None):
     """Append one queued repair to the auto-fix log (JSON lines). Never raises."""
     try:

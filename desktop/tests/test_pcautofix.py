@@ -84,6 +84,15 @@ class LogTest(unittest.TestCase):
             self.assertIn("PC1", P.trying_note({"pc": "PC1", "label": "Security clean"}, now=42))
 
 
+class CloseTest(unittest.TestCase):
+    def test_only_finished_disk_repairs_close(self):
+        self.assertTrue(P.closes_alert("fix-disk-auto", True, "repaired the file system on C: (online, done now)"))
+        self.assertTrue(P.closes_alert("fix-disk-auto", True, "the file system is already healthy; SMART OK"))
+        self.assertFalse(P.closes_alert("fix-disk-auto", True, "scheduled a file-system repair on D: for the next restart"))
+        self.assertFalse(P.closes_alert("fix-disk-auto", False, "replace the disk"))
+        self.assertFalse(P.closes_alert("fix-security", True, "firewall on; quick virus scan started"))
+
+
 class StateTest(unittest.TestCase):
     def test_state_word_for_phone(self):
         self.assertEqual(P.autofix_state("trying: Disk repair queued"), "trying")

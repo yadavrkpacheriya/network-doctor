@@ -1,9 +1,10 @@
-## Network Doctor 8.16 (PC agent 2.8.7)
+## Network Doctor 8.17 (PC agent 2.8.7)
 
 - **Real PC problems now repair themselves.** When an office PC reports a disk or SSD error, or malware / a rogue
   program, Network Doctor now sends that PC's agent the repair on its own, at most once a day per PC, and writes
-  the result back onto the alert (the phone shows it under the alert). Every automatic repair is listed in
-  `pc-autofix-log.jsonl` in the app's data folder.
+  the result back onto the alert (the phone shows it under the alert). A disk alert closes once the repair is
+  done; a confirmed virus or breach stays open for you to decide on quarantine, with the clean-up result on it.
+  Every automatic repair is listed in `pc-autofix-log.jsonl` in the app's data folder.
   - Disk/SSD error: an online repair now and Windows' own disk check at the next restart. It deletes nothing.
     If the disk itself is wearing out it only warns, so a dying disk is not stressed before its files are rescued.
   - Malware / rogue / breach: firewall and Defender real-time protection on, Windows Update allowed, and a
@@ -15,6 +16,21 @@
   force-dismounted it and cut off files open on it. It now only marks the drive for Windows' check at the next
   restart (agent 2.8.7, also in "Fix my PC").
 
+## Network Doctor 8.16
+
+#### agent version 2.8.6
+
+### "Fix all" now really clears everything except a real breach/virus
+
+Pressing "Fix all" was still leaving dozens of alerts and asking you to open each one — most of them were just
+normal business programs (WPS Office, Chrome plug-ins and the like) flagged as "a program is hiding on this PC",
+with no actual proof of anything wrong. Now "Fix all" clears every alert that has no solid proof of a breach or
+virus, and keeps only the ones that genuinely need you: a program with real evidence (a known virus name, hidden
+or downloaded code, calling an unknown outside address, or a high threat score) **or** a real hardware fault (a
+failing disk, a corrupt file system, memory errors). The 5-minute automatic clean-up follows the same rule, so the
+Alerts list stays showing only the things that truly matter — on its own, without you pressing anything.
+
+---
 
 ## Network Doctor 8.15 (phone app 1.81.0)
 
@@ -38,6 +54,21 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+## Network Doctor 8.15
+
+#### agent version 2.8.6
+
+### "Fix all" now really clears everything except a real breach/virus
+
+Pressing "Fix all" was still leaving dozens of alerts and asking you to open each one — most of them were just
+normal business programs (WPS Office, Chrome plug-ins and the like) flagged as "a program is hiding on this PC",
+with no actual proof of anything wrong. Now "Fix all" clears every alert that has no solid proof of a breach or
+virus, and keeps only the ones that genuinely need you: a program with real evidence (a known virus name, hidden
+or downloaded code, calling an unknown outside address, or a high threat score) **or** a real hardware fault (a
+failing disk, a corrupt file system, memory errors). The 5-minute automatic clean-up follows the same rule, so the
+Alerts list stays showing only the things that truly matter — on its own, without you pressing anything.
+
+---
 
 ## Network Doctor 8.14
 
