@@ -1,3 +1,35 @@
+## Phone stop/resume agent + Fix all clears phone-home storms (11 Dec, v8.11 / agent 2.8.4 / mobile 1.79.0)
+
+Rakesh (11 Dec): "stop agent through my mobile if needed in all or single pc" + "when I click Fix all it should fix it".
+
+1. STOP/RESUME the agent from the phone (per-PC or whole fleet) - pause, not uninstall:
+   - APP (NetworkDoctor.py): new phone action `agent_power` {pc|ALL, on} (admin; nd_auth NEEDS). Queues
+     agent-pause / agent-resume via queue_agent_want. Snapshot livepcs rows carry `paused` from _agent_paused()
+     (newest of the pause/resume wants). nd_auth.py SESSION unchanged.
+   - AGENT (networkdoctor-agent.ps1 2.8.4): $PauseMarker=agent-paused.on; Agent-Paused; Pause-Resume honours the
+     two wants (writes/removes the marker + a health row). Main loop: Pause-Resume every ~60s; if (Agent-Paused)
+     -> run ONLY tamper/self-heal + uninstall check (above the gate) and self-update/daily-recycle (inside), then
+     `continue` - skips all scan/capture/connections/report. Resumable + undeletable; nothing torn down.
+   - MOBILE (pc_actions.dart, 1.79.0+92): per-PC Stop/Resume button + "Monitoring PAUSED" badge in each live-PC
+     row; Stop all / Resume all in the header card next to "Update all agents".
+
+2. FIX ALL now clears fleet-wide phone-home STORMS (was handing 114 'beacon to <IP>' back as "real ones"):
+   - Those are the office's steady background traffic (Tally/SaaS/CDN) across many PCs = environmental.
+     judge_alert can only call each one "check" per-IP. New NetworkDoctor helpers _is_bare_beacon() /
+     _beacon_storm(): a cluster (>=5) of bare beacons (no .exe, no named-bad/high-score marker) = storm.
+     fix_all_alerts() AND _auto_close_false() close them, guarded by `verdict != genuine` so a beacon with a
+     program or confirmed marker is NEVER swept. Real breaches still stand.
+
+Tests +8 (test_agent_load PauseResume; test_pchealth FleetBeaconStormIsSweptByFixAll). Full suite 1717 passed,
+42 skipped (TZ=UTC, run from desktop/). Agent re-bundled 2.8.4; PS parses clean. Last commit: 8968752.
+
+DEPLOY (Rakesh, not code): v8.10 release was blocked only by a hung GitHub macOS test runner (Windows+Ubuntu
+tests passed); v8.11 supersedes it and carries the 8.10 flicker fix too. Once the IT-PC app self-updates to 8.11
+(daily 15:00 IST or Microsoft Store) and agents move to 2.8.4, the phone Stop/Resume buttons and the Fix-all storm
+sweep go live. Press "Update all agents now" to push 2.8.4 to every PC in one pass.
+
+---
+
 ## Standby brain — phone-independent of the PC (10 Dec, v7.78 / agent 2.7.3 / mobile 1.62.0)
 
 Rakesh: "make the phone more full-function and advanced; I just install an agent on my office PC and check/do
