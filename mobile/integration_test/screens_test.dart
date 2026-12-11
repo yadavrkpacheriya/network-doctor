@@ -14,8 +14,13 @@ void main() {
     // so the run never ends and CI waits for hours (11 Dec). Put the test's own handler back once the app is up.
     final testOnError = FlutterError.onError;
     app.main();
+    // main() awaits a few platform calls before runApp, so wait (up to 30 s) for the first screen to exist instead
+    // of assuming 3 s were enough - the first tap found nothing on the CI emulator (11 Dec).
+    for (var i = 0; i < 60 && find.byType(NavigationBar).evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
     await tester.pumpAndSettle(const Duration(seconds: 3));
-    FlutterError.onError = testOnError;
+    FlutterError.onError = testOnError; // main() has installed its hook by now (it does so before runApp)
     await binding.convertFlutterSurfaceToImage();
     var n = 0;
     Future<void> shot(String name) async {
