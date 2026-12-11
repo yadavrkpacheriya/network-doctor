@@ -69,6 +69,71 @@ class Idle(unittest.TestCase):
         self.assertIn("Pc-Is-Idle", fn[:1200])
 
 
+class FailedLoginsReportedOnce(unittest.TestCase):
+    """11 Dec (Rakesh: "same alert without anything happening is showing again and again"). The failed-login
+    (Event 4625) check read a sliding time window with NO watermark, so every 5-min pass (and the 60/720-min
+    look-backs) re-read and re-appended the SAME attempts, inflating the count and re-raising the identical alert.
+    Send-Auth must watermark on RecordId and report only events newer than last time."""
+    def setUp(self):
+        self.a = read(AGENT)
+        self.fn = self.a[self.a.index("function Send-Auth"):self.a.index("function Removable")]
+
+    def test_it_watermarks_on_record_id(self):
+        self.assertIn("auth-seen.txt", self.fn)
+        self.assertIn("$_.RecordId -gt $wm", self.fn)       # only events newer than last time
+        self.assertIn("Set-Content -LiteralPath $wmFile", self.fn)
+
+    def test_first_run_seeds_and_raises_nothing_historical(self):
+        self.assertIn("$firstRun = ($wm -eq 0)", self.fn)
+        self.assertIn("if ($firstRun) { return }", self.fn)  # installing must not dump old events as new attacks
+
+    def test_no_fresh_events_means_no_append(self):
+        # when nothing is newer than the watermark, it returns before aggregating/appending (so no re-alert)
+        self.assertIn("if (-not $fresh) { return }", self.fn)
+        # the aggregation must run over $fresh, not the whole window
+        self.assertIn("foreach ($e in $fresh)", self.fn)
+
+
+class NoConsoleFlashFromTasks(unittest.TestCase):
+    """11 Dec (Rakesh: "pop-ups are still flickering again and again" - even after the v8.10 compile fix). A SYSTEM
+    scheduled task launching powershell/cmd directly makes Windows flash a console window before -WindowStyle Hidden
+    applies. The agent must launch every restart/task through a hidden VBS (WScript.Shell.Run mode 0 = no window),
+    and Self-Heal must UPGRADE old direct-launch tasks (already-installed PCs) to the hidden form."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_restart_start_process_is_hidden(self):
+        # every "Start-Process powershell ... -Mode background/recorder" that restarts the agent must pass
+        # -WindowStyle Hidden ON the Start-Process itself, not only inside the child's ArgumentList
+        import re
+        for m in re.finditer(r"Start-Process powershell ([^\n]*networkdoctor-agent\.ps1[^\n]*)", self.a):
+            seg = self.a[m.start():m.start() + 60]
+            self.assertIn("-WindowStyle Hidden", seg, "a Start-Process agent restart is missing -WindowStyle Hidden")
+
+    def test_there_is_a_hidden_vbs_launcher(self):
+        self.assertIn("function Ensure-HiddenLauncher", self.a)
+        self.assertIn("nd-launch.vbs", self.a)
+        self.assertIn("sh.Run ps, 0, False", self.a)          # window mode 0 = hidden, no console
+
+    def test_run_line_uses_the_vbs(self):
+        fn = self.a[self.a.index("function Agent-RunLine"):self.a.index("function Agent-RunLine") + 600]
+        self.assertIn("wscript.exe //B //Nologo", fn)
+        self.assertIn("$LaunchVbs", fn)
+
+    def test_self_heal_upgrades_old_tasks_to_hidden(self):
+        heal = self.a[self.a.index("function Self-Heal"):]
+        heal = heal[:heal.index("function ", 10)]
+        self.assertIn("Task-UsesHiddenLauncher", heal)         # recreate a task that is missing OR not hidden
+        self.assertIn("nd-watchdog.vbs", heal)                 # watchdog runs hidden too
+        self.assertNotIn('("cmd /c `"$wd`"")', heal)           # the old flashing watchdog /TR is gone
+
+    def test_hidden_check_matches_wscript(self):
+        fn = self.a[self.a.index("function Task-UsesHiddenLauncher"):]
+        fn = fn[:fn.index("function ", 10)]
+        self.assertIn("Task To Run", fn)
+        self.assertIn("wscript", fn)
+
+
 class LongRun(unittest.TestCase):
     def setUp(self):
         self.s = read(AGENT)
@@ -247,3 +312,38 @@ class NoRuntimeCompilerFlicker(unittest.TestCase):
             ns, nm = m.group(1), m.group(2)
             window = self.a[max(0, m.start() - 400):m.start()]
             self.assertIn("%s.%s" % (ns, nm), window, "Add-Type %s.%s is not guarded by its real type name" % (ns, nm))
+
+
+class PauseResume(unittest.TestCase):
+    """11 Dec (Rakesh: stop the agent from my mobile, all or single PC). Stop PAUSES monitoring - it must NOT
+    uninstall - and the paused agent must still be able to RESUME, UPDATE and UNINSTALL, and must self-heal so a
+    user still cannot delete it. While paused it must skip the scanning/recording work."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_pause_resume_wants_are_handled(self):
+        self.assertIn('Want "agent-pause"', self.a)
+        self.assertIn('Want "agent-resume"', self.a)
+        self.assertIn("$PauseMarker", self.a)
+
+    def test_loop_checks_pause_and_short_circuits(self):
+        loop = self.a[self.a.rindex("while ($true) {"):]
+        self.assertIn("Pause-Resume", loop)            # the loop asks every ~60s
+        self.assertIn("if (Agent-Paused)", loop)       # and gates the rest of the cycle
+        self.assertIn("continue", loop)                # paused => skip the rest of this tick
+
+    def test_paused_agent_still_self_heals_and_can_update(self):
+        loop = self.a[self.a.rindex("while ($true) {"):]
+        # tamper/self-heal + uninstall check runs BEFORE the paused short-circuit, so a user still can't delete it
+        heal = loop.index("Self-Heal")
+        paused = loop.index("if (Agent-Paused)")
+        self.assertLess(heal, paused, "Self-Heal must run before the paused short-circuit")
+        self.assertLess(loop.index("Uninstall-Allowed"), paused, "uninstall check must survive a paused agent")
+        # inside the paused branch the agent can still pull its own update
+        branch = loop[paused:loop.index("continue", paused)]
+        self.assertIn("Update-Self", branch, "a paused agent must still be able to update itself")
+
+    def test_pause_does_not_uninstall(self):
+        pr = self.a[self.a.index("function Pause-Resume"):self.a.index("function Read-ChromeHistory")]
+        for destructive in ("Do-Uninstall", "Remove-Item -LiteralPath $DST", "schtasks /Delete"):
+            self.assertNotIn(destructive, pr, "pausing must never uninstall or tear down the agent")

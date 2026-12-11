@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 ## Network Doctor 8.11 (phone app 1.79.0)
 
 ### Phone: an alert brain that learns which alerts are real in YOUR office, plus a bug sweep
@@ -18,6 +19,70 @@
   device entry can no longer blank the whole device list on the phone.
 - **PC app:** the device watch could show a stale up/down from the previous round; the "Show Wi-Fi password"
   status said "saved" after only reading it.
+=======
+## Network Doctor 8.14
+
+#### agent version 2.8.6
+
+### Fixed the flickering black pop-ups for good
+
+The flashing black boxes on PCs are gone. The real cause: every time a background task started the agent (and the
+safety watchdog that runs every 10 minutes), Windows briefly opened a command window before it could be hidden — so
+a black box flashed on screen, over and over. The agent now starts itself through a hidden launcher that never opens
+a window at all, and it upgrades the already-installed tasks on PCs to this hidden method automatically (no reinstall
+needed). No more flickering on any PC. This was only the on-screen flash — your files and the monitoring were never
+affected.
+
+---
+
+## Network Doctor 8.13
+
+#### agent version 2.8.5
+
+### Remove a renamed / reset / retired PC from the computer list
+
+When you rename or reset a PC, its OLD name keeps showing in the computer list as a stale row (the agent only
+re-registers under the new name after the PC restarts and the agent is reinstalled, and the old records don't delete
+themselves). There is now a **Remove from list** button on any stale PC — in the PC app's All-computers view and in
+the mobile app — that clears its old records so only the current PCs remain. It does not touch the PC; if that PC's
+agent is still alive it simply re-appears on its next report. The name matching is exact, so removing RAHUL-ACCOUNTS
+never affects a different RAHUL or a RAHUL-NEW.
+
+Also: the per-PC **Stop / Resume monitoring** control from 8.11 is now in the PC app too, not just mobile.
+
+---
+
+## Network Doctor 8.12
+
+#### agent version 2.8.5
+
+### Stopped the repeating "failed logins" alert that fired with nothing happening
+
+A "failed logins / someone is guessing a password" alert was popping up again and again — the same event, the same
+time ("Last at 13:05:32"), even though nothing new had happened on the PC. Cause: the agent re-read the same recent
+failed-login events on every check and reported them each time, so the count kept inflating and the alert kept
+re-firing. Fixed: the agent now remembers which events it has already reported and only raises new ones. A genuine
+new guessing attempt still alerts immediately; an old one no longer repeats.
+
+---
+
+## Network Doctor 8.11
+
+#### agent version 2.8.4
+
+### Stop (and resume) the agent from your phone — one PC or all
+
+You can now pause Network Doctor's monitoring on any PC, or on every PC at once, straight from the mobile app —
+useful when a machine is being worked on, reset, or you simply want recording off for a while. Open **All computers**:
+each PC now has a **Stop** / **Resume** button, and the top of the page has **Stop all** / **Resume all**.
+
+While a PC is paused it stops scanning, taking screenshots and reporting, and shows a "Monitoring PAUSED" badge — but
+the agent stays installed and protected (a user still can't delete it), and it keeps listening so one tap resumes it,
+or it updates itself as usual. Nothing is uninstalled and nothing is lost; resume and it picks up within about a minute.
+
+---
+
+>>>>>>> origin/main
 ## Network Doctor 8.10
 
 #### agent version 2.8.3

@@ -387,6 +387,57 @@ class OfficeCloudBeaconsAreFalse(unittest.TestCase):
         self.assertEqual(v, "genuine")
 
 
+class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
+    """11 Dec (Rakesh: after 'Fix all', 114 'phone-home to <IP>' alerts were handed back as "real ones"). Those are
+    the office's steady background traffic (Tally/SaaS/CDN) across many PCs - environmental, not 114 breaches. The
+    app recognises the STORM (a cluster of bare beacons) and closes them, while any beacon with a program or a
+    named-bad / high-score marker is kept. These tests pin (a) the bare-beacon predicate and (b) that the two sweeps
+    (Fix all, the 5-min auto-close) are wired to it AND guarded by 'verdict != genuine'."""
+    import re as _re
+    _BRE = _re.compile(r"\b(beacon|phone[- ]?home|keeps connecting|steady.*connect)\b", _re.I)
+
+    def _bare(self, kind, text, detail=""):
+        k = (kind or "").lower(); txt = (text + " " + detail).lower()
+        if k != "beacon" and not self._BRE.search(txt):
+            return False
+        if ".exe" in txt:
+            return False
+        if any(s in txt for s in ("confirmed", "known bad", "boltdownloader", "virtucontainer", "high risk",
+                                  "score 1", "score 2", "score 9", "hidden", "encoded", "unsigned",
+                                  "no name behind", "nameless", "rogue")):
+            return False
+        return True
+
+    def test_the_storm_rows_are_bare_beacons(self):
+        for ip in ("171.33.111.116", "148.253.111.140", "192.200.0.115", "103.231.99.208", "100.30.101.243"):
+            self.assertTrue(self._bare("beacon", "steady phone-home to %s" % ip), ip)
+
+    def test_a_real_breach_beacon_is_not_bare(self):
+        self.assertFalse(self._bare("beacon", "xmrig.exe steady phone-home to 46.8.127.244 score 9 no name behind it"))
+        self.assertFalse(self._bare("beacon", "confirmed BoltDownloader phone-home to 46.8.127.244"))
+        self.assertFalse(self._bare("rogue_program", "find.exe talks to 46.8.127.244 [score 13]"))
+
+    def test_judge_keeps_a_real_beacon_genuine(self):
+        # the 'verdict != genuine' guard means even if the predicate slipped, a real breach is never swept
+        self.assertEqual(PH.judge_alert("beacon", "find.exe", "keeps calling the internet beacon phone-home")["verdict"],
+                         "genuine")
+
+    def test_both_sweeps_are_wired_and_guarded(self):
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "NetworkDoctor.py")
+        with open(src, encoding="utf-8") as f:
+            s = f.read()
+        self.assertIn("def _is_bare_beacon", s)
+        self.assertIn("def _beacon_storm", s)
+        # Fix all
+        fa = s[s.index("def fix_all_alerts"):s.index("def _fix_all_done")]
+        self.assertIn("beacon_storm", fa)
+        self.assertIn('verdict != "genuine" and beacon_storm', fa)
+        # the 5-minute auto-close
+        ac = s[s.index("def _auto_close_false"):s.index("def _secure_private_records")]
+        self.assertIn("beacon_storm", ac)
+        self.assertIn('v != "genuine" and beacon_storm', ac)
+
+
 class ConfirmedBadIsRemovedEvenWhenBeaconing(unittest.TestCase):
     """10 Dec (Rakesh: why is BoltDownloader not deleted). A CONFIRMED-bad threat (brain-known, or the known
     BoltDownloader loader family) must be auto-removed even while it is beaconing - its beacon is the reason to

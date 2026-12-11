@@ -43,7 +43,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(argv[:4], ["schtasks", "/S", "192.168.0.70", "/U"])
         for flag in ("/RU", "SYSTEM", "/RL", "HIGHEST", "/F", "/SC", "ONLOGON"):
             self.assertIn(flag, argv)
-        self.assertIn("-Mode background", " ".join(argv))
+        # The task launches through the hidden VBS launcher (no console flash), with the mode as a bare arg.
+        self.assertIn("nd-launch.vbs", D.agent_run_cmd("background"))
+        self.assertTrue(D.agent_run_cmd("background").rstrip().endswith("background"))
+        tr = " ".join(argv)
+        self.assertIn("nd-launch.vbs", tr)
+        self.assertIn("wscript", tr)
 
     def test_once_task_has_a_start_time(self):
         argv = D.schtasks_create_argv("ip", "u", "p", D.TASK_FIX, D.agent_run_cmd("fix"), ("ONCE", "00:00"))
@@ -153,8 +158,13 @@ def test_enabler_script_opens_doors_and_installs():
     assert r"\\RAKESH-IT\LeakLog" in s
     assert 'schtasks /Create /TN "%s"' % D.TASK_BG in s
     assert 'schtasks /Run /TN "%s"' % D.TASK_BG in s
-    # /TR inner quotes are escaped for cmd.exe
-    assert '-File \\"C:\\ProgramData\\NetworkDoctor\\networkdoctor-agent.ps1\\"' in s
+    # The agent is launched through the hidden VBS launcher (no console flash - Rakesh, 11 Dec), and the
+    # installer writes that .vbs. The /TR inner quotes are escaped for cmd.exe.
+    assert "nd-launch.vbs" in s
+    assert 'wscript.exe //B //Nologo \\"C:\\ProgramData\\NetworkDoctor\\nd-launch.vbs\\"' in s
+    # the .vbs itself starts powershell hidden (window mode 0) - that is what stops the flashing
+    assert 'sh.Run "powershell' in s
+    assert ", 0, False" in s
 
 
 def test_enabler_script_handles_bare_share():
@@ -173,6 +183,9 @@ def test_enabler_hardens_against_tampering():
     # a watchdog that re-creates the task + re-runs the agent, scheduled every few minutes
     assert "watchdog.cmd" in s
     assert 'schtasks /Create /TN "%s Watchdog"' % D.TASK_BG in s
+    # the watchdog runs HIDDEN via its own VBS (a bare "cmd /c watchdog.cmd" every 10 min flashed a window)
+    assert "nd-watchdog.vbs" in s
+    assert 'wscript.exe //B //Nologo \\"%ND%\\nd-watchdog.vbs\\"' in s
     assert "/SC MINUTE" in s
     # standard users get read+execute only on the install folder
     assert "icacls" in s

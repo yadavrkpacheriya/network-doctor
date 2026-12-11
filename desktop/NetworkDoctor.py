@@ -83,7 +83,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.11"
+VERSION = "8.15"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -967,6 +967,43 @@ class App(tk.Tk):
             pass
         self.var_status.set(f"Cleared {n} alert(s).")
 
+    # --- fleet-wide phone-home storm: the office's steady background traffic (Tally/SaaS/CDN) seen on many PCs
+    # looks like a wall of "beacon / phone-home to <IP>" alerts to assorted outside addresses. That is environmental,
+    # not many breaches (Rakesh, 11 Dec: 114 of these after Fix all). judge_alert can only call each one "check"
+    # per-IP; here we see them together and recognise the storm, so Fix all / the auto-sweep clear them - while any
+    # beacon judge_alert calls genuine (a named-bad/high-score program behind it) is NEVER touched.
+    _BEACON_RE = re.compile(r"\b(beacon|phone[- ]?home|keeps connecting|steady.*connect)\b", re.I)
+
+    def _is_bare_beacon(self, kind, alert, explained):
+        """A beacon/phone-home alert that names only an outside ADDRESS - no program (.exe), no bad-score / named-bad
+        marker. These are the storm; a beacon with a program or a confirmed marker is a real lead and is left alone."""
+        k = (kind or "").lower()
+        txt = (str(alert.get("text", "")) + " " + str((explained or {}).get("detail", ""))).lower()
+        if k != "beacon" and not self._BEACON_RE.search(txt):
+            return False
+        if ".exe" in txt:
+            return False
+        if any(s in txt for s in ("confirmed", "known bad", "boltdownloader", "virtucontainer", "high risk",
+                                  "score 1", "score 2", "score 9", "hidden", "encoded", "unsigned",
+                                  "no name behind", "nameless", "rogue")):
+            return False
+        return True
+
+    def _beacon_storm(self, open_alerts, threshold=5):
+        """True when the open alerts hold a cluster of bare beacons (>= threshold) - the fleet-wide phone-home
+        pattern. One or two lone beacons are NOT a storm and stay for review."""
+        n = 0
+        for x in open_alerts:
+            try:
+                r = AL.explain(x.get("text", ""), x.get("sev", "warning"), self.lip, self.gw, self.net)
+            except Exception:  # noqa: BLE001
+                r = {}
+            if self._is_bare_beacon(r.get("kind", ""), x, r):
+                n += 1
+                if n >= threshold:
+                    return True
+        return False
+
     def fix_all_alerts(self):
         """One button: go through EVERY open alert and deal with it (Rakesh, 10 Dec: a 'fix all' for all alerts at
         once). For each open alert:
@@ -988,6 +1025,8 @@ class App(tk.Tk):
             return
         self.var_status.set("Fixing all alerts...")
 
+        beacon_storm = self._beacon_storm(open_alerts)
+
         def work():
             import nd_pchealth as _PH
             false_closed = fixed = needs_you = 0
@@ -1001,6 +1040,17 @@ class App(tk.Tk):
                         verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict", "")
                     except Exception:  # noqa: BLE001
                         verdict = ""
+                    # A fleet-wide BEACON STORM is environmental, not many breaches: when lots of PCs all show a
+                    # steady 'phone-home to <IP>' to assorted outside addresses with no bad program behind them, that
+                    # is the office's normal background traffic (Tally/SaaS/CDN), which judge_alert alone can only
+                    # call "check" per-IP. Close those here so "Fix all" actually clears them instead of handing 114
+                    # back (Rakesh, 11 Dec: "when I click Fix all it should fix it"). A beacon that judge_alert calls
+                    # genuine (a named-bad / high-score program behind it) is never swept - real breaches still stand.
+                    if verdict != "genuine" and beacon_storm and self._is_bare_beacon(kind, x, r):
+                        self.alert_log.set_status([x["id"]], "fixed",
+                                                  by="Fix all (fleet-wide phone-home storm - environmental)")
+                        false_closed += 1
+                        continue
                     if verdict == "likely_false":
                         self.alert_log.set_status([x["id"]], "fixed", by="Fix all (false alarm)")
                         false_closed += 1
@@ -1050,6 +1100,7 @@ class App(tk.Tk):
         import nd_pchealth as _PH
         try:
             open_alerts = [x for x in self.alert_log.recent(3000) if x.get("status") == "open"]
+            beacon_storm = self._beacon_storm(open_alerts)
             closed = 0
             for x in open_alerts:
                 try:
@@ -1057,6 +1108,14 @@ class App(tk.Tk):
                     v = _PH.judge_alert(r.get("kind", ""), x.get("ip", ""), x["text"]).get("verdict", "")
                 except Exception:  # noqa: BLE001
                     v = ""
+                    r = {}
+                # Fleet-wide phone-home storm = environmental (see fix_all_alerts). Close the bare beacons so the
+                # Alerts list stays REAL-only on its own, never a confirmed-bad one.
+                if v != "genuine" and beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r):
+                    self.alert_log.set_status([x["id"]], "fixed",
+                                              by="auto-closed: fleet-wide phone-home storm (environmental)")
+                    closed += 1
+                    continue
                 if v == "likely_false":
                     self.alert_log.set_status([x["id"]], "fixed", by="auto-closed: false alarm (app-judged)")
                     closed += 1
@@ -1615,6 +1674,17 @@ class App(tk.Tk):
                    command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(8, 4))
         ttk.Button(a, text="History & usage",
                    command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 4))
+        # Stop / resume monitoring on this PC (Rakesh, 11 Dec: stop the agent, one PC or all).
+        if self._agent_paused(pc):
+            ttk.Button(a, text="Resume monitoring",
+                       command=lambda p=pc: self._livepcs_act("agent_power", p, on=False)).pack(side="left", padx=(8, 4))
+        else:
+            ttk.Button(a, text="Stop monitoring",
+                       command=lambda p=pc: self._livepcs_act("agent_power", p, on=True)).pack(side="left", padx=(8, 4))
+        # Remove a stale (renamed / reset / retired) PC from the list.
+        if r.get("stale"):
+            ttk.Button(a, text="Remove from list",
+                       command=lambda p=pc: self._livepcs_forget(p)).pack(side="left", padx=(8, 4))
         if r.get("contained"):
             ttk.Button(a, text="Undo - full internet",
                        command=lambda p=pc: self._livepcs_act("uncontain", p)).pack(side="left", padx=(10, 4))
@@ -2102,15 +2172,37 @@ class App(tk.Tk):
         import threading
         threading.Thread(target=work, daemon=True).start()
 
-    def _livepcs_act(self, action, pc):
+    def _livepcs_act(self, action, pc, **extra):
         from tkinter import messagebox
+        if action == "agent_power" and extra.get("on"):
+            if not messagebox.askyesno(APP, "Stop Network Doctor on %s?\n\nScanning, screen capture and reporting "
+                                       "stop, but the agent stays installed and the user still cannot delete it. "
+                                       "You can resume it anytime." % pc):
+                return
         try:
-            res = self._remote(action, {"pc": pc})
+            res = self._remote(action, dict(extra, pc=pc))
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not do that: %s" % e)
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _livepcs_forget(self, pc):
+        """Remove a stale (renamed / reset / retired) PC's old records from the list. Confirms first (it deletes
+        the old report files), and re-reads so the row disappears. The PC itself is untouched; a live agent simply
+        re-appears on its next report."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP, "Remove %s from the list?\n\nThis clears its OLD report records - use it "
+                                   "for a PC that was renamed, reset or retired. It does NOT touch the PC. If its "
+                                   "agent is still alive, it will re-appear on its next report." % pc):
+            return
+        try:
+            res = self._remote("forget_pc", {"pc": pc, "force": 1})
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not remove it: %s" % e)
+            return
+        messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
+        self.after(600, self._livepcs_refresh)
 
     def _livepcs_scan_one(self, pc, what):
         from tkinter import messagebox
@@ -7336,6 +7428,21 @@ class App(tk.Tk):
             d.pop(what, None)
         self._save_settings()
 
+    def _agent_paused(self, pc):
+        """Is monitoring currently PAUSED on this PC? True when the newest of the pause/resume jobs queued for it
+        (its own, or the fleet-wide ALL) is 'agent-pause'. Lets the phone show the right Stop/Resume label and the
+        'paused' badge without the agent having to report (a paused agent stops reporting)."""
+        pause = self._agent_want_token(pc, "agent-pause")
+        resume = self._agent_want_token(pc, "agent-resume")
+        if not pause:
+            return False
+        if not resume:
+            return True
+        try:
+            return int(pause) >= int(resume)
+        except (TypeError, ValueError):
+            return True
+
     def _refresh_trusted_router_macs(self):
         """Tell the live monitor which MACs are legitimate network equipment (managed switches / APs), so a
         switch that answers ARP for the router IP is never flagged as ARP spoofing / a hacking tool. Taken
@@ -9289,6 +9396,57 @@ class App(tk.Tk):
                         (label, ("%d PCs" % done) if done else "all PCs")}
             self.queue_agent_want(pc, name, True)
             return {"ok": True, "message": "%s queued for %s (applies within ~2 minutes)." % (label, pc)}
+        if name == "agent_power":
+            # Phone (or PC) pauses or resumes the Network Doctor agent on one PC or ALL (Rakesh, 11 Dec:
+            # "stop agent through my mobile if needed in all or single pc"). PAUSE = the agent stays installed
+            # and self-heals, but stops scanning, screen capture and reporting; it keeps a tiny heartbeat so it
+            # can be resumed the same way. RESUME puts it straight back to work. This is NOT uninstall (that is
+            # a separate, deliberate action) - so a paused agent cannot be deleted by the user, and one click
+            # brings it back. The agent picks it up over the LAN within ~60s.
+            pc = str(a.get("pc") or "").strip() or "ALL"
+            on = bool(a.get("on", True))   # on=True -> pause (stop); on=False -> resume
+            want_on, want_off = ("agent-pause", "agent-resume") if on else ("agent-resume", "agent-pause")
+            verb = "Paused" if on else "Resumed"
+            if pc.upper() == "ALL":
+                done = 0
+                try:
+                    for p in list(getattr(self, "_livepcs_rows", {}) or {}):
+                        self.queue_agent_want(p, want_on, True)
+                        self.queue_agent_want(p, want_off, False)
+                        done += 1
+                except Exception:  # noqa: BLE001
+                    done = 0
+                if not done:
+                    self.queue_agent_want("ALL", want_on, True)
+                    self.queue_agent_want("ALL", want_off, False)
+                return {"ok": True, "message": "%s monitoring on %s. Takes effect within ~60s." %
+                        (verb, ("%d PCs" % done) if done else "all PCs")}
+            self.queue_agent_want(pc, want_on, True)
+            self.queue_agent_want(pc, want_off, False)
+            return {"ok": True, "message": "%s monitoring on %s (within ~60s). It stays installed; resume anytime." %
+                    (verb, pc)}
+        if name == "forget_pc":
+            # Remove a stale PC's old report files so it stops showing in the list - for a PC that was renamed,
+            # reset or retired (Rakesh, 11 Dec: reset RAHUL's PC and renamed it, old name still shows). Only
+            # clears the OLD records; if that PC's agent is still live it simply re-appears on its next report, so
+            # this is safe. It does NOT touch the PC itself. A LIVE (not stale) PC is refused unless force=1, so a
+            # working PC is never wiped from the list by accident.
+            pc = str(a.get("pc") or "").strip()
+            if not pc:
+                return {"ok": False, "message": "which PC?"}
+            row = (getattr(self, "_livepcs_rows", {}) or {}).get(pc.upper()) \
+                or (getattr(self, "_livepcs_rows", {}) or {}).get(pc)
+            if row and not row.get("stale") and not a.get("force"):
+                return {"ok": False, "message": "%s is still reporting (live), not stale - it will just re-appear. "
+                        "Remove it only after it is renamed/retired." % pc, "needs_force": True}
+
+            def do():
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                n = EP.forget_pc(folder, pc)
+                self.q.put(("call", self._livepcs_refresh))
+                return n
+            n = do()
+            return {"ok": True, "message": "Removed %s from the list (%d old record file(s) cleared)." % (pc, n)}
         if name in ("day_timeline", "day_timeline_days", "day_shot", "shot_password_status", "set_shot_password"):
             return self._remote_productivity(name, a)
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
@@ -10266,6 +10424,7 @@ class App(tk.Tk):
                                 "last": r.get("last", ""), "fresh": r.get("fresh", ""),
                                 "stale": bool(r.get("stale")), "worst": r.get("worst", "ok"),
                                 "contained": r.get("contained", ""),
+                                "paused": self._agent_paused(r["pc"]),   # IT stopped monitoring on this PC
                                 "findings": r.get("findings", []),
                                 # Full system info so the phone shows the same specs/usage as the PC app detail
                                 # pane (Rakesh, 9 Dec: "I need all functions on mobile also").
