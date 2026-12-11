@@ -66,6 +66,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 30          # a stuck emulator run used to wait 6 hours (11 Dec)
     defaults:
       run:
         working-directory: mobile
