@@ -6,6 +6,7 @@ import '../net/notify.dart';
 import '../net/pc_link.dart';
 import 'common.dart';
 import 'day_timeline_screen.dart';
+import 'disk_health_screen.dart';
 
 /// Everything the phone can DO on the office PC (PC app 3.16+): alerts with Troubleshoot, the network map,
 /// health checks, tools (slow website, ping / traceroute, network guard, router commands) and device actions.
@@ -759,6 +760,25 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
                 if (a['status'] != 'fixed') await _teach(true, 'fixed');
                 if (!context.mounted) return;
                 await runOnPc(context, 'alert_status', {'id': a['id'], 'status': a['status'] == 'fixed' ? 'open' : 'fixed'});
+                if (context.mounted) Navigator.pop(context);
+              },
+            ),
+          // A worn SSD / failing disk can't be fixed by software - acknowledge it (disk being replaced) so it
+          // stops re-alerting but stays on record (Rakesh, 11 Dec).
+          if (a['id'] != null &&
+              RegExp(r'disk|ssd|sector|wear|smart|life used', caseSensitive: false)
+                  .hasMatch('${a['text'] ?? ''}${a['title'] ?? ''}'))
+            OutlinedButton.icon(
+              icon: const Icon(Icons.inventory_2_outlined),
+              label: const Text('Replacing disk — acknowledge'),
+              onPressed: () async {
+                if (!await _confirm(context, 'Acknowledge this disk',
+                    'Mark this disk as being replaced? The alert stops repeating (physical wear can\'t be fixed '
+                    'by software), but stays on record. Use the "Disk health (all PCs)" list to plan replacements.')) {
+                  return;
+                }
+                if (!context.mounted) return;
+                await runOnPc(context, 'ack_alert', {'id': a['id']});
                 if (context.mounted) Navigator.pop(context);
               },
             ),
@@ -1928,6 +1948,18 @@ class LivePcsTab extends StatelessWidget {
                   ),
                 ),
               ]),
+              const SizedBox(height: 8),
+              // Every PC's disk health in one list, worst first, so worn disks can be replaced in a batch
+              // (Rakesh, 11 Dec).
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.storage),
+                  label: const Text('Disk health (all PCs)'),
+                  onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const DiskHealthScreen())),
+                ),
+              ),
             ]),
           ),
         ),

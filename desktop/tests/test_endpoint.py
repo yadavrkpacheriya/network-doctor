@@ -370,3 +370,21 @@ def test_forget_pc_blank_name_is_a_noop(tmp_path):
     (tmp_path / "pc-X-202612.json").write_text("x", "utf-8")
     assert EP.forget_pc(str(tmp_path), "") == 0
     assert (tmp_path / "pc-X-202612.json").exists()
+
+def test_disk_health_lists_all_pcs_worst_first(tmp_path):
+    """11 Dec (Rakesh: show every PC's real disk health % so worn disks can be replaced in one batch). disk_health
+    reads hw.disks from each pc-*.json and returns one row per disk, worst (Replace, lowest %) first, with a count
+    summary. A PC on an older agent (no hw.disks) is simply skipped."""
+    import json, nd_endpoint as EP
+    (tmp_path / "pc-STORE.json").write_text(json.dumps({"hostname": "STORE", "hw": {"disks": [
+        {"name": "Samsung SSD", "media": "SSD", "size_gb": 240, "health_pct": 15, "wear": 85,
+         "read_errors": 3, "smart": "Healthy", "verdict": "Replace"}]}}), "utf-8")
+    (tmp_path / "pc-RAKESH-IT.json").write_text(json.dumps({"hostname": "RAKESH-IT", "hw": {"disks": [
+        {"name": "WD Blue", "media": "SSD", "size_gb": 500, "health_pct": 95, "wear": 5,
+         "read_errors": 0, "smart": "Healthy", "verdict": "Good"}]}}), "utf-8")
+    (tmp_path / "pc-OLD.json").write_text(json.dumps({"hostname": "OLD", "hw": {}}), "utf-8")  # old agent, skipped
+    r = EP.disk_health(str(tmp_path))
+    assert r["summary"] == {"replace": 1, "watch": 0, "good": 1, "total": 2}
+    assert r["rows"][0]["pc"] == "STORE"          # worst first
+    assert r["rows"][0]["verdict"] == "Replace"
+    assert r["rows"][-1]["pc"] == "RAKESH-IT"

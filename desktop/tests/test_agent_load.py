@@ -327,6 +327,21 @@ class NoRuntimeCompilerFlicker(unittest.TestCase):
             self.assertIn("%s.%s" % (ns, nm), window, "Add-Type %s.%s is not guarded by its real type name" % (ns, nm))
 
 
+class DiskHealthReported(unittest.TestCase):
+    """11 Dec (Rakesh: show every PC's real disk health % so worn disks can be replaced in one batch). The agent
+    must include per-disk health in the details it sends (hw.disks), with a Good/Watch/Replace verdict."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_hw_carries_disks(self):
+        self.assertIn("disks=$disks", self.a)
+        # health % is derived from SSD wear, and a failed SMART / unreadable sectors pull it down
+        self.assertIn("100 - [int]$wear", self.a)
+        self.assertIn("health_pct", self.a)
+        for word in ("'Good'", "'Watch'", "'Replace'"):
+            self.assertIn(word, self.a)
+
+
 class PauseResume(unittest.TestCase):
     """11 Dec (Rakesh: stop the agent from my mobile, all or single PC). Stop PAUSES monitoring - it must NOT
     uninstall - and the paused agent must still be able to RESUME, UPDATE and UNINSTALL, and must self-heal so a

@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder")] [string]$Mode = "fix")
 
-$AgentVersion = "2.8.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.8.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2510,9 +2510,34 @@ function Send-Details {
     } | Sort-Object mb -Descending | Select-Object -First 8)
     $av = (@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct) | ForEach-Object { $_.displayName }) -join '; '
     $prn = (@(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' }) | ForEach-Object { $_.Name }) -join '; '
+    # Per-disk HEALTH for the fleet "Disks to replace" view (Rakesh, 11 Dec: show every PC's real disk health % so
+    # worn disks can be replaced in one batch). SSD "health %" = 100 - life-used; an HDD has no wear counter, so its
+    # health is Good unless Windows' own SMART says otherwise or it has uncorrected read errors. Read-only.
+    $disks = @()
+    try {
+        foreach ($pd in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+            $rc = $pd | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+            $wear = $null; $readErr = $null; $temp = $null
+            if ($rc) { $wear = $rc.Wear; $readErr = $rc.ReadErrorsUncorrected; $temp = $rc.Temperature }
+            $media = [string]$pd.MediaType
+            $isSsd = ($media -eq 'SSD')
+            # health %: SSD -> 100 - wear; otherwise 100 unless Windows flags it or there are unreadable sectors
+            $healthPct = 100
+            if ($isSsd -and $wear -ne $null) { $healthPct = [math]::Max(0, 100 - [int]$wear) }
+            if ("$($pd.HealthStatus)" -and "$($pd.HealthStatus)" -ne 'Healthy') { $healthPct = [math]::Min($healthPct, 20) }
+            if ($readErr -ne $null -and [int]$readErr -gt 0) { $healthPct = [math]::Min($healthPct, 25) }
+            # a plain word for the list: Good / Watch / Replace
+            $verdict = if ($healthPct -ge 70 -and (-not $readErr -or [int]$readErr -eq 0) -and ("$($pd.HealthStatus)" -eq 'Healthy' -or -not $pd.HealthStatus)) { 'Good' }
+                       elseif ($healthPct -ge 50) { 'Watch' } else { 'Replace' }
+            $disks += @{ name=[string]$pd.FriendlyName; media=$media; serial=[string]$pd.SerialNumber;
+                         size_gb=[math]::Round(([double]$pd.Size)/1GB); health_pct=$healthPct;
+                         wear=$wear; read_errors=$readErr; temp_c=$temp; smart=[string]$pd.HealthStatus; verdict=$verdict }
+        }
+    } catch {}
     $hw = @{ maker=[string]$cs.Manufacturer; model=[string]$cs.Model; serial=[string]$bios.SerialNumber;
              cpu=[string]$cpu.Name; ram_gb=[math]::Round(([double]$cs.TotalPhysicalMemory)/1GB,1);
              disk_gb=[math]::Round(([double]$disk.Size)/1GB); disk_free_gb=[math]::Round(([double]$disk.FreeSpace)/1GB);
+             disks=$disks;
              os_name=[string]$osi.Caption; os_version=[string]$osi.Version; last_boot=[string]$osi.LastBootUpTime;
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }

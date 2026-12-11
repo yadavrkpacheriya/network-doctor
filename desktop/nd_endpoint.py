@@ -426,6 +426,41 @@ def read_reports(folder):
     return uniq
 
 
+def disk_health(folder):
+    """Every PC's disk health in one list, worst first, for the fleet "Disks to replace" view (Rakesh, 11 Dec:
+    show every PC's real disk health % so worn disks can be replaced in one batch). One row per physical disk:
+    {pc, name, media, size_gb, health_pct, wear, read_errors, smart, verdict (Good/Watch/Replace)}. Read from each
+    PC's hw.disks in its pc-*.json (agent 2.8.7+); a PC on an older agent that hasn't sent disks yet is skipped.
+    Also returns a short counts summary."""
+    rows = []
+    for d in read_reports(folder):
+        pc = d.get("hostname") or d.get("ip") or "?"
+        hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+        disks = hw.get("disks")
+        if not isinstance(disks, list):
+            continue
+        for k in disks:
+            if not isinstance(k, dict):
+                continue
+            try:
+                hp = int(k.get("health_pct")) if k.get("health_pct") is not None else None
+            except (TypeError, ValueError):
+                hp = None
+            rows.append({"pc": pc, "name": str(k.get("name") or "")[:60], "media": str(k.get("media") or ""),
+                         "size_gb": k.get("size_gb"), "health_pct": hp, "wear": k.get("wear"),
+                         "read_errors": k.get("read_errors"), "smart": str(k.get("smart") or ""),
+                         "serial": str(k.get("serial") or "")[:40],
+                         "verdict": str(k.get("verdict") or "")})
+    # worst first: Replace, then Watch, then Good; within that, lowest health % first
+    order = {"Replace": 0, "Watch": 1, "Good": 2, "": 3}
+    rows.sort(key=lambda r: (order.get(r["verdict"], 3), r["health_pct"] if r["health_pct"] is not None else 101))
+    summary = {"replace": sum(1 for r in rows if r["verdict"] == "Replace"),
+               "watch": sum(1 for r in rows if r["verdict"] == "Watch"),
+               "good": sum(1 for r in rows if r["verdict"] == "Good"),
+               "total": len(rows)}
+    return {"rows": rows, "summary": summary}
+
+
 def read_usage(folder, days=30):
     """The usage-<PC>.json files the agent writes (2.5.0): per-PC app table (CPU/RAM/time) + browser history
     (full URLs + times). Rakesh, 9 Dec: full history for root-cause (hang/CPU/RAM) and productivity. Keeps only

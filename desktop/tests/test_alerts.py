@@ -72,6 +72,20 @@ class Log(unittest.TestCase):
         with open(htmlp, encoding="utf-8") as f:
             self.assertIn("<ol>", f.read())
 
+    def test_acknowledged_alert_is_not_reopened(self):
+        # 11 Dec (Rakesh: the disk-wear alert kept coming back after chkdsk/DISM, which cannot cure physical wear).
+        # An ACKNOWLEDGED alert (a worn disk being replaced) must stay acknowledged when the agent re-detects it -
+        # never reopened - and must drop out of the open list so it stops nagging.
+        log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "alerts.json"))
+        t = "STORE: SSD life used 85%"
+        log.add("critical", t, "PC health", now=1000)
+        aid = log.items[0]["id"]
+        log.set_status({aid}, "acknowledged", "you")
+        log.add("critical", t, "PC health", now=5000)      # agent re-detects the same wear
+        self.assertEqual(log.get(aid)["status"], "acknowledged")   # NOT reopened
+        self.assertEqual(log.get(aid)["count"], 2)                 # still counted
+        self.assertEqual(len([x for x in log.recent() if x["status"] == "open"]), 0)
+
     def test_ids_unique_within_same_millisecond(self):
         # two different alerts created at the same instant must still get distinct ids, or the
         # alerts table (which uses the id as the row id) crashes with "Item ... already exists".

@@ -964,7 +964,15 @@ class AlertLog:
         with self.lock:
             for x in reversed(self.items[-400:]):
                 # the same problem again: count it on the existing row while that row is still OPEN (however
-                # long ago it started), or when it came back within the hour after being marked fixed
+                # long ago it started), or when it came back within the hour after being marked fixed.
+                # EXCEPTION: an ACKNOWLEDGED alert stays acknowledged and is NEVER reopened - this is for a real
+                # but unfixable-by-software problem the user has accepted and is acting on themselves, above all a
+                # worn-out SSD / failing disk (chkdsk/DISM can't cure physical wear - the disk must be replaced).
+                # Without this, the agent re-detects the wear every scan and the alert keeps coming back for ever
+                # even after the user says "I know, it's being replaced" (Rakesh, 11 Dec).
+                if x["text"] == text and x.get("status") == "acknowledged":
+                    x["last"], x["count"] = now, x.get("count", 1) + 1
+                    return x
                 if x["text"] == text and (x.get("status") == "open" or now - x["last"] < 3600):
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     if x.get("status") == "fixed":

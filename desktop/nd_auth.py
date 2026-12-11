@@ -36,6 +36,8 @@ NEEDS = {
     "update_all_agents": "admin",   # pushes software to every PC - admin only
     "agent_power": "admin",         # pause/resume monitoring on a PC or ALL - admin only (Rakesh, 11 Dec)
     "forget_pc": "admin",           # remove a stale/renamed PC's old records from the list - admin only
+    "disk_health": "operator",      # read every PC's disk health (for batch replacement) - operator data
+    "ack_alert": "operator",        # acknowledge a real-but-unfixable alert (worn disk being replaced)
     "account": "admin", "settings": "admin",
     # Productivity / screenshots from the phone (Rakesh, 11 Dec). The day timeline is operator-level data the IT
     # person reads; the screenshots and the screenshot password are sensitive, so admin (owner) only.

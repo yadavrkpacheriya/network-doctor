@@ -1,3 +1,22 @@
+## Network Doctor 8.19
+
+#### agent version 2.8.9
+
+### See every PC's disk health in one place, and stop the "disk wearing out" alert from nagging
+
+- **Disk health for all PCs, in one list.** New "Disk health (all PCs)" button — in the Computers tab and in the
+  mobile app — shows every PC's disk with a real health % (for an SSD, 100 minus the wear it has used), sorted
+  worst-first, each marked **Good / Watch / Replace**. So you can see at a glance which disks are worn and replace
+  them in one batch instead of chasing alerts one by one. (PCs appear here once they're on agent 2.8.9.)
+- **The "disk wearing out" alert can be acknowledged.** A worn-out SSD is physical wear — chkdsk, DISM and disk
+  repair fix the *file system*, they cannot cure worn flash cells, so that alert correctly keeps coming back until
+  the disk is replaced. You can now mark such a disk **"replacing — acknowledge"**: it stops repeating and drops
+  out of the "needs you" list, but stays on record. It is never auto-hidden, because a dying disk is a real risk.
+- **"Fix all" on the phone** now matches the PC app: it clears everything without solid proof of a breach or virus
+  and keeps only genuine threats and real hardware faults.
+
+---
+
 ## Network Doctor 8.18 (PC agent 2.8.8)
 
 - **Real PC problems now repair themselves.** When an office PC reports a disk or SSD error, or malware / a rogue

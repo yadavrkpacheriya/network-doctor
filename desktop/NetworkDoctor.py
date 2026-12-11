@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.18"
+VERSION = "8.19"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -988,6 +988,36 @@ class App(tk.Tk):
         txt = (str(alert.get("text", "")) + " " + str((explained or {}).get("detail", "")))
         return bool(self._HW_PROBLEM_RE.search(txt))
 
+    def _fix_all_phone(self):
+        """The phone 'Fix all' - same rule as the desktop button: hold only a genuine breach/virus (solid proof) or
+        a real hardware fault; close everything else. An already-acknowledged alert (a worn disk being replaced) is
+        left alone, not reopened or recounted."""
+        import nd_pchealth as _PH
+        open_alerts = [x for x in self.alert_log.recent(1000) if x.get("status") == "open"]
+        false_closed = fixed = needs_you = 0
+        for x in open_alerts:
+            try:
+                r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
+                kind = r.get("kind", "")
+                verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict", "")
+                if verdict == "genuine" or self._is_real_hardware_problem(x, r):
+                    needs_you += 1
+                    continue
+                if kind in AL.AUTO_SAFE and any(f.get("where") == "router" for f in r.get("auto", [])) \
+                        and self.router_client(ask=False) is not None:
+                    x["count"] = max(x.get("count", 1), 99)
+                    self._auto_fix(x)
+                    fixed += 1
+                    continue
+                self.alert_log.set_status([x["id"]], "fixed", by="Fix all (phone - no breach/virus proof)")
+                false_closed += 1
+            except Exception:  # noqa: BLE001
+                needs_you += 1
+        self.alert_log.save()
+        self._refresh_alerts()
+        return {"ok": True, "message": "Fixed %d, cleared %d, %d need you (a real breach or a failing disk)." %
+                (fixed, false_closed, needs_you)}
+
     def _is_bare_beacon(self, kind, alert, explained):
         """A beacon/phone-home alert that names only an outside ADDRESS - no program (.exe), no bad-score / named-bad
         marker. These are the storm; a beacon with a program or a confirmed marker is a real lead and is left alone."""
@@ -1548,6 +1578,8 @@ class App(tk.Tk):
                    command=self._backup_all).pack(side="left", padx=(6, 0))
         ttk.Button(top, text="Restore files",
                    command=self._restore_rescued).pack(side="left", padx=(6, 0))
+        ttk.Button(top, text="Disk health (all PCs)",
+                   command=self._disk_health_window).pack(side="left", padx=(6, 0))
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
         pv = ttk.PanedWindow(f, orient="vertical")
@@ -2281,6 +2313,54 @@ class App(tk.Tk):
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _disk_health_window(self):
+        """Every PC's disk health in one table, worst first, so worn disks can be replaced in one batch
+        (Rakesh, 11 Dec). SSD health % = 100 - life used; physical wear is NOT software-fixable - a Replace row
+        means back up and swap the disk. Read-only."""
+        import tkinter as tk
+        from tkinter import ttk
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            rep = EP.disk_health(folder)
+        except Exception as e:  # noqa: BLE001
+            from tkinter import messagebox
+            messagebox.showerror(APP, "Could not read disk health: %s" % e)
+            return
+        rows, s = rep.get("rows", []), rep.get("summary", {})
+        w = tk.Toplevel(self)
+        w.title("Disk health - all PCs")
+        w.geometry("820x480")
+        head = ("%d disk(s): %d to REPLACE, %d to watch, %d good. "
+                "Physical SSD wear cannot be fixed by software - a 'Replace' disk must be swapped (back up first). "
+                "PCs on an older agent appear once they update to 2.8.7+.") % (
+                s.get("total", 0), s.get("replace", 0), s.get("watch", 0), s.get("good", 0))
+        ttk.Label(w, text=head, wraplength=790, foreground="#334155").pack(anchor="w", padx=10, pady=(10, 6))
+        cols = ("pc", "disk", "media", "size", "health", "detail", "verdict")
+        tv = ttk.Treeview(w, columns=cols, show="headings", height=16)
+        for c, t, wd in (("pc", "PC", 130), ("disk", "Disk", 180), ("media", "Type", 60),
+                         ("size", "Size", 70), ("health", "Health", 70), ("detail", "Detail", 200),
+                         ("verdict", "Action", 80)):
+            tv.heading(c, text=t); tv.column(c, width=wd, anchor="w")
+        for tag, col in (("Replace", "#fee2e2"), ("Watch", "#fef9c3"), ("Good", "#dcfce7")):
+            tv.tag_configure(tag, background=col)
+        for r in rows:
+            hp = r.get("health_pct")
+            detail = []
+            if r.get("wear") not in (None, ""):
+                detail.append("life used %s%%" % r.get("wear"))
+            if r.get("read_errors") not in (None, "", 0):
+                detail.append("%s unreadable sector(s)" % r.get("read_errors"))
+            if r.get("smart") and r.get("smart") != "Healthy":
+                detail.append("SMART: %s" % r.get("smart"))
+            tv.insert("", "end", values=(r.get("pc", ""), r.get("name", ""), r.get("media", ""),
+                      ("%s GB" % r.get("size_gb")) if r.get("size_gb") else "",
+                      ("%s%%" % hp) if hp is not None else "-", ", ".join(detail) or "healthy",
+                      r.get("verdict", "")), tags=(r.get("verdict", ""),))
+        tv.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        if not rows:
+            ttk.Label(w, text="No disk health reported yet. PCs send it once they are on agent 2.8.7 or newer "
+                              "(press 'Update agents only').", foreground="#64748b", wraplength=790).pack(padx=10, pady=4)
 
     def _livepcs_forget(self, pc):
         """Remove a stale (renamed / reset / retired) PC's old records from the list. Confirms first (it deletes
@@ -9520,6 +9600,20 @@ class App(tk.Tk):
             self.queue_agent_want(pc, want_off, False)
             return {"ok": True, "message": "%s monitoring on %s (within ~60s). It stays installed; resume anytime." %
                     (verb, pc)}
+        if name == "disk_health":
+            # Every PC's disk health in one list, worst first, so worn disks can be replaced in a batch (Rakesh,
+            # 11 Dec). Read-only; needs the PCs to be on agent 2.8.7+ (which reports per-disk health).
+            try:
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                return dict(EP.disk_health(folder), ok=True)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "message": str(e)}
+        if name == "ack_alert":
+            # Acknowledge a real but software-unfixable alert (a worn disk being replaced) so it stops re-nagging.
+            self.alert_log.set_status({str(a.get("id"))}, "acknowledged", "acknowledged on the phone")
+            self.alert_log.save()
+            self._refresh_alerts()
+            return {"ok": True, "message": "Acknowledged - it won't keep alerting."}
         if name == "forget_pc":
             # Remove a stale PC's old report files so it stops showing in the list - for a PC that was renamed,
             # reset or retired (Rakesh, 11 Dec: reset RAHUL's PC and renamed it, old name still shows). Only
@@ -9607,38 +9701,20 @@ class App(tk.Tk):
                                            "version within a couple of minutes, and self-update by themselves "
                                            "from here on." % len(targets)}
         if name == "alert_status":
-            self.alert_log.set_status({str(a.get("id"))}, "fixed" if a.get("status") == "fixed" else "open",
-                                      "marked on the phone")
+            st = a.get("status")
+            # "acknowledged" = a real but software-unfixable problem the user accepts and is acting on (above all a
+            # worn-out SSD being replaced): it stays on record but stops re-nagging and is not reopened by the agent
+            # re-detecting it (Rakesh, 11 Dec: the disk-wear alert kept coming back after chkdsk/DISM, which cannot
+            # cure physical wear).
+            new = "acknowledged" if st == "acknowledged" else ("fixed" if st == "fixed" else "open")
+            self.alert_log.set_status({str(a.get("id"))}, new, "marked on the phone")
             self.alert_log.save()
             self._refresh_alerts()
-            return {"ok": True, "message": "Alert updated"}
+            return {"ok": True, "message": "Disk marked for replacement - it won't keep alerting." if new == "acknowledged" else "Alert updated"}
         if name == "fix_all":
-            # Fix all open alerts from the phone (Rakesh, 10 Dec): same logic as the desktop 'Fix all' - auto-fix
-            # the safe ones, close the false alarms, leave the real ones for a person.
-            import nd_pchealth as _PH
-            open_alerts = [x for x in self.alert_log.recent(1000) if x.get("status") == "open"]
-            false_closed = fixed = needs_you = 0
-            for x in open_alerts:
-                try:
-                    r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
-                    kind = r.get("kind", "")
-                    if _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict") == "likely_false":
-                        self.alert_log.set_status([x["id"]], "fixed", by="Fix all (phone)")
-                        false_closed += 1
-                        continue
-                    if kind in AL.AUTO_SAFE and any(f.get("where") == "router" for f in r.get("auto", [])) \
-                            and self.router_client(ask=False) is not None:
-                        x["count"] = max(x.get("count", 1), 99)
-                        self._auto_fix(x)
-                        fixed += 1
-                        continue
-                    needs_you += 1
-                except Exception:  # noqa: BLE001
-                    needs_you += 1
-            self.alert_log.save()
-            self._refresh_alerts()
-            return {"ok": True, "message": "Fixed %d, closed %d false alarm(s), %d need you." %
-                    (fixed, false_closed, needs_you)}
+            # Fix all open alerts from the phone - SAME rule as the desktop 'Fix all' (Rakesh, 11 Dec): clear
+            # everything without solid proof of a breach/virus, keep only genuine threats and real hardware faults.
+            return self._fix_all_phone()
         if name == "alert_fix":
             x = self.alert_log.get(str(a.get("id")))
             if not x:
