@@ -41,6 +41,7 @@ import nd_auth as AU
 import nd_defense as DF
 import nd_arpblock as AB
 import nd_autofix as AF
+import nd_pcautofix as PAF
 import nd_brain as BR
 import nd_brainpack as BP
 import nd_ipfix as IPFIX
@@ -83,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.09"
+VERSION = "8.10"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1064,6 +1065,87 @@ class App(tk.Tk):
                 self.alert_log.save()
                 self.q.put(("call", self._refresh_alerts))
         except Exception:  # noqa: BLE001 - a background mop-up must never crash the tick
+            pass
+
+    def _auto_sweep_and_fix(self):
+        """The 5-minute sweep: close false alarms, then repair the real PC problems the app used to only report."""
+        self._auto_close_false()
+        self._auto_pc_fix()
+
+    def _auto_pc_fix(self):
+        """Repair real PC problems on their own (Rakesh, 11 Dec: "fix many issues which are showing but not auto
+        fixing like SSD errors, malware found"). A disk/SSD error queues the agent's no-delete disk repair and a
+        malware/rogue/breach alert queues the security clean (see nd_pcautofix for exactly what each does and
+        why the disruptive repairs stay one-press). Once per PC per repair per day, every run logged to
+        pc-autofix-log.jsonl, and the agent's own result is written back onto the alert. Settings key
+        auto_pc_fix = false turns it off. Worker thread; never raises."""
+        try:
+            cfg = self._settings()
+            if cfg.get("auto_pc_fix") is False:
+                return
+            now = time.time()
+            hist = cfg.setdefault("pc_autofix_hist", {})
+            pending = cfg.setdefault("pc_autofix_pending", {})
+            changed = False
+            # 1. read back results of repairs already queued
+            if pending:
+                try:
+                    folder = EP.default_dirs(cfg.get("endpoint_dir") or "")
+                    rows = EP.read_health(folder, since_days=3)
+                except Exception:  # noqa: BLE001
+                    rows = []
+                for aid, (ok, detail) in PAF.match_results(pending, rows).items():
+                    x = self.alert_log.get(aid)
+                    pending.pop(aid, None)
+                    changed = True
+                    if not x:
+                        continue
+                    x["autofix"] = (PAF.DONE if ok else "failed: ") + detail[:200]
+                    if ok and x.get("status") == "open":
+                        self.alert_log.set_status([aid], "fixed", by="auto-repaired on the PC: " + detail[:160])
+                for aid, p in list(pending.items()):        # agent never answered in 2 days -> let it retry
+                    if now - float(p.get("t") or 0) > 2 * 86400:
+                        pending.pop(aid, None)
+                        x = self.alert_log.get(aid)
+                        if x and str(x.get("autofix") or "").startswith(PAF.TRYING):
+                            x["autofix"] = ""
+                        changed = True
+            # 2. queue new repairs
+            import nd_pchealth as _PH
+            open_alerts = [x for x in self.alert_log.recent(3000) if x.get("status") == "open"]
+            memo = {}
+
+            def kind_of(a):
+                if a["id"] not in memo:
+                    memo[a["id"]] = AL.explain(a["text"], a.get("sev", "warning"), self.lip, self.gw,
+                                               self.net).get("kind", "")
+                return memo[a["id"]]
+
+            def verdict_of(a):
+                return _PH.judge_alert(kind_of(a), a.get("ip", ""), a["text"]).get("verdict", "")
+
+            log = PAF.default_log_path(core.DATA_DIR)
+            for item in PAF.plan(open_alerts, kind_of, verdict_of, self._ISSUE_FIX, hist, now=now):
+                try:
+                    self.queue_agent_want(item["pc"], item["job"], True)
+                except Exception:  # noqa: BLE001
+                    continue
+                hist["%s|%s" % (item["pc"].upper(), item["job"])] = now
+                note = PAF.trying_note(item, now)
+                for aid in item["ids"]:
+                    x = self.alert_log.get(aid)
+                    if x:
+                        x["autofix"] = note
+                    pending[aid] = {"pc": item["pc"], "job": item["job"], "t": now}
+                PAF.log_line(log, item, now)
+                changed = True
+            for k in [k for k, t in hist.items() if now - float(t or 0) > 7 * 86400]:
+                hist.pop(k, None)                       # keep the history small
+            if changed:
+                self.alert_log.save()
+                self._save_settings()
+                self.q.put(("call", self._refresh_alerts))
+        except Exception:  # noqa: BLE001 - a background repair pass must never crash the tick
             pass
 
     def _secure_private_records(self):
@@ -4795,7 +4877,7 @@ class App(tk.Tk):
                 threading.Thread(target=self._pchealth_check, daemon=True).start()
             if time.time() - getattr(self, "_falsesweep_t", 0) > 300:  # every 5 min: auto-close alerts the app can
                 self._falsesweep_t = time.time()                       # see are false alarms, so the list only ever
-                threading.Thread(target=self._auto_close_false, daemon=True).start()  # holds REAL issues (Rakesh 11Dec)
+                threading.Thread(target=self._auto_sweep_and_fix, daemon=True).start()  # holds REAL issues (Rakesh 11Dec)
             if time.time() - getattr(self, "_privsweep_t", 0) > 300:   # every 5 min: move screenshots + monitoring
                 self._privsweep_t = time.time()                        # logs into the owner-only private folder
                 threading.Thread(target=self._secure_private_records, daemon=True).start()
@@ -10212,8 +10294,12 @@ class App(tk.Tk):
                            "fix": x["fix"], "status": x.get("status", ""), "count": x.get("count", 1),
                            "kind": r["kind"],                         # so the phone can group/filter by type
                            "verdict": verdict,                        # genuine / likely_false / check - for the phone's real-only view
-                           "autofix": x.get("autofix", ""),           # "", "trying", "done" - brain handling state
-                           "auto_note": x.get("auto_note", ""),       # e.g. "needs a router login to self-fix"
+                           # "", "trying", "done" - handling state; an automatic PC repair stores "trying: <what>" /
+                           # "done: <what>", so the phone gets the plain state word plus the note to show
+                           "autofix": PAF.autofix_state(x.get("autofix", "")),
+                           # e.g. "needs a router login to self-fix", or what an automatic PC repair did
+                           "auto_note": x.get("auto_note", "") or (
+                               x.get("autofix", "") if ": " in str(x.get("autofix", "")) else ""),
                            "auto_safe": r["kind"] in AL.AUTO_SAFE,    # the brain CAN auto-fix this kind
                            "pc": pc_name,                             # which office PC this alert is about
                            "pc_job": pc_job or "",                    # the agent job that fixes this kind on that PC
