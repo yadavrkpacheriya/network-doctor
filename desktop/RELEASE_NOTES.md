@@ -1,3 +1,23 @@
+## Network Doctor 8.41
+
+#### agent version 2.9.11
+
+### Download guard - risky downloads are blocked like a firewall/antivirus
+
+Each PC's agent now watches the Downloads folder for dangerous files - a known malware/unwanted-software name, a file
+the office has confirmed bad before, an unsigned script (.scr/.js/.vbs/.bat and the like), or a fake double extension
+such as invoice.pdf.exe. What happens next depends on who downloaded it:
+
+- **A silent / automatic download (nobody at the PC)** - a drive-by or something that downloaded itself - is
+  **quarantined on the spot** (moved aside, undoable).
+- **A download the user chose** is **flagged, not deleted** - it shows as a "risky download" alert so you can check
+  with the user and decide. In that PC's window, **Downloads > Approve** keeps it (and stops re-flagging), or
+  **Remove** quarantines it.
+
+A flagged download stays in the list until you decide - it's never auto-closed.
+
+---
+
 ## Network Doctor 8.40
 
 #### agent version 2.9.10

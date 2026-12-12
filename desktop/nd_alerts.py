@@ -858,6 +858,17 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "If it says 'calling an unknown address', use Quarantine; otherwise it is almost certainly a "
                      "normal app and can be ignored."],
                     app=("Open this PC", "livepcs"))
+    if "risky" in low and "download" in low or "disguised with a fake double extension" in low \
+            or ("downloaded this and it looks risky" in low):
+        return _fix(1, "risky_download", t[:80],
+                    "A file in this PC's Downloads looks dangerous (a known-bad name, an unsigned script, or a fake "
+                    "double extension). Auto/silent downloads with nobody at the PC are quarantined on their own; a "
+                    "file the user chose is flagged so you can decide with them.",
+                    "Open Computers > this PC. Check with the user whether they meant to download it: keep it "
+                    "(Approve) or remove it. If in doubt, remove it - it goes to quarantine and can be undone.",
+                    ["Ask the user if they downloaded this on purpose and trust the source.",
+                     "Trusted: Approve (it won't be flagged again). Not sure / not wanted: Remove (quarantined)."],
+                    app=("Open this PC", "livepcs"))
     if "this pc is crashing" in low or "blue screen" in low:
         return _fix(2, "crashes", t[:80],
                     "Unexpected restarts. If they were power cuts (common here - the router isn't on a UPS) the PC "

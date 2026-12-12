@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.10"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.11"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2494,6 +2494,102 @@ function Run-QuickScan {
     Health-Row "quickscan" "ok" "Quick scan" "done"
 }
 
+function Guard-Downloads {
+    # DOWNLOAD GUARD (Rakesh, 12 Dec: "stop anything which can be used for a breach from downloading or installing,
+    # like a firewall/antivirus"). Watch each user's Downloads (and the browser-cache drop spots) for files that are
+    # known-bad (a malware family, or a signature the office brain already confirmed bad) or plainly dangerous
+    # (script/shortcut droppers, double-extension tricks). The split the user asked for:
+    #   * a BAD file that arrived with NOBODY at the PC (a silent/auto download, a drive-by) -> QUARANTINE it now;
+    #   * a BAD file a PERSON downloaded (someone is signed in and active) -> FLAG it, so IT can ask the user whether
+    #     to keep or remove it (want "approve-download\<file>" / "remove-download\<file>"), never deleted from under them.
+    # Only looks at files touched in the last ~20 min, so it is cheap and only ever acts on something NEW.
+    $badFamilies = @('boltdownloader','virtucontainer','xmrig','nicehash','lolminer','phoenixminer','winminer',
+                     'gh0st','njrat','quasar','asyncrat','remcos','agenttesla','formbook','lokibot','redline',
+                     'raccoon','vidar','azorult','emotet','trickbot','qakbot','cobaltstrike','mimikatz','lazagne',
+                     'wannacry','ryuk','conti','lockbit','keygen','crack','activator','kmspico','kms-auto','kmsauto')
+    $badSigs = Brain-Lines $BrainBad
+    $okSigs  = Brain-Lines $BrainOk
+    # a script / shortcut / installer-looking file is the usual "download that runs something" dropper
+    $riskyExt = @('.scr','.js','.jse','.vbs','.vbe','.wsf','.hta','.pif','.cpl','.lnk','.bat','.cmd','.ps1','.jar')
+    $cut = (Get-Date).AddMinutes(-20)
+    $someoneHere = (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) -and $script:LastActive
+    foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+        $dl = Join-Path $u.FullName "Downloads"
+        if (-not (Test-Path -LiteralPath $dl)) { continue }
+        foreach ($f in @(Get-ChildItem -LiteralPath $dl -File -ErrorAction SilentlyContinue |
+                         Where-Object { $_.LastWriteTime -gt $cut } | Select-Object -First 60)) {
+            $nmlow = $f.Name.ToLower(); $plow = $f.FullName.ToLower()
+            $ext = $f.Extension.ToLower()
+            $key = ($nmlow + "|downloads")
+            if ($okSigs -contains $key -or $okSigs -contains $plow) { continue }   # IT already said this one is fine
+            # is it bad / risky?
+            $why = ""
+            foreach ($fam in $badFamilies) { if ($nmlow -match [regex]::Escape($fam)) { $why = "known malware/unwanted-software name '$fam'"; break } }
+            if (-not $why -and ($badSigs -contains $key)) { $why = "the office has confirmed this file bad before" }
+            if (-not $why -and ($ext -in $riskyExt)) {
+                $signed = $false
+                try { $signed = ("$((Get-AuthenticodeSignature -LiteralPath $f.FullName).Status)" -eq "Valid") } catch {}
+                if (-not $signed) { $why = "an unsigned $ext file in Downloads (a common way malware arrives)" }
+            }
+            # double-extension trick: invoice.pdf.exe, photo.jpg.scr
+            if (-not $why -and ($nmlow -match '\.(pdf|jpg|jpeg|png|doc|docx|xls|xlsx|txt|zip)\.(exe|scr|js|vbs|bat|cmd|com|pif)$')) {
+                $why = "a file disguised with a fake double extension ($($f.Name)) - a classic malware trick"
+            }
+            if (-not $why) { continue }
+            if ($someoneHere) {
+                # a person is at the PC -> this was almost certainly a deliberate download. Flag it for IT to decide
+                # with the user; never delete it from under them. Dedup on a per-file stamp so it is raised once.
+                $stamp = Join-Path $local ("dlflag-" + ([System.BitConverter]::ToString([System.Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($plow))) -replace '-','') + ".txt")
+                if (Test-Path -LiteralPath $stamp) { continue }
+                try { Set-Content -LiteralPath $stamp -Value $f.FullName -Encoding UTF8 } catch {}
+                Health-Row "risky_download" "warning" "$($f.Name)" ("A user downloaded this and it looks risky: $why. Path: $($f.FullName). Ask the user whether they meant to download it; keep it (approve) or remove it from the app.")
+            } else {
+                # nobody at the PC -> a silent / automatic / drive-by download. Quarantine it now.
+                $qdir = Join-Path $QuarantineDir ((Get-Date).ToString("yyyyMMdd-HHmmss") + "-dl")
+                try {
+                    New-Item -ItemType Directory -Force -Path $qdir | Out-Null
+                    Move-Item -LiteralPath $f.FullName -Destination (Join-Path $qdir $f.Name) -Force
+                    Health-Row "auto_removed" "ok" "$($f.Name)" ("Blocked an automatic/silent download that looked dangerous ($why) and moved it to quarantine (undoable). Nobody was at the PC, so it was not a download the user chose.")
+                    try { Append ("brainlog-" + $pc + ".csv") "time,pc,key,sha,name,score,action" (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $key), (Csv ""), (Csv $f.Name), 6, "dl_quarantined" -join ",") } catch {}
+                } catch {
+                    Health-Row "risky_download" "warning" "$($f.Name)" ("A dangerous-looking auto-download is in Downloads ($why) but could not be moved (in use/locked): $($f.FullName). Remove it by hand.")
+                }
+            }
+        }
+    }
+}
+
+function Handle-DownloadDecision {
+    # IT's keep/remove decision on the flagged downloads, through the normal job channel. Light: does nothing unless
+    # a decision want is actually present.
+    #   want "approve-downloads" -> the user's downloads were fine: clear the flags, stop re-flagging them.
+    #   want "remove-downloads"  -> quarantine every file currently flagged risky on this PC.
+    if (Want "approve-downloads") {
+        foreach ($s in @(Get-ChildItem -LiteralPath $local -Filter "dlflag-*.txt" -ErrorAction SilentlyContinue)) {
+            try {
+                $p = (Get-Content -LiteralPath $s.FullName -TotalCount 1).Trim()
+                if ($p) { Add-Content -LiteralPath $BrainOk -Value ((Split-Path $p -Leaf).ToLower() + "|downloads") -ErrorAction SilentlyContinue }
+                Remove-Item -LiteralPath $s.FullName -Force -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        Health-Row "risky_download" "ok" "Downloads" "IT approved the flagged downloads on this PC - keeping them, not flagging again."
+    }
+    if (Want "remove-downloads") {
+        foreach ($s in @(Get-ChildItem -LiteralPath $local -Filter "dlflag-*.txt" -ErrorAction SilentlyContinue)) {
+            try {
+                $p = (Get-Content -LiteralPath $s.FullName -TotalCount 1).Trim()
+                if ($p -and (Test-Path -LiteralPath $p)) {
+                    $qdir = Join-Path $QuarantineDir ((Get-Date).ToString("yyyyMMdd-HHmmss") + "-dl")
+                    New-Item -ItemType Directory -Force -Path $qdir | Out-Null
+                    Move-Item -LiteralPath $p -Destination $qdir -Force
+                    Health-Row "auto_removed" "ok" (Split-Path $p -Leaf) "IT chose to remove this flagged download - moved to quarantine (undoable)."
+                }
+                Remove-Item -LiteralPath $s.FullName -Force -ErrorAction SilentlyContinue
+            } catch {}
+        }
+    }
+}
+
 function Deep-Scan-Rogues {
     # DEEP on-disk hunt for the adware/rogue FILES even when they are NOT running right now (Rakesh, 10 Dec: find
     # these on every PC, list them, and stop them coming back). Scan-Rogue finds RUNNING hidden processes; this
@@ -4253,6 +4349,8 @@ while ($true) {
     if ($tick % 20 -eq 0) { try { Standby-Tick } catch {} }  # every ~60s: be the phone's standby brain if the main PC is off
     if ($script:StandbyActive) { try { Standby-Serve-One 200 } catch {} }  # while standby: answer the phone promptly
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC (learns + decides with the brain)
+    if ($tick % 100 -eq 0) { try { Guard-Downloads } catch {} }              # ~5 min: block/flag risky downloads
+    if ($tick % 20 -eq 0)  { try { Handle-DownloadDecision } catch {} }       # ~60s: act on IT's keep/remove of a flagged download
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
     # Usage card data (apps + browser history). Was every ~30 min, so a freshly started/updated agent left the

@@ -458,3 +458,27 @@ class PauseResume(unittest.TestCase):
         pr = self.a[self.a.index("function Pause-Resume"):self.a.index("function Read-ChromeHistory")]
         for destructive in ("Do-Uninstall", "Remove-Item -LiteralPath $DST", "schtasks /Delete"):
             self.assertNotIn(destructive, pr, "pausing must never uninstall or tear down the agent")
+
+
+class DownloadGuard(unittest.TestCase):
+    """Rakesh, 12 Dec: stop risky downloads like a firewall/antivirus - auto/silent bad downloads are quarantined,
+    a download the user chose is flagged so IT can keep or remove it with them."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_guard_exists_and_is_scheduled(self):
+        self.assertIn("function Guard-Downloads", self.a)
+        self.assertIn("Guard-Downloads", self.a[self.a.index("while ($true)"):] if "while ($true)" in self.a else self.a)
+
+    def test_auto_download_quarantined_user_download_flagged(self):
+        fn = self.a[self.a.index("function Guard-Downloads"):self.a.index("function Handle-DownloadDecision")]
+        self.assertIn("$someoneHere", fn)                 # splits auto vs user download
+        self.assertIn('Health-Row "risky_download" "warning"', fn)   # user download -> flag
+        self.assertIn("Move-Item", fn)                    # auto download -> quarantine
+        self.assertIn("double extension", fn)             # catches invoice.pdf.exe tricks
+
+    def test_keep_remove_decision_handled(self):
+        fn = self.a[self.a.index("function Handle-DownloadDecision"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        self.assertIn('Want "approve-downloads"', fn)
+        self.assertIn('Want "remove-downloads"', fn)

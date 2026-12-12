@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.40"
+VERSION = "8.41"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1089,9 +1089,9 @@ class App(tk.Tk):
                     # false alarm, "check" = an unrecognised program with NO proof it is bad, e.g. wps.exe /
                     # promecefpluginhost.exe / photolaunch.exe "hiding") is NOT solid proof, so Fix all clears it
                     # instead of handing 72 back. Only "genuine" is held for the user to decide (Quarantine/clean).
-                    if verdict == "genuine" or self._is_real_hardware_problem(x, r):
-                        needs_you += 1          # a real breach/virus with proof, or a real hardware fault (failing
-                        continue                # disk, corrupt FS, memory error) - only these are kept for a person
+                    if verdict == "genuine" or self._is_real_hardware_problem(x, r) or kind == "risky_download":
+                        needs_you += 1          # a real breach/virus with proof, a real hardware fault (failing disk,
+                        continue                # corrupt FS, memory error), or a flagged download awaiting keep/remove
                     # 1) has a safe auto-fix (e.g. a router guard) -> apply it now (bypass the repeat threshold)
                     has_safe = kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))
                     if has_safe and self.router_client(ask=False) is not None:
@@ -1167,6 +1167,10 @@ class App(tk.Tk):
                 # (confirmed-bad, high score, calling an unknown address, hidden/encoded code); a "genuine" alert is
                 # NEVER auto-closed - it waits for the user. Everything else (likely_false, or an unconfirmed
                 # "check" lead like wps.exe/photolaunch.exe "hiding") has no proof, so it is closed here too.
+                # A flagged risky DOWNLOAD must never be auto-closed: it is waiting for IT to keep/remove it with the
+                # user (Rakesh, 12 Dec). Leave it open like a genuine finding.
+                if (r.get("kind", "") or "") == "risky_download":
+                    continue
                 if v and v != "genuine" and not self._is_real_hardware_problem(x, r):
                     env_beacon = beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r)
                     why = ("fleet-wide phone-home storm (environmental)" if env_beacon
@@ -2222,6 +2226,8 @@ class App(tk.Tk):
                                ("Blue-screen repair", "fix-crash")))
         _group("Disk", (("Free & check disk", "fix-disk"),))
         _group("Security", (("Clean threats", "fix-security"), ("Undo security", "undo-security")))
+        _group("Downloads", (("Approve flagged downloads", "approve-downloads"),
+                             ("Remove flagged downloads", "remove-downloads")))
         sg = ttk.Frame(fx); sg.pack(anchor="w", fill="x", pady=(2, 2))
         ttk.Label(sg, text="Scan", width=12, foreground="#64748b",
                   font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
