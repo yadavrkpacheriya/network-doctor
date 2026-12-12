@@ -1915,7 +1915,8 @@ class LivePcsTab extends StatelessWidget {
                 final disc = (s['disconnected'] is Map) ? s['disconnected'] as Map : const {};
                 final ddev = _ms(disc['devices']);
                 final dpcs = (disc['pcs'] is List) ? (disc['pcs'] as List) : const [];
-                if (ddev.isEmpty && dpcs.isEmpty) return const SizedBox.shrink();
+                final appeared = _ms(disc['appeared']);
+                if (ddev.isEmpty && dpcs.isEmpty && appeared.isEmpty) return const SizedBox.shrink();
                 final parts = <String>[];
                 if (ddev.isNotEmpty) {
                   parts.add('${ddev.length} important device(s) offline:\n' +
@@ -1928,7 +1929,7 @@ class LivePcsTab extends StatelessWidget {
                 if (dpcs.isNotEmpty) {
                   parts.add('${dpcs.length} PC(s) not reporting: ' + dpcs.take(8).join(', '));
                 }
-                return Container(
+                final amber = parts.isEmpty ? null : Container(
                   margin: const EdgeInsets.only(top: 6),
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(color: Colors.amber.shade100, borderRadius: BorderRadius.circular(6)),
@@ -1939,6 +1940,20 @@ class LivePcsTab extends StatelessWidget {
                         style: TextStyle(color: Colors.amber.shade900, fontSize: 12.5))),
                   ]),
                 );
+                // new / returned important devices this week (green) - so a rising count is explained
+                final green = appeared.isEmpty ? null : Container(
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(6)),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(Icons.fiber_new, size: 18, color: Colors.green.shade900),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text('New on the network:\n' +
+                        appeared.take(8).map((d) => '• ${d['name'] ?? d['ip'] ?? '?'} (${d['since'] ?? ''})').join('\n'),
+                        style: TextStyle(color: Colors.green.shade900, fontSize: 12.5))),
+                  ]),
+                );
+                return Column(children: [if (amber != null) amber, if (green != null) green]);
               }),
               if (oldCount > 0)
                 Padding(

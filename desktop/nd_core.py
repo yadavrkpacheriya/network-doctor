@@ -1093,6 +1093,30 @@ def disconnected_important(devices):
     return out
 
 
+def recently_appeared_important(devices):
+    """Important devices (camera/NVR/router/switch/printer/biometric) that are ONLINE now and are NEW this week
+    (first seen recently - carries a 'recent' mark), so when the count goes up the user can see WHICH camera is new
+    instead of counting manually (Rakesh, 12 Dec: "43 cameras again, where is the new one"). Returns
+    [{name, ip, mac, kind, since}], newest first. Pure/read-only; never raises."""
+    out = []
+    for d in devices or []:
+        try:
+            if not d.get("online"):
+                continue
+            recent = str(d.get("recent") or "")
+            if not recent:                       # only devices flagged new this week
+                continue
+            cat = str(d.get("category") or d.get("prev_cat") or "")
+            if not any(c in cat for c in IMPORTANT_CATS):
+                continue
+            out.append({"name": d.get("name") or d.get("ip") or (d.get("mac") or ""), "ip": d.get("ip") or "",
+                        "mac": d.get("mac") or "", "kind": cat, "since": recent})
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda r: r.get("since") or "", reverse=True)
+    return out
+
+
 def resolve_ips(ips, router_arp, ping):
     """A device can show two IPs after a DHCP change: the live one AND an old one the router still holds in its
     ARP / lease table. Returns (live_ips_set, stale_ips_sorted_list). A stale IP is one ONLY the router knows

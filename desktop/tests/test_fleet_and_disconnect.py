@@ -108,3 +108,33 @@ class DisconnectedReason(unittest.TestCase):
     def test_reason_is_shown_and_sent_to_phone(self):
         self.assertIn("self._disconnected_reason(", APP)        # used by the PC banner
         self.assertIn('"reason": d.get("reason"', APP)          # and sent in the phone snapshot
+
+
+class RecentlyAppeared(unittest.TestCase):
+    """Rakesh, 12 Dec: "43 cameras again, where is the new one" - show which important device newly appeared."""
+    def test_new_important_device_is_listed(self):
+        devs = [
+            {"name": "New Cam", "ip": "192.168.0.160", "mac": "00:11:22:00:00:AA", "online": True,
+             "category": C.CAT_CAM, "recent": "new since 12-Dec 15:20"},
+            {"name": "Old Cam", "ip": "192.168.0.161", "mac": "00:11:22:00:00:BB", "online": True,
+             "category": C.CAT_CAM, "recent": ""},
+        ]
+        out = C.recently_appeared_important(devs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["name"], "New Cam")
+        self.assertIn("new since", out[0]["since"])
+
+    def test_new_phone_is_not_listed(self):
+        devs = [{"name": "New Phone", "ip": "192.168.0.90", "mac": "7A:11:22:33:44:55", "online": True,
+                 "category": C.CAT_PHONE, "recent": "new since 12-Dec 15:21"}]
+        self.assertEqual(C.recently_appeared_important(devs), [])
+
+    def test_offline_new_device_is_not_listed_here(self):
+        devs = [{"name": "New Cam", "ip": "192.168.0.160", "mac": "00:11:22:00:00:AA", "online": False,
+                 "category": C.CAT_CAM, "recent": "new since 12-Dec 15:20"}]
+        self.assertEqual(C.recently_appeared_important(devs), [])
+
+    def test_appeared_shown_and_sent_to_phone(self):
+        self.assertIn("recently_appeared_important", APP)
+        self.assertIn('"appeared": appeared', APP)
+        self.assertIn("new device(s) appeared", APP)

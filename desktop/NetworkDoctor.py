@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.48"
+VERSION = "8.49"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1835,6 +1835,16 @@ class App(tk.Tk):
                 names = ", ".join(("%s (%s)" % (d.get("name") or d.get("ip") or "?", d.get("reason", "")))
                                   for d in dev[:10])
                 parts.append("%d important device(s) offline: %s" % (len(dev), names))
+            # NEW important devices that appeared this week, so a rising count is explained (Rakesh, 12 Dec: "43
+            # cameras again, where is the new one"). Shows which camera/NVR/etc. is newly on the network.
+            try:
+                newdev = core.recently_appeared_important(list(self.devices))
+            except Exception:  # noqa: BLE001
+                newdev = []
+            if newdev:
+                nnames = ", ".join(("%s (%s)" % (d.get("name") or d.get("ip") or "?", d.get("since", "")))
+                                   for d in newdev[:10])
+                parts.append("%d new device(s) appeared: %s" % (len(newdev), nnames))
             # agent PCs that have gone stale (dropped off) - a renamed one is retired, not "disconnected"
             down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
             if down_pcs:
@@ -11146,7 +11156,12 @@ class App(tk.Tk):
                         for d in self._disconnected_reason(core.disconnected_important(list(self.devices)))]
             except Exception:  # noqa: BLE001
                 disc = []
-            snap["disconnected"] = {"devices": disc, "pcs": down_pcs}
+            try:
+                appeared = [{"name": d.get("name", ""), "ip": d.get("ip", ""), "kind": d.get("kind", ""),
+                             "since": d.get("since", "")} for d in core.recently_appeared_important(list(self.devices))]
+            except Exception:  # noqa: BLE001
+                appeared = []
+            snap["disconnected"] = {"devices": disc, "pcs": down_pcs, "appeared": appeared}
         except Exception:  # noqa: BLE001
             pass
         snap["livepcs"] = livepcs

@@ -1,3 +1,19 @@
+## Network Doctor 8.49
+
+#### agent version 2.9.12   ·   mobile 1.84.3
+
+### "New on the network" - see which camera/device just appeared
+
+The Disconnected list showed what dropped off; now its companion shows what's **newly arrived**. When an important
+device (camera, NVR, router, switch, printer) first appears this week, it's listed by name with when it was first
+seen - so when the camera count goes up, you can see exactly **which** one is new instead of counting manually.
+
+- On the PC: a "N new device(s) appeared: ..." line next to the Disconnected line.
+- On the phone: a green "New on the network" box.
+- Everyday phones/random devices aren't listed - only infrastructure that matters.
+
+---
+
 ## Network Doctor 8.48
 
 #### agent version 2.9.12   ·   mobile 1.84.2
