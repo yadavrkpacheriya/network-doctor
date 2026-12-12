@@ -36,6 +36,22 @@ class DisconnectedImportant(unittest.TestCase):
         devs = [self.d("NVR", "00:11:22:00:01:41", C.CAT_CAM, True)]
         self.assertEqual(C.disconnected_important(devs), [])
 
+    def test_offline_camera_with_randomized_mac_is_listed(self):
+        # Rakesh, 12 Dec: a camera (camerae1a1) went offline but had a randomized MAC and was CAT_OFF with its real
+        # kind only in a "was: ..." note - the old filter wrongly hid it. Real cameras here often use random MACs.
+        devs = [{"name": "camerae1a1", "ip": "192.168.0.28", "mac": "5A:5A:02:8C:D5:F2", "online": False,
+                 "category": C.CAT_OFF, "prev_cat": "", "notes": ["was: CCTV cameras / DVR / NVR"],
+                 "status": "OFFLINE 2+ days"}]
+        out = C.disconnected_important(devs)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["name"], "camerae1a1")
+        self.assertIn("CCTV", out[0]["kind"])          # the real kind is pulled from the "was:" note
+
+    def test_offline_phone_with_random_mac_still_ignored(self):
+        devs = [{"name": "Phone", "ip": "192.168.0.90", "mac": "7A:11:22:33:44:55", "online": False,
+                 "category": C.CAT_OFF, "prev_cat": C.CAT_PHONE, "notes": ["was: Phones / tablets"]}]
+        self.assertEqual(C.disconnected_important(devs), [])
+
 
 class FleetThreatResponse(unittest.TestCase):
     def test_app_cleans_all_affected_and_blacklists(self):

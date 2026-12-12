@@ -1066,14 +1066,27 @@ def disconnected_important(devices):
             if d.get("online"):
                 continue
             mac = d.get("mac") or ""
-            # the category remembered from when it was last online (prev_cat), falling back to its current label
+            # the category remembered from when it was last online (prev_cat), falling back to its current label.
+            # A CAT_OFF device keeps its real kind in prev_cat / in a "was: <kind>" note, so read that too (Rakesh,
+            # 12 Dec: camerae1a1 showed "OFFLINE 2+ days; was: CCTV cameras / DVR / NVR" but wasn't in the list).
             cat = str(d.get("prev_cat") or d.get("category") or "")
-            was_important = any(c in cat for c in IMPORTANT_CATS)
-            # a fixed-MAC infrastructure device; never a randomized-MAC phone wrongly tagged as a camera
-            if not was_important or is_random_mac(mac):
+            note_blob = " ".join(str(n) for n in (d.get("notes") or [])) + " " + str(d.get("status") or "")
+            was_important = any(c in cat for c in IMPORTANT_CATS) or any(c in note_blob for c in IMPORTANT_CATS)
+            if not was_important:
                 continue
+            # Key off the REMEMBERED category, not the MAC: real cameras/NVRs here often use randomized MACs
+            # (shown as "Private / randomized MAC - safe to reserve"), so excluding random MACs wrongly hid them.
+            # Only skip a random-MAC device that was a PHONE (those go offline all the time and aren't infrastructure).
+            if is_random_mac(mac) and (CAT_PHONE in cat or CAT_PHONE in note_blob) and not any(c in cat for c in IMPORTANT_CATS):
+                continue
+            kind = cat
+            if not any(c in kind for c in IMPORTANT_CATS):     # pull the real kind out of the "was: <kind>" note
+                for c in IMPORTANT_CATS:
+                    if c in note_blob:
+                        kind = c
+                        break
             out.append({"name": d.get("name") or d.get("ip") or mac, "ip": d.get("ip") or "",
-                        "mac": mac, "kind": cat, "last_seen": d.get("last_seen") or d.get("status") or ""})
+                        "mac": mac, "kind": kind, "last_seen": d.get("last_seen") or d.get("status") or ""})
         except Exception:  # noqa: BLE001
             continue
     out.sort(key=lambda r: r.get("last_seen") or "", reverse=True)

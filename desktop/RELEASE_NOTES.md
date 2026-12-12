@@ -1,3 +1,22 @@
+## Network Doctor 8.47
+
+#### agent version 2.9.12   ·   mobile 1.84.1
+
+### The Disconnected list now catches cameras with randomized MACs
+
+A camera that went offline (e.g. camerae1a1 - "OFFLINE 2+ days") wasn't showing in the Disconnected list, so you
+couldn't tell which of the 43 cameras had dropped. The list was skipping any device with a randomized MAC - but many
+real cameras here use randomized MACs ("Private / randomized MAC - safe to reserve"), so genuine cameras were being
+hidden.
+
+- The list now decides "important" by the device's **remembered kind** (it was a camera / NVR / router / switch /
+  printer), reading it from the "was: ..." note on an offline device - not by its MAC type.
+- Only an offline **phone** with a randomized MAC is still ignored (those drop off all the time).
+
+So when a camera disconnects, it now appears by name in the Disconnected line on both the PC and the phone.
+
+---
+
 ## Network Doctor 8.46
 
 #### agent version 2.9.12   ·   mobile 1.84.1
