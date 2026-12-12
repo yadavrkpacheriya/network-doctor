@@ -1,3 +1,20 @@
+## Network Doctor 8.43
+
+#### agent version 2.9.12
+
+### Fixer AI now catches ransomware in the act
+
+The agent already spots hidden-code attacks, bad parent-child processes, beacons, new auto-starts and defense
+tampering. It now also watches for the most time-critical breach - ransomware encrypting a PC:
+
+- It checks each user's Desktop/Documents/Pictures for a **ransom note** (how-to-decrypt / _readme files) and a
+  **burst of freshly-encrypted files** (.locked/.encrypted and the like appearing within half an hour).
+- Either strong sign raises a **critical "ransomware" alert** that routes straight to quarantine: cut that PC's
+  network now and restore from the backup the agent keeps on the IT PC. It's treated as a real breach, never
+  auto-dismissed, and (with auto-quarantine armed) the PC is contained automatically.
+
+---
+
 ## Network Doctor 8.42
 
 #### agent version 2.9.11

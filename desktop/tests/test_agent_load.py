@@ -482,3 +482,17 @@ class DownloadGuard(unittest.TestCase):
         fn = fn[:fn.index("\n}\n") + 3]
         self.assertIn('Want "approve-downloads"', fn)
         self.assertIn('Want "remove-downloads"', fn)
+
+
+class RansomwareScan(unittest.TestCase):
+    """Rakesh, 12 Dec: catch more breach patterns. The agent's Advanced-Threat-Scan now spots ransomware activity
+    (a ransom note + a burst of encrypted-extension files) and raises a critical alert."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_ransomware_check_present(self):
+        ats = self.a[self.a.index("function Advanced-Threat-Scan"):]
+        ats = ats[:ats.index("\n}\n") + 3]
+        self.assertIn('Health-Row "ransomware" "critical"', ats)
+        self.assertIn("ransom note", ats.lower())
+        self.assertIn("freshly-encrypted", ats.lower())

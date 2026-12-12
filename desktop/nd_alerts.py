@@ -858,7 +858,18 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "If it says 'calling an unknown address', use Quarantine; otherwise it is almost certainly a "
                      "normal app and can be ignored."],
                     app=("Open this PC", "livepcs"))
-    if "risky" in low and "download" in low or "disguised with a fake double extension" in low \
+    if "ransomware signs" in low or "ransom note" in low:
+        return _fix(1, "ransomware", t[:80],
+                    "This PC shows ransomware activity - a ransom note and/or files being encrypted right now. This is "
+                    "the most urgent kind of breach: every minute it keeps running, more files (and the shared folder) "
+                    "are locked.",
+                    "Quarantine this PC immediately (cut its network) from Computers > this PC, then restore its files "
+                    "from backup. Do not pay. The agent has been copying users' files to the IT PC.",
+                    ["Computers > this PC > Quarantine / cut internet NOW so it can't reach the share or spread.",
+                     "Check which files are hit; restore from the IT PC backup (Restore files).",
+                     "Only bring it back online after a clean reinstall or a confirmed-clean restore."],
+                    app=("Open this PC", "livepcs"))
+    if ("risky" in low and "download" in low) or "disguised with a fake double extension" in low \
             or ("downloaded this and it looks risky" in low):
         return _fix(1, "risky_download", t[:80],
                     "A file in this PC's Downloads looks dangerous (a known-bad name, an unsigned script, or a fake "

@@ -456,6 +456,8 @@ def judge_alert(kind, item, detail):
               "encoded) command", "run hidden code", "running hidden code", "bypasses a normal virus",
               "treat this pc as breached", "confirmed bad", "known bad", "known-bad")
     _blob_sp = (str(item or "") + " " + d)
+    if k == "ransomware" or "ransomware signs" in d or "ransom note" in d:
+        return {"verdict": "genuine", "reason": "Ransomware signs on this PC (a ransom note and/or files being encrypted). This is the most time-critical breach - quarantine the PC now and restore from backup."}
     if any(f in d for f in _MALWARE_FAMILIES):
         return {"verdict": "genuine", "reason": "This matches a known malware family by name - a real threat. Quarantine and clean this PC."}
     # Proof markers and a high score are only trusted when the program is NOT a known business/Windows app: a

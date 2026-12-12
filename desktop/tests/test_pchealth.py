@@ -699,3 +699,21 @@ class FleetPhoneHomeFalseAlarms(unittest.TestCase):
         # one with a bad program behind it is a real breach
         self.assertEqual(PH.judge_alert("beacon", "46.8.127.244",
                                         "find.exe keeps connecting phone-home, score 13, unsigned")["verdict"], "genuine")
+
+
+class RansomwareIsGenuine(unittest.TestCase):
+    """12 Dec (Rakesh: catch more breach patterns). A ransom note + files being encrypted is the most urgent breach;
+    it must be genuine (never auto-closed) and route to quarantine."""
+    def v(self, detail):
+        return PH.judge_alert("ransomware", "", detail)["verdict"]
+
+    def test_ransomware_signs_are_genuine(self):
+        self.assertEqual(self.v("RANSOMWARE SIGNS on this PC: a ransom note (_readme.txt) AND 14 freshly-encrypted files"), "genuine")
+        self.assertEqual(self.v("Possible ransom note(s) found on this PC (HOW_TO_DECRYPT.txt)"), "genuine")
+
+    def test_ransomware_explain_is_p1_quarantine(self):
+        import nd_alerts as AL
+        r = AL.explain("HR: RANSOMWARE SIGNS on this PC: a ransom note and 20 encrypted files", "critical")
+        self.assertEqual(r["kind"], "ransomware")
+        self.assertEqual(r["prio"], 1)
+        self.assertIn("uarantine", r["fix"])

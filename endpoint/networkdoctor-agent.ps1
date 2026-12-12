@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.11"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.12"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1154,6 +1154,41 @@ function Advanced-Threat-Scan {
             }
         }
         try { Set-Content -LiteralPath $persFile -Value $now -Encoding UTF8 } catch {}
+    } catch {}
+
+    # 5) RANSOMWARE ACTIVITY (Rakesh, 12 Dec: catch more breach patterns). Two cheap tells in the user's own folders:
+    #    a ransom NOTE (how-to-decrypt / readme files malware drops), and a BURST of files with ransomware extensions
+    #    (.locked / .encrypted / .crypt ...) created in the last 30 min. Either is a strong "a PC is being encrypted
+    #    right now" signal - the most time-critical breach there is, because isolating that PC fast saves the share.
+    try {
+        $noteRe = '(?i)(how[\s_-]*to[\s_-]*decrypt|decrypt[\s_-]*(my|your)[\s_-]*files|_readme\.txt$|restore[\s_-]*files|your[\s_-]*files[\s_-]*are[\s_-]*encrypted|!!!.*readme|recover[\s_-]*data)'
+        $cryptRe = '\.(locked|encrypted|crypt|crypto|enc|wncry|wcry|cerber|locky|zepto|ryk|conti|lockbit|[a-z0-9]{6,8})$'
+        $since = (Get-Date).AddMinutes(-30)
+        $noteHits = 0; $cryptHits = 0; $sampleNote = ""; $sampleDir = ""
+        foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($sub in @('Desktop','Documents','Pictures')) {
+                $dir = Join-Path $u.FullName $sub
+                if (-not (Test-Path -LiteralPath $dir)) { continue }
+                foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Select-Object -First 300)) {
+                    if ($f.Name -match $noteRe) { $noteHits++; if (-not $sampleNote) { $sampleNote = $f.Name } }
+                    # only COUNT an odd-extension file as ransomware when it was written in the burst window, so normal
+                    # files with unusual names don't trip it; a well-known ransom extension counts any time.
+                    if ($f.Name -match '\.(locked|encrypted|crypt|crypto|wncry|wcry|cerber|locky|zepto|lockbit|conti)$') {
+                        $cryptHits++; if (-not $sampleDir) { $sampleDir = $dir }
+                    } elseif ($f.LastWriteTime -gt $since -and $f.Name -match $cryptRe -and $f.Extension.Length -ge 4) {
+                        # a fresh file whose extension is a random blob (what many ransomware families append)
+                        if ($f.Extension -notmatch '\.(docx|xlsx|pptx|jpeg|tiff|webp|heic|mkv|html|json|xml|xlsm|pdf)$') { $cryptHits++; if (-not $sampleDir) { $sampleDir = $dir } }
+                    }
+                }
+            }
+        }
+        if ($noteHits -ge 1 -and $cryptHits -ge 3) {
+            Health-Row "ransomware" "critical" "$sampleNote" ("RANSOMWARE SIGNS on this PC: a ransom note ($sampleNote) AND $cryptHits freshly-encrypted files in $sampleDir. A PC is very likely being encrypted right now - quarantine this PC immediately (cut its network) and restore from backup. The agent has been copying users' files to the IT PC.")
+        } elseif ($cryptHits -ge 12) {
+            Health-Row "ransomware" "critical" "$sampleDir" ("RANSOMWARE SIGNS on this PC: $cryptHits files just turned into encrypted/.locked files in $sampleDir within half an hour. This is what ransomware does while it runs - quarantine this PC now and restore from backup.")
+        } elseif ($noteHits -ge 2) {
+            Health-Row "ransomware" "warning" "$sampleNote" ("Possible ransom note(s) found on this PC ($sampleNote). If files won't open or have odd new extensions, quarantine this PC and restore from backup; otherwise this may be a leftover from an old incident.")
+        }
     } catch {}
 }
 

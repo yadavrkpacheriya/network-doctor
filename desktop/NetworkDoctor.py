@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.42"
+VERSION = "8.43"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1952,6 +1952,7 @@ class App(tk.Tk):
         "breach": ("fix-security", "Security clean"), "rogue": ("fix-security", "Security clean"),
         "malware": ("fix-security", "Security clean"), "fileless": ("fix-security", "Security clean"),
         "bad_parent": ("fix-security", "Security clean"), "beacon": ("fix-security", "Security clean"),
+        "ransomware": ("fix-security", "Security clean"),
         "windows_update": ("fix-security", "Security clean"), "security": ("fix-security", "Security clean"),
         "driver": ("fix-slow", "Fix slow/hang"),
         "auto_removed": (None, None), "auto_care": (None, None), "ram_module": (None, None),
@@ -2110,7 +2111,8 @@ class App(tk.Tk):
         # findings (breach/rogue/beacon/fileless) go ONLY in the Security section below; everything else (disk,
         # slow, memory...) goes here. And a likely-false / note-level finding (the environmental phone-home) is
         # NOT a problem to fix - it is folded into a single quiet summary line instead of filling the list.
-        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware", "fileless", "bad_parent", "beacon"}
+        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware", "fileless", "bad_parent", "beacon",
+                  "ransomware"}
 
         def _is_noise(x):
             return (x.get("verdict") == "likely_false") or (x.get("sev") or "").lower() == "note"
@@ -4675,7 +4677,7 @@ class App(tk.Tk):
             seen.pop(k, None)
         import nd_push as PUSH
         BREACH_KINDS = {"breach", "contained", "rogue_program", "rogue", "malware",
-                        "fileless", "bad_parent", "beacon"}
+                        "fileless", "bad_parent", "beacon", "ransomware"}
         fired = False
         for a in found:
             txt = (a.get("text") or "")
