@@ -720,3 +720,14 @@ class UpdateAllPermanentFix(unittest.TestCase):
         import nd_deploy as D
         hint = D._net_hint("System error 1326 has occurred. Logon failure: unknown user name or bad password.")
         self.assertIn("blank password", hint)
+
+    def test_stale_pc_is_woken_on_update(self):
+        # 12 Dec (Rakesh: a PC on but asleep). Updating the fleet sends a Wake-on-LAN packet to a STALE PC on a
+        # self-updating agent, so it wakes and self-updates with no one walking to it.
+        src = open("NetworkDoctor.py", encoding="utf-8").read()
+        self.assertIn("def _wake_pc", src)
+        self.assertIn("def _mac_for_pc", src)
+        b = src[src.index("def _livepcs_update_all"):src.index("def _tab_rca")]
+        self.assertIn("if is_stale:", b)
+        self.assertIn("self._wake_pc(", b)
+        self.assertIn("NT.wake_on_lan(", src)

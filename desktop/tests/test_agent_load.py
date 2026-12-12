@@ -94,6 +94,24 @@ class FailedLoginsReportedOnce(unittest.TestCase):
         self.assertIn("foreach ($e in $fresh)", self.fn)
 
 
+class KeepsThePcAwakeWhileFixing(unittest.TestCase):
+    """12 Dec (Rakesh: "if a PC is on but in sleep mode, how does it solve it"). While a requested fix/scan/update
+    runs, the agent must stop the PC falling asleep (SetThreadExecutionState, ES_CONTINUOUS+ES_SYSTEM), then release
+    it. The type is guarded by its real name so it never recompiles (no console flash)."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_keep_awake_exists_and_is_guarded(self):
+        self.assertIn("function Keep-Awake", self.a)
+        self.assertIn("SetThreadExecutionState", self.a)
+        self.assertIn("[System.Management.Automation.PSTypeName]'ND.Power').Type", self.a)
+
+    def test_do_requests_wraps_work_in_keep_awake(self):
+        dr = self.a[self.a.index("function Do-Requests"):self.a.index("function Fix-CpuRam")]
+        self.assertIn("Keep-Awake $true", dr)
+        self.assertIn("} finally { Keep-Awake $false }", dr)
+
+
 class WindowsUpdateHelpersAreNotRogue(unittest.TestCase):
     """12 Dec (Rakesh: GOVIND flagged DismHost.exe, score 6, during a Windows update). DismHost and the other
     update servicing helpers run hidden from a random TEMP/GUID folder and delete themselves while running - the

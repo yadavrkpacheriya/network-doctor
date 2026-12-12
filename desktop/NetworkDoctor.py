@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.29"
+VERSION = "8.30"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2780,6 +2780,45 @@ class App(tk.Tk):
         # Then try the agent push for any PC that CAN take it over the share (skips known-dead shares).
         self._livepcs_update_all(_from_fix_all=True)
 
+    def _mac_for_pc(self, ip, name=None):
+        """Best MAC we know for a PC, so we can Wake-on-LAN it. Looks in the scanned devices (by IP, then name),
+        then falls back to the MAC the agent reported in its last details. Returns '' if unknown."""
+        try:
+            for d in (getattr(self, "devices", []) or []):
+                if ip and d.get("ip") == ip and d.get("mac"):
+                    return d.get("mac")
+            if name:
+                for d in (getattr(self, "devices", []) or []):
+                    if (d.get("name") or "").upper() == name.upper() and d.get("mac"):
+                        return d.get("mac")
+        except Exception:  # noqa: BLE001
+            pass
+        # fall back to the adapter MAC the agent last reported for this PC
+        try:
+            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+            for rec in EP.read_reports(folder):
+                if (rec.get("hostname") or "").upper() == (name or "").upper() or rec.get("ip") == ip:
+                    for a in (rec.get("adapters") or []):
+                        if isinstance(a, dict) and not a.get("wifi") and a.get("mac"):
+                            return a.get("mac")
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    def _wake_pc(self, ip, name=None):
+        """Send a Wake-on-LAN magic packet to a (probably sleeping) PC so it wakes and then self-updates / runs the
+        queued job - no one has to walk to it (Rakesh, 12 Dec). Returns 1 if a packet was sent, else 0. Needs the
+        PC's network card to have WoL enabled (most office desktops do); harmless when it isn't."""
+        mac = self._mac_for_pc(ip, name)
+        if not mac:
+            return 0
+        try:
+            pre = self.net.split("/")[1] if getattr(self, "net", "") and "/" in self.net else 24
+            NT.wake_on_lan(mac, self.lip, int(pre), ip)
+            return 1
+        except Exception:  # noqa: BLE001
+            return 0
+
     def _livepcs_update_all(self, _from_fix_all=False):
         """One click: push the newest agent to EVERY online Windows PC over the admin share, so old agents
         (2.2.0/2.3.0 that can't self-update) jump onto the self-updating build in one pass - no visiting any PC
@@ -2832,7 +2871,7 @@ class App(tk.Tk):
         # C$ push - retrying them just throws the same scary error every time (Rakesh, 10 Dec: "fix this
         # permanently"). Skip them here exactly as the background auto-deploy does; they self-update over the LAN.
         dead = set(self._settings().get("deploy_dead_share_ips") or [])
-        need, selfupd, skipped_dead = [], 0, 0
+        need, selfupd, skipped_dead, woke = [], 0, 0, 0
         for t in targets:
             r = live.get((t.get("name") or "").upper())
             cur = EP._ver_tuple(r.get("agent")) if r and r.get("agent") else None
@@ -2853,6 +2892,15 @@ class App(tk.Tk):
                     self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s when it polls
                 except Exception:  # noqa: BLE001
                     pass
+                # If the PC is STALE it is probably asleep (modern standby after inactivity) or off. Send it a
+                # Wake-on-LAN packet so it wakes on its own and then self-updates - no one has to walk to it (Rakesh,
+                # 12 Dec: "if a PC is on but in sleep mode, how does it solve it"). Best-effort: works when the PC's
+                # network card has WoL enabled; harmless otherwise. The queued update-now is waiting for it on wake.
+                if is_stale:
+                    try:
+                        woke += self._wake_pc(t.get("ip"), t.get("name"))
+                    except Exception:  # noqa: BLE001
+                        pass
             elif t.get("ip") in dead:
                 skipped_dead += 1          # genuinely old agent, but its share can't be pushed - LAN is its only way
                 try:
@@ -2863,12 +2911,15 @@ class App(tk.Tk):
                 need.append(t)         # genuinely old agent (< floor) with a share we haven't found dead yet
         self._agent_selfupd = selfupd
         if not need:
+            woke_note = ("  Also sent a wake-up signal to %d sleeping/offline PC(s) so they wake and update on "
+                         "their own." % woke) if woke else ""
             if not _from_fix_all:
                 messagebox.showinfo(APP, "Told all %d online PC(s) to update now - each one applies it within about "
                                     "a minute (they are already on a self-updating agent, which a workgroup PC can "
-                                    "only update over the LAN, not the admin share). Press Refresh in a minute to "
-                                    "see them on %s." % (selfupd, nd_agent.AGENT_VERSION))
-            self.livepcs_count.set("Told %d PC(s) to update now - applies within ~1 min." % selfupd)
+                                    "only update over the LAN, not the admin share).%s Press Refresh in a minute to "
+                                    "see them on %s." % (selfupd, woke_note, nd_agent.AGENT_VERSION))
+            self.livepcs_count.set("Told %d PC(s) to update now%s - applies within ~1 min."
+                                   % (selfupd, (", woke %d" % woke) if woke else ""))
             return
         targets = need
         if _from_fix_all:

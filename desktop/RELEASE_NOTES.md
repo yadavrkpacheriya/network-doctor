@@ -1,3 +1,20 @@
+## Network Doctor 8.30
+
+#### agent version 2.9.5
+
+### Sleeping PCs are woken to update, and a running fix keeps the PC awake
+
+A PC that went to sleep from inactivity isn't running its agent, so it couldn't update, get fixed or be scanned
+until someone physically woke it. Now:
+
+- **When you update the agents, any PC that's asleep or offline is sent a wake-up signal** (Wake-on-LAN) so it
+  wakes on its own and then self-updates — no one has to walk to it. The update message says how many it woke.
+  (This needs the PC's network card to allow wake-on-LAN, which most office desktops do.)
+- **While a fix, scan or update is actually running, the agent keeps that PC awake**, so a job can't be cut off
+  half-way by the PC falling asleep. Normal sleep resumes the moment the work is done.
+
+---
+
 ## Network Doctor 8.29
 
 ### A PC with no admin password no longer shows a "wrong password" update error

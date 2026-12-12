@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2033,7 +2033,31 @@ function Want($what) {
     return $true
 }
 
+function Keep-Awake($on) {
+    # Stop the PC falling asleep WHILE a fix/scan/update is running, so a job isn't cut off half-way by modern
+    # standby after inactivity (Rakesh, 12 Dec: "if a PC is on but in sleep mode, how does it solve it"). Uses
+    # SetThreadExecutionState - ES_CONTINUOUS keeps the request in force until we clear it. The type is compiled
+    # once and guarded by its real name (ND.Power), so it never recompiles (no console flash). Call ($true) before
+    # the work and ($false) after. SYSTEM-session safe; a no-op if it can't be set.
+    try {
+        if (-not ([System.Management.Automation.PSTypeName]'ND.Power').Type) {
+            Add-Type -Namespace ND -Name Power -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint SetThreadExecutionState(uint esFlags);
+'@ -ErrorAction SilentlyContinue
+        }
+        $ES_CONTINUOUS = [uint32]"0x80000000"
+        $ES_SYSTEM     = [uint32]"0x00000001"
+        if ($on) { [void][ND.Power]::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM) }
+        else     { [void][ND.Power]::SetThreadExecutionState($ES_CONTINUOUS) }   # release: normal sleep resumes
+    } catch {}
+}
+
 function Do-Requests {
+    # Keep the PC awake while any requested job runs, so modern standby can't cut a fix/scan/update off half-way
+    # (Rakesh, 12 Dec). Released in the finally below so normal sleep resumes the moment the work is done.
+    Keep-Awake $true
+    try {
     if (Want "ramtest") {
         # Windows' own memory test, at the next restart. It cannot run while Windows is up - and it is the
         # only reliable way to prove a module is bad.
@@ -2100,6 +2124,7 @@ function Do-Requests {
         try { Write-SelfReport } catch {}
         try { Sync-Http } catch {}
     }
+    } finally { Keep-Awake $false }   # let the PC sleep normally again once the requested work is done
 }
 
 function Fix-CpuRam {
