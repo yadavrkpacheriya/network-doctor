@@ -546,6 +546,12 @@ class BusinessProgramsAreFalse(unittest.TestCase):
         self.assertEqual(self.v("RAHUL-ACCOUNTS: Possible breach find.exe score 13 is calling out to 46.8.127.244"),
                          "genuine")
 
+    def test_nssm_running_the_gst_tool_is_not_flagged(self):
+        # 12 Dec (Rakesh: nssm.exe runs the GST tool - it's genuine). NSSM is a legit service manager; a bare
+        # "nssm hiding" is a false match. But a malicious nssm calling a bad address must still be genuine.
+        self.assertEqual(self.v(r"A program is hiding on this PC - nssm.exe (C:\Tools\nssm\nssm.exe)"), "likely_false")
+        self.assertEqual(self.v("nssm.exe score 9 is calling out to 46.8.127.244 an unknown address"), "genuine")
+
     def test_fake_name_in_temp_is_not_dismissed(self):
         # a fake "svchosts.exe" in AppData\Temp must NOT be auto-dismissed just because the name resembles svchost.
         self.assertNotEqual(

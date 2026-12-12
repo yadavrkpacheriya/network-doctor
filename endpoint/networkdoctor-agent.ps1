@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -873,8 +873,13 @@ function Scan-Rogue {
         # Known malware families by name/path fragment - NOT just BoltDownloader (Rakesh, 11 Dec: other malware too).
         # These are confirmed-bad loader/miner/stealer families; recognised even on a PC whose brain hasn't learned
         # them yet, so they are cleaned fleet-wide the moment one appears.
+        # NOTE: nssm.exe is NOT in this list. NSSM (the Non-Sucking Service Manager) is a legitimate, widely-used
+        # open-source tool for running an app as a Windows service - Rakesh uses it to run the GST tool (12 Dec).
+        # It was wrongly listed as a malware family and forced to score 6 (confirmed bad) on every PC running it.
+        # A genuinely malicious use of nssm is still caught by the normal signals below (odd location + an unknown
+        # outbound call + unsigned), so removing the blanket name-match loses no real detection.
         $badFamilies = @('boltdownloader','virtucontainer','xmrig','nicehash','lolminer','phoenixminer','winminer',
-                         'nssm.exe','svhost','scvhost','lsmm','taskhostt','rundll23','csrsss','spoolsvc',
+                         'svhost','scvhost','lsmm','taskhostt','rundll23','csrsss','spoolsvc',
                          'gh0st','njrat','quasar','asyncrat','remcos','agenttesla','formbook','lokibot','redline',
                          'raccoon','vidar','azorult','emotet','trickbot','qakbot','cobaltstrike','beacon.exe',
                          'mimikatz','lazagne','wannacry','ryuk','conti','lockbit')

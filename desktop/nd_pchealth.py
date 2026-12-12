@@ -340,6 +340,9 @@ _SAFE_PROG_NAMES = (
     "acronis", "truimage", "anydesk", "teamviewer", "ultraviewer", "zoom", "whatsapp",
     "adobe", "acrobat", "acrord32", "reader", "notepad", "mspaint", "calc", "winrar", "7zg", "7zfm",
     "googledrivefs", "backupandsync", "gupdate", "googleupdate", "setup.exe",
+    "nssm",   # Non-Sucking Service Manager - a legit tool that runs an app as a Windows service (Rakesh runs the
+              # GST tool through it, 12 Dec). A truly malicious use still trips the outbound-call / confirmed-bad
+              # override in judge_alert, which wins over this list.
 )
 # Standard install locations. A program living here, with no outbound call and no confirmed marker, is almost
 # certainly legitimate - malware hides in user temp/appdata/programdata roots, not in Program Files or Windows.

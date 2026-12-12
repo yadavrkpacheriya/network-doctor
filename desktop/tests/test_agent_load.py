@@ -113,6 +113,14 @@ class WindowsUpdateHelpersAreNotRogue(unittest.TestCase):
         self.assertIn("tiworker.exe", self.a)
         self.assertIn("trustedinstaller.exe", self.a)
 
+    def test_nssm_is_not_a_malware_family(self):
+        # 12 Dec (Rakesh: nssm.exe runs the GST tool). It must NOT be in the confirmed-bad family list that forces
+        # score 6 - that flagged it on every PC running it. A malicious use is still caught by the normal signals.
+        fam = self.a[self.a.index("$badFamilies = @("):]
+        fam = fam[:fam.index(")")]
+        self.assertNotIn("'nssm.exe'", fam)
+        self.assertIn("'xmrig'", fam)        # the real families are still there
+
 
 class BeaconNeedsASuspiciousProgram(unittest.TestCase):
     """11-12 Dec (Rakesh: "Steady phone-home error again and again, fix it permanently"). A nameless outside IP is

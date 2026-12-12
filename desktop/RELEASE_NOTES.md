@@ -1,3 +1,16 @@
+## Network Doctor 8.23
+
+#### agent version 2.9.3
+
+### NSSM (the GST tool's service manager) is no longer flagged as malware
+
+nssm.exe — the Non-Sucking Service Manager, a legitimate tool used to run the GST tool as a Windows service —
+was wrongly listed as a known malware name and flagged as a confirmed threat on every PC running it. It has been
+removed from that list and is now recognised as a genuine service tool. A truly malicious use (an nssm that is
+calling an unknown outside address, or confirmed bad) is still caught as before.
+
+---
+
 ## Network Doctor 8.22
 
 #### agent version 2.9.2
