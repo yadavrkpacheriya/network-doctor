@@ -91,5 +91,32 @@ class Inventory(unittest.TestCase):
         self.assertIn("Login check", [c[1] for c in T.INV_COLS])
 
 
+class AutoCloseDoesNotLoop(unittest.TestCase):
+    """Rakesh, 12 Dec: the fixer closed the 'program is hiding' alerts but they came straight back (Times: 385),
+    because they were closed as 'fixed' and the next PC report reopened them within the hour. A recurring PC-health
+    finding must be ACKNOWLEDGED (never reopens), not 'fixed'."""
+
+    def test_recurring_findings_are_acknowledged_not_fixed(self):
+        import os
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "NetworkDoctor.py"), encoding="utf-8").read()
+        body = src[src.index("def _auto_close_false"):src.index("def _auto_sweep_and_fix")]
+        self.assertIn("_RECUR_KINDS", body)
+        self.assertIn("rogue_program", body)
+        # a recurring finding or any PC-health alert -> acknowledged (never reopened), not plain fixed
+        self.assertIn('x.get("source") == "PC health"', body)
+        self.assertIn('"acknowledged" if (env_beacon or recurring) else "fixed"', body)
+
+    def test_acknowledged_alert_never_reopens_on_rereport(self):
+        # the mechanism the fix relies on: an acknowledged 'hiding' alert stays acknowledged when re-reported
+        log = AL.AlertLog(__import__("tempfile").mkdtemp() + "/a.json")
+        t = "HITESH-STORE: A program is hiding on this PC - wps.exe (C:\\Users\\leno\\...)"
+        log.add("warning", t, "PC health", now=1000)
+        log.set_status({log.items[0]["id"]}, "acknowledged", "auto-closed")
+        log.add("warning", t, "PC health", now=5000)      # next PC report, same finding
+        self.assertEqual(log.items[0]["status"], "acknowledged")           # NOT reopened
+        self.assertEqual(len([x for x in log.recent() if x["status"] == "open"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

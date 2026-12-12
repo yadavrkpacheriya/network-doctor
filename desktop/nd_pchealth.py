@@ -360,20 +360,44 @@ _UNSAFE_PROG_PATHS = (
 )
 
 
+# Well-known vendor folders UNDER AppData/ProgramData where real business/OS software legitimately installs
+# (Rakesh, 12 Dec: WPS lives in \AppData\Local\Kingsoft, Chrome in \AppData\Local\Google - both were wrongly
+# treated as malware because ALL of AppData was blocked, so they looped as 385x "program hiding"). A KNOWN-SAFE
+# program name sitting under one of these is legitimate; an UNKNOWN program in AppData is still unsafe.
+_VENDOR_SUBFOLDERS = (
+    "\\kingsoft\\", "\\wps office\\", "\\google\\chrome\\", "\\google\\update\\", "\\microsoft\\onedrive\\",
+    "\\microsoft\\teams\\", "\\microsoft onedrive\\", "\\mozilla firefox\\", "\\mozilla\\", "\\brave",
+    "\\programs\\microsoft vs code\\", "\\zoom\\", "\\anydesk\\", "\\teamviewer\\", "\\slack\\",
+    "\\microsoft\\edgeupdate\\", "\\microsoft\\edgewebview\\", "\\discord\\", "\\githubdesktop\\",
+)
+
+
 def _is_safe_program(text):
-    """True if an 'a program is hiding' finding names a known business/OS program running from a standard install
-    path (Program Files / Windows\\System32). Advisory only - overridden by a real outbound call or a confirmed-bad
-    marker in the caller. A program running from a user temp/appdata/programdata folder is NEVER treated as safe,
-    even if its name copies a Windows one (fake 'svchosts.exe' in \\AppData) - that is exactly where malware hides."""
+    """True if an 'a program is hiding' finding names a known business/OS program running from a legitimate place:
+    a standard install path (Program Files / Windows\\System32), OR a recognised vendor folder under AppData
+    (WPS in \\Kingsoft, Chrome in \\Google\\Chrome, OneDrive/Teams in \\Microsoft) - those apps really do install
+    there (Rakesh, 12 Dec). Advisory only - overridden by a real outbound call or a confirmed-bad marker in the
+    caller. An UNKNOWN program in a temp/appdata/programdata folder is NEVER safe (that is where malware hides),
+    and a fake 'svchosts.exe' in \\AppData never matches a real OS name."""
     import re
     t = (text or "").lower()
-    if any(p in t for p in _UNSAFE_PROG_PATHS):
-        return False
     # whole-word name match: "svchost" must not match "svchosts"; match foo, foo.exe, \foo, - foo, name at end.
+    # Allow a dotted continuation (OneDrive.Sync.Service.exe) so a compound process name still matches its base.
+    named_safe = False
     for n in _SAFE_PROG_NAMES:
         nm = re.escape(n[:-4] if n.endswith(".exe") else n)
-        if re.search(r"(?:^|[\s\\/\-(])%s(?:\.exe)?(?:$|[\s\\/)\],])" % nm, t):
+        if re.search(r"(?:^|[\s\\/\-(])%s(?:\.[a-z0-9.]*)?(?:exe)?(?:$|[\s\\/)\],])" % nm, t):
+            named_safe = True
+            break
+    in_unsafe = any(p in t for p in _UNSAFE_PROG_PATHS)
+    if in_unsafe:
+        # a KNOWN-safe program is still safe when it sits under a recognised vendor folder (WPS/Chrome/OneDrive...).
+        # anything unknown, or in a bare temp / public / downloads root, stays unsafe.
+        if named_safe and any(v in t for v in _VENDOR_SUBFOLDERS):
             return True
+        return False
+    if named_safe:
+        return True
     if any(p in t for p in _SAFE_PROG_PATHS):
         return True
     return False

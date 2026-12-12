@@ -434,10 +434,13 @@ class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
         self.assertIn('verdict == "genuine" or self._is_real_hardware_problem', fa)   # only these are held
         ac = s[s.index("def _auto_close_false"):s.index("def _secure_private_records")]
         self.assertIn('v != "genuine" and not self._is_real_hardware_problem', ac)
-        # a fleet phone-home storm is ACKNOWLEDGED, not just fixed, so the agents re-reporting it can't reopen it
-        # (the "again and again" / Times:276 effect - Rakesh, 12 Dec).
-        self.assertIn('"acknowledged" if env_beacon else "fixed"', ac)
-        self.assertIn('"acknowledged" if env_beacon else "fixed"', fa)
+        # A recurring finding (a storm, OR any PC-health alert the agents re-report every scan) is ACKNOWLEDGED, not
+        # just fixed, so re-reporting can't reopen it - the "again and again" / Times:385 "fixer not deleting" effect
+        # (Rakesh, 12 Dec). Only a true one-off is closed as plain "fixed".
+        self.assertIn('"acknowledged" if (env_beacon or recurring) else "fixed"', ac)
+        self.assertIn('x.get("source") == "PC health"', ac)
+        self.assertIn('"acknowledged" if (env_beacon or recurring) else "fixed"', fa)
+        self.assertIn('x.get("source") == "PC health"', fa)
 
 
 class OnlySolidProofNeedsApproval(unittest.TestCase):
@@ -557,6 +560,27 @@ class BusinessProgramsAreFalse(unittest.TestCase):
         self.assertNotEqual(
             self.v(r"A program is hiding on this PC - svchosts.exe (C:\Users\x\AppData\Local\Temp\svchosts.exe)"),
             "likely_false")
+
+    def test_business_apps_in_their_appdata_vendor_folder_are_false(self):
+        # 12 Dec (Rakesh: "fixer not deleting - 385x program hiding"). WPS, Chrome and OneDrive legitimately install
+        # under AppData (\Kingsoft, \Google\Chrome, \Microsoft\OneDrive) - those must be likely_false, not "check",
+        # or they loop forever as real alerts and never auto-close.
+        for d in (
+            r"A program is hiding on this PC - wps.exe (C:\Users\leno\AppData\Local\Kingsoft\WPS Office\11.2\office6\wps.exe)",
+            r"A program is hiding on this PC - chrome.exe (C:\Users\MAX\AppData\Local\Google\Chrome\Application\chrome.exe)",
+            r"A program is hiding on this PC - OneDrive.Sync.Service.exe (C:\Users\m\AppData\Local\Microsoft\OneDrive\OneDrive.Sync.Service.exe)",
+            r"A program is hiding on this PC - wpscloudsvr.exe (C:\Users\x\AppData\Roaming\Kingsoft\office6\wpscloudsvr.exe)",
+        ):
+            self.assertEqual(self.v(d), "likely_false", d)
+
+    def test_unknown_program_in_appdata_is_still_not_false(self):
+        # an UNKNOWN program in AppData/ProgramData (where malware hides) must never be dismissed as safe.
+        self.assertNotEqual(
+            self.v(r"A program is hiding on this PC - zxqtool.exe (C:\Users\x\AppData\Local\zxqtool\zxqtool.exe)"),
+            "likely_false")
+        self.assertEqual(
+            self.v(r"A program is hiding on this PC - BoltDownloader.exe (C:\ProgramData\BoltDownloader-7faa842d\BoltDownloader.exe) calling out to 45.9.1.2"),
+            "genuine")
 
     def test_unknown_in_programdata_is_surfaced(self):
         self.assertNotEqual(self.v(r"A program is hiding on this PC - zzq.exe (C:\ProgramData\zzq.exe)"),

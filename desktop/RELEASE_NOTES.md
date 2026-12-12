@@ -1,3 +1,27 @@
+## Network Doctor 8.38
+
+#### agent version 2.9.10
+
+### The "program is hiding" alerts (WPS, Chrome, OneDrive) now clear themselves and stay cleared
+
+Those alerts came back again and again with a climbing "Times" count (385) and never left the list. Two causes,
+both fixed:
+
+- **WPS, Chrome and OneDrive were wrongly treated as suspicious.** They install under AppData (WPS in \Kingsoft,
+  Chrome in \Google\Chrome, OneDrive in \Microsoft), and the app treated *everything* in AppData as a hiding spot
+  for malware — so these normal apps were judged "needs a look" instead of a false alarm, and counted as real.
+  Now a **known business/OS program in its proper vendor folder** (even under AppData) is correctly a false alarm,
+  while an **unknown** program in AppData/ProgramData/Temp is still treated as suspicious. Real malware like
+  BoltDownloader (in a random ProgramData folder, calling out) stays flagged.
+- **Closed alerts were reopening on the next scan.** A recurring finding was closed as "fixed", but the agents
+  re-report it every couple of minutes, which reopened it within the hour — the endless loop. These are now
+  **acknowledged** instead, which never reopens, so once the fixer clears one it's gone for good.
+
+Together: the false "hiding" alerts auto-clear within ~5 minutes and don't come back, leaving only the few that
+genuinely need you.
+
+---
+
 ## Network Doctor 8.37
 
 #### agent version 2.9.10

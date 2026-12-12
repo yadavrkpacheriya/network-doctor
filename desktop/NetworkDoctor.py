@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.37"
+VERSION = "8.38"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1065,6 +1065,8 @@ class App(tk.Tk):
             return
         self.var_status.set("Fixing all alerts...")
 
+        _FA_RECUR_KINDS = {"rogue_program", "rogue", "beacon", "new_dest", "new_persist", "contained",
+                           "breach", "malware", "fileless", "bad_parent"}
         beacon_storm = self._beacon_storm(open_alerts)
 
         def work():
@@ -1104,7 +1106,12 @@ class App(tk.Tk):
                     why = ("fleet-wide phone-home storm - environmental" if env_beacon
                            else "false alarm" if verdict == "likely_false"
                            else "no proof of a breach/virus - unconfirmed lead")
-                    self.alert_log.set_status([x["id"]], "acknowledged" if env_beacon else "fixed", by="Fix all (%s)" % why)
+                    # Recurring PC-health findings (a signed program still "hiding", a beacon, an unconfirmed lead)
+                    # are ACKNOWLEDGED so the agents re-reporting them every scan can't reopen them - the "Times:385 /
+                    # fixer not deleting" loop (Rakesh, 12 Dec). A true one-off is closed as plain "fixed".
+                    recurring = (kind or "") in _FA_RECUR_KINDS or (x.get("source") == "PC health")
+                    self.alert_log.set_status([x["id"]], "acknowledged" if (env_beacon or recurring) else "fixed",
+                                              by="Fix all (%s)" % why)
                     false_closed += 1
                 except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
                     needs_you += 1
@@ -1140,6 +1147,10 @@ class App(tk.Tk):
         Runs on a worker thread; only touches status, never the network. New alerts are already filtered at source
         by _record_alert_plain - this mops up the backlog raised before that filter, and anything re-raised."""
         import nd_pchealth as _PH
+        # Findings the PC agents re-report on every scan: if we close them as "fixed" they just reopen on the next
+        # report. These are acknowledged instead so they stay gone (Rakesh, 12 Dec: "fixer not deleting the alerts").
+        _RECUR_KINDS = {"rogue_program", "rogue", "beacon", "new_dest", "new_persist", "contained",
+                        "breach", "malware", "fileless", "bad_parent"}
         try:
             open_alerts = [x for x in self.alert_log.recent(3000) if x.get("status") == "open"]
             beacon_storm = self._beacon_storm(open_alerts)
@@ -1161,12 +1172,14 @@ class App(tk.Tk):
                     why = ("fleet-wide phone-home storm (environmental)" if env_beacon
                            else "false alarm (app-judged)" if v == "likely_false"
                            else "no proof of a breach/virus (unconfirmed lead)")
-                    # An environmental phone-home storm is re-reported by the agents every scan, so closing it as
-                    # "fixed" just lets the next report REOPEN it within the hour (the "Times: 276" / "again and
-                    # again" effect - Rakesh, 12 Dec). ACKNOWLEDGE it instead: the re-detection never reopens an
-                    # acknowledged alert, so a given environmental destination is silenced for good once swept, while
-                    # a genuinely new/obscure destination (not part of the storm) still comes through as its own alert.
-                    status = "acknowledged" if env_beacon else "fixed"
+                    # Any of these the agents RE-REPORT every scan (a signed program still "hiding", a cloud beacon,
+                    # an unconfirmed lead). Closing it as "fixed" just lets the next report REOPEN it within the hour -
+                    # the "Times: 385", "again and again", "fixer not deleting" effect (Rakesh, 12 Dec). ACKNOWLEDGE it
+                    # instead: an acknowledged alert is NEVER reopened, so once swept it is gone for good, while a
+                    # genuinely new finding still comes through as its own alert. Only a true one-off (not a recurring
+                    # PC-health finding) is closed as plain "fixed".
+                    recurring = (r.get("kind", "") or "") in _RECUR_KINDS or (x.get("source") == "PC health")
+                    status = "acknowledged" if (env_beacon or recurring) else "fixed"
                     self.alert_log.set_status([x["id"]], status, by="auto-closed: %s" % why)
                     closed += 1
             if closed:
