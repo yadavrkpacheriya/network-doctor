@@ -709,3 +709,14 @@ class UpdateAllPermanentFix(unittest.TestCase):
         self.assertIn("network name cannot be found", b)
         # a dead-share refusal is reframed as the normal LAN path, not surfaced as an alarming failure
         self.assertIn("updating themselves over the LAN", b)
+        # 12 Dec (Rakesh: MAYANK on 2.7.3, blank password, got a "wrong password" push error). A PC already on a
+        # self-updating agent must ALWAYS go over the LAN - never the admin push - even when it is stale/off, so it
+        # is never pushed to (and never shows a password error). The old `and not (is_stale ...)` exception is gone.
+        self.assertNotIn("not (is_stale and t.get", b)
+        self.assertIn("if cur is None or cur >= EP.SELF_UPDATE_FLOOR:", b)
+
+    def test_blank_password_is_explained_not_called_wrong(self):
+        # 1326 / logon failure is also what a BLANK-password account returns; the hint must say so, not just "wrong".
+        import nd_deploy as D
+        hint = D._net_hint("System error 1326 has occurred. Logon failure: unknown user name or bad password.")
+        self.assertIn("blank password", hint)

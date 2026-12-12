@@ -657,7 +657,11 @@ def _net_hint(out):
         return "that admin account is disabled on the PC - enable it or use a different admin login"
     if "error 86" in o or "system error 86" in o or "password is not correct" in o or "1326" in o or \
             "logon failure" in o:
-        return "wrong password for this PC's admin account"
+        # 1326 / logon failure is ALSO what a BLANK-password admin account returns - Windows blocks a network
+        # logon with an empty password by default. So this is "wrong OR blank password", not just wrong (Rakesh,
+        # 12 Dec: MAYANK has no password). The admin push can't use such an account; the PC self-updates over the
+        # LAN with no password instead, or the one-file setup gets it current once.
+        return "the admin login was refused (wrong password, or the account has a blank password, which Windows blocks over the network)"
     if "not supported" in o or "1312" in o:
         return ("the PC refused the login authority even host-qualified - usually a workgroup PC that needs "
                 "LocalAccountTokenFilterPolicy=1, or admin-share/File & Printer Sharing turned off")

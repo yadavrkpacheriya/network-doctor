@@ -1,3 +1,19 @@
+## Network Doctor 8.29
+
+### A PC with no admin password no longer shows a "wrong password" update error
+
+A PC that is already on a modern agent updates itself over the LAN and needs no admin password at all. One such
+PC (on an older-but-still-self-updating agent, offline at the time) was being sent down the admin-share push path
+and failing with "wrong password" — even though it had no password. Two fixes:
+
+- A PC already on a self-updating agent is now ALWAYS updated over the LAN, never pushed to over the Windows admin
+  share — whether it is online or offline. It simply updates itself the next time it comes online. So it never
+  needs a password and never shows that error.
+- When the admin push genuinely is used and the login is refused, the message now explains it could be a wrong
+  password OR a blank-password account (which Windows blocks over the network) — not just "wrong password".
+
+---
+
 ## Network Doctor 8.28
 
 ### The agent-update result now names the PC that couldn't be reached

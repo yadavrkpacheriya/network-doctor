@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.28"
+VERSION = "8.29"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2840,14 +2840,17 @@ class App(tk.Tk):
             # it may well already be current) is handled over the LAN: queue "update-now" and let it apply itself
             # when it next reports. We do NOT force the admin-share push on an unknown PC - that was the source of
             # the "16 PCs: request not supported" wall, because every workgroup PC with no live row landed here.
-            is_stale = bool(r and r.get("stale"))              # agent hasn't reported in 1h+ - it may be dead
-            if (cur is None or cur >= EP.SELF_UPDATE_FLOOR) and not (is_stale and t.get("ip") not in dead):
-                # a LIVE self-updating agent just needs the LAN "update-now" nudge. A STALE one isn't polling, so
-                # the nudge can't reach it - if its share works, fall through to the re-push below to revive it
-                # (Rakesh, 10 Dec: live-but-stale agents not updating). Only skip the push when the share is dead.
+            is_stale = bool(r and r.get("stale"))              # agent hasn't reported in 1h+ - it may just be off
+            # A PC already on a SELF-UPDATING agent (>= floor) is ALWAYS handled over the LAN - never the admin-share
+            # push. It fetches the new agent itself from the share and needs no admin password at all. This is true
+            # whether it is live or stale: a live one gets the "update-now" nudge now; a stale one (off right now, or
+            # a blank-password account that can't be reached over the network anyway) simply self-updates the next
+            # time it comes online and polls. Pushing to it was pointless and produced the misleading "wrong
+            # password" error on a PC that has no password / doesn't need one (Rakesh, 12 Dec: MAYANK on 2.7.3).
+            if cur is None or cur >= EP.SELF_UPDATE_FLOOR:
                 selfupd += 1
                 try:
-                    self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s
+                    self.queue_agent_want(t.get("name") or t.get("ip"), "update-now")   # update within ~60s when it polls
                 except Exception:  # noqa: BLE001
                     pass
             elif t.get("ip") in dead:
