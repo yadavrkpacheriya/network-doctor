@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -48,18 +48,27 @@ if ($Mode -eq "shot") {
                 if ($win.Current.ProcessId) { $app = (Get-Process -Id $win.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName }
             }
         } catch {}
+        # Routine per-minute shots are stored SMALL (~40-70 KB: 960px wide, lower quality) so a minute-by-minute
+        # stream doesn't pile up on the IT PC. A FULL shot (true resolution, high quality) is taken only on demand,
+        # signalled by a flag file the SYSTEM agent drops just before triggering us (Rakesh, 12 Dec).
+        $full = $false
+        try { $full = Test-Path ($env:ProgramData + "\NetworkDoctor\agent\shot-full.flag") } catch {}
         $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
         if (-not $b -or $b.Width -le 0) { exit }
         $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
-        $scale = [math]::Min(1.0, 1280.0 / $b.Width)
+        $maxW = if ($full) { [double]$b.Width } else { 960.0 }    # full = no downscale; routine = cap at 960px wide
+        $scale = [math]::Min(1.0, $maxW / $b.Width)
         $w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
         $small = New-Object System.Drawing.Bitmap $w, $h
-        $g2 = [System.Drawing.Graphics]::FromImage($small); $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
+        $g2 = [System.Drawing.Graphics]::FromImage($small)
+        $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
         $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
         $bytes = $null
-        foreach ($q in @(55, 40, 28)) {                          # the IT PC takes pieces up to 512 KB
+        $qlist = if ($full) { @(85, 70, 55) } else { @(40, 30, 22) }   # the IT PC takes pieces up to 512 KB
+        foreach ($q in $qlist) {
             $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
             $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]$q)
             $ms = New-Object System.IO.MemoryStream
@@ -1575,6 +1584,7 @@ function Sample-Activity {
         # CSV-safe
         $app = ($app -replace '[",\r\n]',' '); $title = ($title -replace '[",\r\n]',' ')
         $state = if (-not $loggedOn) { "off" } elseif ($idleSec -ge 300) { "idle" } else { "active" }
+        $script:LastActive = ($state -eq "active")   # cheap signal reused to pace the per-minute screenshot (Rakesh, 12 Dec)
         $logName = "activity-" + $pc + "-" + (Get-Date -Format "yyyyMMdd") + ".csv"
         $header = "epoch,state,idle_s,app,title"
         $line = @([int64](Get-Date -UFormat %s), $state, [int]$idleSec, $app, $title) -join ","
@@ -1660,11 +1670,15 @@ function Capture-Screen {
     # PRIVACY (Rakesh, 11 Dec): the screenshot is for the IT PC ONLY - never kept on the user's own PC. The helper
     # in the user's session encodes it in memory and passes the bytes to this SYSTEM agent over a local pipe; this
     # agent sends them to the IT PC. If the IT PC can't be reached the shot is dropped; nothing is written locally.
-    param([switch]$ForName)
+    param([switch]$ForName, [switch]$Full)
     if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -eq 0) { return $null }   # nobody signed in
     if (-not (Private-Http) -and -not (Central-Up)) { return $null }
     Ensure-ShotTask
     if (-not $script:ShotTaskOk) { return $null }
+    # A full-resolution shot is signalled to the in-session helper by a flag file (removed again right after), so
+    # routine per-minute shots stay small and only an on-demand capture is full size (Rakesh, 12 Dec).
+    $flag = $local + "\shot-full.flag"
+    try { if ($Full) { Set-Content -LiteralPath $flag -Value "1" -ErrorAction SilentlyContinue } else { Remove-Item -LiteralPath $flag -Force -ErrorAction SilentlyContinue } } catch {}
     $srv = $null; $app = ""; $title = ""; $bytes = $null
     try {
         $sec = New-Object System.IO.Pipes.PipeSecurity
@@ -1686,8 +1700,12 @@ function Capture-Screen {
         $bytes = $br.ReadBytes($bl)
         if ($bytes.Length -ne $bl -or $bytes[0] -ne 0xFF -or $bytes[1] -ne 0xD8) { return $null }  # a JPEG or nothing
     } catch { return $null }
-    finally { if ($srv) { try { $srv.Dispose() } catch {} } }
-    $fname = "shot-" + $pc + "-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".jpg"
+    finally {
+        if ($srv) { try { $srv.Dispose() } catch {} }
+        try { Remove-Item -LiteralPath $flag -Force -ErrorAction SilentlyContinue } catch {}   # never leave the full flag set
+    }
+    $suffix = if ($Full) { "-full" } else { "" }
+    $fname = "shot-" + $pc + "-" + (Get-Date -Format "yyyyMMdd-HHmmss") + $suffix + ".jpg"
     $sent = $false
     if (Private-Http) { $sent = ((Post-Private $fname $bytes 0 $true) -eq $bytes.Length) }
     if (-not $sent -and (Central-Up)) {
@@ -1971,6 +1989,7 @@ function Evacuate-Data {
 # to the Network Doctor app) plus a look at the share, which here never answers and can hang for seconds each time.
 # Now: ONE question a minute fetches every job queued for this PC ("what=*", app 8.20+); an older app gets the old
 # per-job question, but each job is asked at most once a minute. The share is looked at once every 10 minutes.
+$script:LastActive = $false    # set each minute by Sample-Activity; paces the per-minute screenshot
 $script:WantMap = @{}; $script:WantAt = [DateTime]::MinValue; $script:WantBatch = $null
 $script:WantOne = @{}
 $script:CentralAt = [DateTime]::MinValue; $script:CentralUp = $false
@@ -4222,10 +4241,17 @@ while ($true) {
     # min. The clear-proof history LOG inside it is watermark-deduped, so a shorter cycle never double-logs.
     if ($tick -eq 20 -or ($tick % 200 -eq 0)) { Write-UsageData }
     if ($tick % 20 -eq 0) { try { Sample-Activity } catch {} }  # every ~60s: one row of the day timeline (idle/active + foreground app) - Rakesh, 11 Dec
-    if (($tick % 200 -eq 0) -or (($tick % 20 -eq 0) -and (Want "screen-now"))) {          # ~every 10 min, plus on demand: a screenshot for the
-        try {                                                   # productivity view / real-site confirmation (only when
+    # Screenshot cadence (Rakesh, 12 Dec: "it also should be every minute"). Every ~60s WHILE someone is actively
+    # using the PC - that's live enough to watch. A logged-in-but-idle or off PC falls back to a ~10 min heartbeat
+    # so we don't re-upload the same frozen screen 60x an hour (26 PCs x 512 KB a shot). Plus on demand ("screen-now").
+    # $script:LastActive is set a few lines up by Sample-Activity, so this reuses that idle check for free.
+    # On demand ("screen-now" from the app) captures a FULL-resolution shot; routine shots are stored small.
+    $wantNow = ($tick % 20 -eq 0) -and (Want "screen-now")
+    $shotDue = ($tick % 20 -eq 0 -and $script:LastActive) -or ($tick % 200 -eq 0) -or $wantNow
+    if ($shotDue) {
+        try {
             if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) {  # someone is at the PC; not a stream
-                [void](Capture-Screen)
+                [void](Capture-Screen -Full:$wantNow)
             }
         } catch {}
     }

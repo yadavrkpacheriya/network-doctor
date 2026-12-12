@@ -150,6 +150,103 @@ def sweep_private(configured=""):
     return moved
 
 
+_SHOT_KEEP_FILE = "shot-keep.txt"
+
+
+def _keep_path(configured=""):
+    return os.path.join(private_dir(configured), _SHOT_KEEP_FILE)
+
+
+def load_shot_keep(configured=""):
+    """The set of screenshot basenames the owner marked 'Keep' - these are never auto-deleted. Full-resolution
+    on-demand shots (shot-...-full.jpg) are kept by default too, so a deliberate capture is never swept."""
+    keep = set()
+    try:
+        with open(_keep_path(configured), encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln:
+                    keep.add(ln)
+    except OSError:
+        pass
+    return keep
+
+
+def set_shot_keep(name, keep, configured=""):
+    """Mark one screenshot kept (keep=True) or let it expire again (keep=False). `name` is the bare shot-....jpg
+    (without any .enc). Returns True on success."""
+    base = os.path.basename(name or "")
+    if base.endswith(".enc"):
+        base = base[:-4]
+    if not base.startswith("shot-"):
+        return False
+    have = load_shot_keep(configured)
+    if keep:
+        have.add(base)
+    else:
+        have.discard(base)
+    try:
+        d = private_dir(configured)
+        os.makedirs(d, exist_ok=True)
+        tmp = _keep_path(configured) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(sorted(have)) + ("\n" if have else ""))
+        os.replace(tmp, _keep_path(configured))
+        return True
+    except OSError:
+        return False
+
+
+def prune_shots(configured="", days=7):
+    """Auto-delete screenshots older than `days` (default 7) UNLESS the owner marked them Keep (Rakesh, 12 Dec:
+    'if i did not save specifically then it should auto delete in 7 days'). On-demand full-resolution shots
+    (shot-...-full.jpg) are treated as kept. Routine per-minute shots are small and expire on their own. Runs on
+    the IT PC over its own files; returns the number deleted."""
+    import time
+    d = private_dir(configured)
+    keep = load_shot_keep(configured)
+    cutoff = time.time() - days * 86400
+    removed = 0
+    alive_keep = set()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    for name in names:
+        low = name.lower()
+        if not low.startswith("shot-"):
+            continue
+        base = name[:-4] if name.endswith(".enc") else name
+        if not low.endswith((".jpg", ".jpg.enc")):
+            continue
+        if base in keep or "-full." in low:        # explicitly kept, or a deliberate full-res capture
+            alive_keep.add(base)
+            continue
+        p = os.path.join(d, name)
+        try:
+            if os.path.getmtime(p) < cutoff:
+                os.remove(p)
+                removed += 1
+        except OSError:
+            pass
+    # tidy the keep-list: drop entries whose file is gone, so it can't grow forever
+    if keep and keep != alive_keep:
+        try:
+            still = set()
+            cur = set(os.listdir(d))
+            for b in keep:
+                if b in cur or (b + ".enc") in cur:
+                    still.add(b)
+            if still != keep:
+                tmp = _keep_path(configured) + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write("\n".join(sorted(still)) + ("\n" if still else ""))
+                os.replace(tmp, _keep_path(configured))
+        except OSError:
+            pass
+    return removed
+
+
 def _is_report(name):
     """Exactly the names an agent delivers - the same rule the receiver uses, so the two can never drift."""
     try:

@@ -1,3 +1,41 @@
+## Network Doctor 8.33
+
+#### agent version 2.9.8
+
+### Screenshots are small and tidy themselves — full resolution on demand
+
+With a screenshot every minute, keeping every one at full size would fill the IT PC. Now:
+
+- **Routine per-minute shots are stored small** (about 40–70 KB each — a 960px-wide, lower-quality JPEG). Enough
+  to see what's on screen, a fraction of the size.
+- **The on-demand "live screenshot" button captures full resolution** (true screen size, high quality), named with
+  a `[full]` tag in the list. That's the way to get a crisp, full-size image of a moment.
+- **Shots auto-delete after 7 days** unless you keep them. In a PC's day view, select a shot and press
+  **"Keep / unkeep"** — kept shots (marked ★) are never deleted; on-demand full shots are kept automatically.
+- Everything stays exactly as private as before: screenshots live only on the IT PC, owner-locked and (if you set a
+  screenshot password) encrypted.
+
+*Note:* "full size" for a past routine shot means that stored small image — a moment that has passed can't be
+re-photographed at higher resolution. Use the live screenshot button whenever you need true full resolution now.
+
+---
+
+## Network Doctor 8.32
+
+#### agent version 2.9.7
+
+### Live screenshots now refresh every minute while someone is working
+
+The automatic screenshot was taken every ~10 minutes. Now:
+
+- **A PC that's actively in use gets a fresh screenshot every ~60 seconds** — live enough to watch what's on screen.
+- **An idle or switched-off PC falls back to a ~10-minute heartbeat**, so the same frozen screen isn't re-uploaded
+  60 times an hour (26 PCs × ~0.5 MB a shot would be a lot of needless traffic for no new information).
+- The on-demand "live screenshot" button still fires within ~60 seconds, unchanged.
+- Screenshots are still taken only when someone is signed in, kept on the IT PC only, owner-locked and encrypted.
+
+---
+
 ## Network Doctor 8.31
 
 #### agent version 2.9.6

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.31"
+VERSION = "8.33"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1265,6 +1265,10 @@ class App(tk.Tk):
             cfg = self._settings().get("endpoint_dir") or ""
             EP.secure_private_dir(cfg)
             EP.sweep_private(cfg)
+            try:
+                EP.prune_shots(cfg, days=7)   # auto-delete shots older than 7 days unless Kept (Rakesh, 12 Dec)
+            except Exception:  # noqa: BLE001
+                pass
             pw = getattr(self, "_shot_pw_cache", None)
             if self._settings().get("shot_vault") and pw:
                 import nd_vault as V
@@ -2605,6 +2609,8 @@ class App(tk.Tk):
                   foreground="#334155", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(6, 0))
         shots_lb = tk.Listbox(parent, height=5)
         shots_lb.pack(fill="x")
+        shots_btns = ttk.Frame(parent)
+        shots_btns.pack(anchor="w", pady=(2, 0))
         shots_var = tk.StringVar(value="")
         ttk.Label(parent, textvariable=shots_var, foreground="#475569", wraplength=840,
                   justify="left").pack(anchor="w", pady=(2, 0))
@@ -2649,6 +2655,45 @@ class App(tk.Tk):
                 subprocess.Popen(["xdg-open", open_path])
         shots_lb.bind("<Double-1>", open_shot)
 
+        def _shot_base(i):
+            fn = self._daytl_shots[i].get("shot", "") if 0 <= i < len(self._daytl_shots) else ""
+            return _os.path.basename(fn) if fn else ""
+
+        def toggle_keep():
+            import os as _os  # noqa: F811
+            sel = shots_lb.curselection()
+            if not sel:
+                return
+            i = sel[0]
+            base = _shot_base(i)
+            if not base:
+                return
+            cfg = self._settings().get("endpoint_dir") or ""
+            kept = base in EP.load_shot_keep(cfg)
+            EP.set_shot_keep(base, not kept, cfg)   # flip: keep forever <-> let it expire in 7 days
+            refresh_shot_list()
+
+        ttk.Button(shots_btns, text="Open", command=open_shot).pack(side="left")
+        ttk.Button(shots_btns, text="Keep / unkeep", command=toggle_keep).pack(side="left", padx=(6, 0))
+
+        def refresh_shot_list():
+            import os as _os  # noqa: F811
+            cfg = self._settings().get("endpoint_dir") or ""
+            try:
+                kept = EP.load_shot_keep(cfg)
+            except Exception:  # noqa: BLE001
+                kept = set()
+            shots_lb.delete(0, "end")
+            for s in self._daytl_shots:
+                base = _os.path.basename(s.get("shot", "") or "")
+                star = "★ " if base in kept else ""
+                full = "  [full]" if "-full." in base.lower() else ""
+                shots_lb.insert("end", "%s%s   %s   %s%s" % (
+                    star, s.get("at", ""), s.get("app", "") or "-",
+                    (s.get("title", "") or "")[:64], full))
+
+        self._refresh_shot_list = refresh_shot_list
+
         def load(date=None):
             folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
 
@@ -2683,13 +2728,11 @@ class App(tk.Tk):
                                              a.get("idle_min", 0), a.get("sessions", 0), a.get("verdict", "")))
             shots = rep.get("shots", [])
             self._daytl_shots = shots
-            shots_lb.delete(0, "end")
-            for s in shots:
-                shots_lb.insert("end", "%s   %s   %s" % (s.get("at", ""), s.get("app", "") or "-",
-                                                         (s.get("title", "") or "")[:70]))
-            shots_var.set("%d screenshot(s) that day. Double-click one to open it. Capture is ~every 10 min while "
-                          "someone is active, and on demand. They are written only to this IT PC - never left on "
-                          "the user's machine." % len(shots))
+            refresh_shot_list()
+            shots_var.set("%d screenshot(s) that day. Double-click one to open it (★ = kept). Capture is every ~1 min "
+                          "while someone is active, plus on demand (the on-demand one is full resolution). Routine "
+                          "shots are small and auto-delete after 7 days unless you press \"Keep\". They are stored "
+                          "only on this IT PC - never left on the user's machine." % len(shots))
 
         daysel.bind("<<ComboboxSelected>>", lambda e: load(daysel.get().replace("-", "")))
         load()
