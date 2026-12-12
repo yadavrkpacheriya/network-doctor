@@ -759,6 +759,30 @@ def live_pcs(folder, now=None):
         kind = (g.get("kind") or "").lower()
         if kind in HOUSEKEEPING and order.get(sev, 0) > order["note"]:
             sev = "note"
+        # A SECURITY finding the app judges a LIKELY-FALSE alarm (an environmental phone-home, a signed program, a
+        # cloud address) must NOT keep a PC red in the fleet "need attention" count - that count should reflect only
+        # real problems (Rakesh, 12 Dec: show only real issues). Downgrade only such security notes; a disk/memory/
+        # hardware fault is NEVER downgraded here (a failing disk is real), nor is a genuine/check finding.
+        _SECURITY = {"rogue_program", "rogue", "breach", "malware", "fileless", "bad_parent", "beacon",
+                     "new_dest", "contained"}
+        if sev in ("warning", "critical") and kind in _SECURITY:
+            blob = (g.get("detail") or "") + " " + (g.get("title") or g.get("item") or "")
+            try:
+                verdict = _PH.judge_alert(kind, "", blob).get("verdict")
+            except Exception:  # noqa: BLE001
+                verdict = ""
+            low = blob.lower()
+            # A bare beacon/new_dest - a steady connection that names only an outside ADDRESS, with no program
+            # (.exe) and no proof marker behind it - is environmental background traffic, not a breach. With the
+            # 2.9.1 agent these are already notes; this also quietens the backlog raised by older agents so a PC
+            # with nothing but phone-home noise reads OK in the "need attention" count. A beacon WITH a program or
+            # a proof marker (score/confirmed/hidden/unsigned) keeps its severity, as does any genuine finding.
+            bare_beacon = (kind in ("beacon", "new_dest") and ".exe" not in low
+                           and not any(s in low for s in ("score", "confirmed", "known bad", "unsigned",
+                                                           "hidden", "encoded", "not validly signed",
+                                                           "could not be identified")))
+            if verdict == "likely_false" or bare_beacon:
+                sev = "note"
         if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
             rows[pc]["worst"] = sev
         if sev in ("warning", "critical") and len(rows[pc]["findings"]) < 6:

@@ -351,6 +351,32 @@ class LiveMetricsAndFreshness(unittest.TestCase):
         r = {x["pc"]: x for x in EP.live_pcs(d)}["C"]
         self.assertEqual(r["worst"], "critical")
 
+    def test_environmental_phone_home_does_not_keep_a_pc_red(self):
+        # 12 Dec (Rakesh: "need attention" should count only real issues). A beacon finding the app judges a
+        # likely-false environmental phone-home must NOT keep the PC flagged warning/critical in the fleet count.
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        self._mk(d, "E", {"hostname": "E", "agent": "2.9.1", "hw": {}})
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-E-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,E,beacon,warning,27.123.42.204,Steady phone-home to 27.123.42.204\n"
+                     % time.strftime("%Y-%m-%d %H:%M:%S"))
+        r = {x["pc"]: x for x in EP.live_pcs(d)}["E"]
+        self.assertIn(r["worst"], ("ok", "note"))     # not warning/critical - it's environmental noise
+
+    def test_a_disk_fault_is_never_downgraded(self):
+        # the security-note downgrade must NOT touch a real hardware fault
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        self._mk(d, "F", {"hostname": "F", "agent": "2.9.1", "hw": {}})
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-F-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,F,disk_smart,critical,Disk,SSD life used 90%%\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        r = {x["pc"]: x for x in EP.live_pcs(d)}["F"]
+        self.assertEqual(r["worst"], "critical")
+
     def test_freshness_label_and_stale_flag(self):
         import nd_endpoint as EP, tempfile
         d = tempfile.mkdtemp()

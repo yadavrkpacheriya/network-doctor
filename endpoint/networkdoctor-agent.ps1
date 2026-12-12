@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.2"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -822,7 +822,17 @@ function Scan-Rogue {
         # running from TEMP" shape that otherwise scores critical. This is normal Windows behaviour on every PC,
         # so skip this one known case by name+location (it may already be deleted, so Test-Path can't vouch for it).
         $nmlow = "$($p.Name)".ToLower()
-        if ($nmlow -eq "dismhost.exe" -and $low -like "*\windows\temp\*") { continue }
+        # DismHost.exe is Windows' own DISM / Windows-Update servicing helper. It is copied into a random GUID
+        # folder under Windows\TEMP, run, and its folder deleted while still running - the exact "deleted-while-
+        # running from a random TEMP folder" shape that otherwise scores 6+ (Rakesh, 12 Dec: GOVIND flagged it,
+        # score 6, during an update). Match on the PATH as well as the process name (CIM's Name can be blank for a
+        # vanishing process, and the path is what the alert showed), so this known-safe case is always skipped.
+        if (($nmlow -eq "dismhost.exe" -or $low -like "*\dismhost.exe") -and $low -like "*\windows\temp\*") { continue }
+        # The same servicing pattern: TiWorker / TrustedInstaller / wuauclt and other Windows Update helpers run
+        # hidden from temp during an update. If the file is still on disk and validly Microsoft-signed, it was
+        # already skipped above; this covers the deleted-while-running update helpers by name+Windows location.
+        if ($nmlow -in @("tiworker.exe","trustedinstaller.exe","wuauclt.exe","sedlauncher.exe","sedsvc.exe") `
+                -and ($low -like "*\windows\*")) { continue }
         $score = 0; $why = @()
         if (-not (Test-Path -LiteralPath $exe)) {
             $score += 4; $why += "its file has been deleted from disk while it is still running"

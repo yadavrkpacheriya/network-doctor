@@ -94,6 +94,26 @@ class FailedLoginsReportedOnce(unittest.TestCase):
         self.assertIn("foreach ($e in $fresh)", self.fn)
 
 
+class WindowsUpdateHelpersAreNotRogue(unittest.TestCase):
+    """12 Dec (Rakesh: GOVIND flagged DismHost.exe, score 6, during a Windows update). DismHost and the other
+    update servicing helpers run hidden from a random TEMP/GUID folder and delete themselves while running - the
+    exact rogue shape - so they must be skipped by name+location, matched on the PATH too (a vanishing process can
+    have a blank Name)."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_dismhost_is_skipped_by_path_not_only_name(self):
+        blk = self.a[self.a.index("# DismHost.exe is Windows' own DISM"):]
+        blk = blk[:blk.index("$score = 0")]
+        self.assertIn('$low -like "*\\dismhost.exe"', blk)       # path match, not only $p.Name
+        self.assertIn('$low -like "*\\windows\\temp\\*"', blk)
+        self.assertIn("continue", blk)
+
+    def test_other_update_helpers_are_skipped(self):
+        self.assertIn("tiworker.exe", self.a)
+        self.assertIn("trustedinstaller.exe", self.a)
+
+
 class BeaconNeedsASuspiciousProgram(unittest.TestCase):
     """11-12 Dec (Rakesh: "Steady phone-home error again and again, fix it permanently"). A nameless outside IP is
     NOT proof of malware - countless legit ISP/CDN/SaaS endpoints in India have no reverse-DNS. The agent must only

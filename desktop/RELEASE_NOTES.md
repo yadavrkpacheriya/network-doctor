@@ -1,3 +1,23 @@
+## Network Doctor 8.22
+
+#### agent version 2.9.2
+
+### Cleaner, less confusing PC view — and only real issues count
+
+- **No more repeating sections.** On a PC's details, each finding was showing two or three times (once under
+  "Issues", again under "Security", with its fix text repeated). Now every finding appears once: real problems to
+  fix in one place, security findings in another, and routine background-traffic notes folded into a single quiet
+  line instead of filling the list.
+- **"Need attention" now counts only real problems.** A PC whose only findings are environmental phone-home notes
+  (normal background traffic) no longer shows red in the Computers list — so the count reflects things that
+  actually need you. A failing disk, a real breach or an unconfirmed lead still counts, as before.
+- **The blank alert pop-up is fixed.** The small alert/Troubleshoot window sometimes opened empty; it now always
+  shows its contents (or a clear "no new problems right now" when there are none).
+- **Windows Update no longer looks like an attack.** DismHost.exe and the other Windows-Update servicing helpers,
+  which run hidden from a temporary folder during an update, are no longer flagged as a hidden-code threat.
+
+---
+
 ## Network Doctor 8.21
 
 #### agent version 2.9.1

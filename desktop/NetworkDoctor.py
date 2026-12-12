@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.21"
+VERSION = "8.22"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1964,13 +1964,28 @@ class App(tk.Tk):
             ttk.Button(bb, text="Limited - block only bad address", command=lambda p=pc: self._livepcs_act("contain_limited", p)).pack(side="left", padx=6)
             ttk.Button(bb, text="Turn off auto-protect here", command=lambda p=pc: self._livepcs_act("netshield_off", p)).pack(side="left", padx=6)
 
-        ic = nd_tabs.section_card(out, "Issues on this PC (%d) - fix each one, or all at once" % len(issues),
-                                  "#c2410c" if issues else "#059669")
-        if not issues:
+        # Split the findings so nothing is shown twice (Rakesh, 12 Dec: sections repeat themselves). Security
+        # findings (breach/rogue/beacon/fileless) go ONLY in the Security section below; everything else (disk,
+        # slow, memory...) goes here. And a likely-false / note-level finding (the environmental phone-home) is
+        # NOT a problem to fix - it is folded into a single quiet summary line instead of filling the list.
+        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware", "fileless", "bad_parent", "beacon"}
+
+        def _is_noise(x):
+            return (x.get("verdict") == "likely_false") or (x.get("sev") or "").lower() == "note"
+        real_issues = [x for x in issues if not _is_noise(x)]
+        noise = [x for x in issues if _is_noise(x)]
+        non_security = [x for x in real_issues if (x.get("kind") or "").lower() not in BREACH]
+
+        ic = nd_tabs.section_card(out, "Issues on this PC (%d) - fix each one, or all at once" % len(non_security),
+                                  "#c2410c" if non_security else "#059669")
+        if noise:
+            ttk.Label(ic, text="(%d routine note(s) hidden - normal background traffic / known-safe, nothing to do)"
+                      % len(noise), foreground="#94a3b8").pack(anchor="w", pady=(0, 2))
+        if not non_security:
             ttk.Label(ic, text="No warnings or critical issues. This PC looks healthy.",
                       foreground="#059669").pack(anchor="w")
         else:
-            for x in issues:
+            for x in non_security:
                 box = ttk.Frame(ic); box.pack(fill="x", pady=3)
                 sev = (x.get("sev") or "").upper()
                 head = x.get("title") or x.get("item", "")
@@ -2010,15 +2025,16 @@ class App(tk.Tk):
                     ttk.Button(br, text="Fix everything on this PC",
                                command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 4))
 
-        # ---- Security & breach ----
-        BREACH = {"rogue_program", "contained", "breach", "rogue", "malware",
-                  "fileless", "bad_parent", "beacon"}
-        breaches = [x for x in issues if (x.get("kind") or "").lower() in BREACH]
+        # ---- Security & breach ---- (only REAL security findings; the environmental phone-home notes are folded
+        # into the quiet summary above, not repeated here - Rakesh, 12 Dec)
+        breaches = [x for x in real_issues if (x.get("kind") or "").lower() in BREACH]
         title = ("Security - BREACH on this PC (%d)" % len(breaches)) if breaches else "Security & breach check"
         sc = nd_tabs.section_card(out, title, "#b91c1c" if breaches else "#0f766e")
         if breaches:
             for x in breaches:
-                ttk.Label(sc, text="⚠ %s - %s" % (x.get("title") or x.get("item", ""), x.get("detail", "")),
+                v = x.get("verdict") or ""
+                tag = {"genuine": "  [GENUINE - act now]", "check": "  [worth checking]"}.get(v, "")
+                ttk.Label(sc, text="⚠ %s - %s%s" % (x.get("title") or x.get("item", ""), x.get("detail", ""), tag),
                           foreground="#b91c1c", wraplength=760, justify="left").pack(anchor="w")
         else:
             ttk.Label(sc, text="No active breach detected on this PC. The agent watches for rogue/adware programs "
@@ -8697,9 +8713,27 @@ class App(tk.Tk):
             ttk.Button(bar, text="Clear all alerts",
                        command=lambda: (self.clear_all_alerts(), w.destroy())).pack(side="right", padx=6)
             self.alert_txt = text_box(w)
-        t = self.alert_txt
+        # The text area must exist AND still belong to this window; if the window was rebuilt or the widget was
+        # destroyed, recreate it - otherwise the popup renders blank (Rakesh, 12 Dec: a blank Troubleshoot window).
+        t = getattr(self, "alert_txt", None)
+        try:
+            ok = t is not None and t.winfo_exists() and t.winfo_toplevel() is w
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            self.alert_txt = t = text_box(w)
         t.configure(state="normal")
         t.delete("1.0", "end")
+        if not self.alert_lines:
+            t.insert("end", "No new problems right now.\n", "h1")
+            t.insert("end", "This window shows new alerts as they happen. Use the buttons below to open the full "
+                            "Alerts list or Root cause.\n", "mute")
+            t.configure(state="disabled")
+            try:
+                w.deiconify(); w.lift()
+            except Exception:  # noqa: BLE001
+                pass
+            return
         t.insert("end", "New network problems\n", "h1")
         for ts, sv, tx in reversed(self.alert_lines):
             r = AL.explain(tx, sv, self.lip, self.gw, self.net)
