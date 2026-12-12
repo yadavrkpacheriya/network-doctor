@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.33"
+VERSION = "8.34"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1578,7 +1578,7 @@ class App(tk.Tk):
         # the count sits on the RIGHT, bold, so the fleet status reads at a glance
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, style="CardHead.TLabel").pack(side="right", padx=(10, 2))
-        ttk.Button(top, text="↻", width=3, command=self._livepcs_refresh).pack(side="right")
+        ttk.Button(top, text="↻", width=3, command=lambda: self._livepcs_refresh(clicked=True)).pack(side="right")
         # primary: the one button that does the most
         ttk.Button(top, text="Fix everything + update agents", style="Big.TButton",
                    command=self._livepcs_fix_everything).pack(side="left")
@@ -1655,17 +1655,30 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             self._livepcs_auto_on = False
 
-    def _livepcs_refresh(self):
+    def _livepcs_refresh(self, clicked=False):
         # Read the report folder OFF the UI thread - it scans every pc-*.json and health CSV, which with many
         # PCs took long enough to freeze the window (Rakesh, 3 Dec: "not responding 8 of 10 times"). The heavy
         # read runs in a worker; the table is rendered back on the UI thread via the queue. Guarded so only one
         # refresh runs at a time (the 30s auto-refresh could otherwise stack up).
+        import time as _t
+        # Self-healing guard: if a previous read's render callback was dropped (tab closed mid-read, queue lost),
+        # the flag could stay True forever and then EVERY ↻ click did nothing (Rakesh, 12 Dec). Clear it if the
+        # last read started more than 20 s ago - a real read never takes that long.
         if getattr(self, "_livepcs_reading", False):
-            return
+            if _t.monotonic() - getattr(self, "_livepcs_read_at", 0) < 20:
+                return
+            self._livepcs_reading = False
         tv = getattr(self, "livepcs_tv", None)
         if not tv:
             return
         self._livepcs_reading = True
+        self._livepcs_read_at = _t.monotonic()
+        if clicked:
+            # a manual click always gets visible feedback, even when the data turns out unchanged
+            try:
+                self.livepcs_count.set("Refreshing...")
+            except Exception:  # noqa: BLE001
+                pass
 
         endpoint_dir = self._settings().get("endpoint_dir") or ""
 
@@ -1737,7 +1750,9 @@ class App(tk.Tk):
         if old_n:
             extra.append("%d on an old agent - app will re-push" % old_n)
         tail = ("   |   " + ", ".join(extra)) if extra else ""
-        self.livepcs_count.set("%d PC(s) reporting - %d need attention%s" % (len(rows), bad, tail))
+        import time as _t
+        when = _t.strftime("%H:%M:%S")
+        self.livepcs_count.set("%d PC(s) reporting - %d need attention%s   (updated %s)" % (len(rows), bad, tail, when))
 
     def _livepcs_pick(self, _=None):
         # The below-the-list detail panel was removed (each PC opens in its own window now, Rakesh 12 Dec). This is

@@ -1,3 +1,20 @@
+## Network Doctor 8.34
+
+#### agent version 2.9.8
+
+### The Computers refresh button (↻) now always does something visible
+
+Clicking ↻ re-reads every PC's latest report, but if the data hadn't changed since the last read there was no
+sign anything happened — and if an earlier read had been interrupted, the button could get stuck and ignore every
+later click. Now:
+
+- **The status line shows "Refreshing..." on click, then the fresh counts with an "(updated HH:MM:SS)" time** — so
+  every click visibly updates, even when the numbers are the same.
+- **The one-refresh-at-a-time guard now self-heals** (clears itself after 20 seconds), so a ↻ click can never be
+  silently ignored again.
+
+---
+
 ## Network Doctor 8.33
 
 #### agent version 2.9.8
