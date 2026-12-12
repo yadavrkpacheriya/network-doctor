@@ -1,3 +1,19 @@
+## Network Doctor 8.44
+
+#### agent version 2.9.12
+
+### Groundwork for plain home / fiber routers (BSNL, Sharp, TP-Link)
+
+First step toward supporting a simple Wi-Fi/fiber router that has no manageable API like the office MikroTik. This
+release adds the read-only engine (no login, open standards only): it identifies the router's brand / model /
+firmware from UPnP, asks the router for its own WAN IP, and works out whether the line is behind CGNAT (common on
+home BSNL fiber) - which decides whether the home network can be reached from outside at all.
+
+This is the foundation; the on-screen router view and any model-specific device-list read are added next, once the
+exact router model is known. Nothing else changes.
+
+---
+
 ## Network Doctor 8.43
 
 #### agent version 2.9.12

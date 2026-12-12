@@ -93,3 +93,4 @@ nd_rogue.py
 nd_pcreport.py
 nd_threats.py
 nd_pcautofix.py
+nd_homerouter.py
