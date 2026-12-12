@@ -687,6 +687,28 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
         // The REAL fix for this kind of alert, run on the office PC it is about (Rakesh, 11 Dec: Fix now didn't
         // work - the only button was a dead-end "Open Root cause"). For a disk/slow/crash/breach alert this sends
         // the matching repair (Free & check disk, Security clean, Blue-screen repair...) to that PC's agent.
+        // A flagged risky download: keep-or-remove, decided with the user (Rakesh, 12 Dec).
+        if (a['pc_choices'] is List && (a['pc_choices'] as List).isNotEmpty) ...[
+          for (final ch in (a['pc_choices'] as List).cast<Map<String, dynamic>>())
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: FilledButton.icon(
+                icon: Icon('${ch['job']}'.startsWith('approve') ? Icons.check_circle : Icons.delete_forever),
+                label: Text('${ch['label']} on ${a['pc'] ?? 'the PC'}'),
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                onPressed: () async {
+                  final pcName = '${a['pc'] ?? ''}';
+                  if (!await _confirm(context, '${ch['label']}',
+                      '${'${ch['job']}'.startsWith('approve') ? 'Keep the flagged download(s) on this PC and stop flagging them' : 'Remove the flagged download(s) (moved to quarantine, undoable)'}. Continue?')) return;
+                  if (context.mounted) {
+                    await runOnPc(context, '${ch['job']}', {if (pcName.isNotEmpty) 'pc': pcName},
+                        title: '${ch['label']}');
+                  }
+                },
+              ),
+            ),
+          const SizedBox(height: 8),
+        ],
         if ('${a['pc_job'] ?? ''}'.isNotEmpty) ...[
           FilledButton.icon(
             icon: const Icon(Icons.build_circle),
@@ -1887,6 +1909,33 @@ class LivePcsTab extends StatelessWidget {
             padding: const EdgeInsets.all(12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${rows.length} PC(s) reporting · $needAttention need attention', style: t.titleMedium),
+              // Disconnected important devices + PCs that dropped off, so nothing important stays down unnoticed
+              // (Rakesh, 12 Dec). Hidden when all is connected.
+              Builder(builder: (_) {
+                final disc = (s['disconnected'] is Map) ? s['disconnected'] as Map : const {};
+                final ddev = _ms(disc['devices']);
+                final dpcs = (disc['pcs'] is List) ? (disc['pcs'] as List) : const [];
+                if (ddev.isEmpty && dpcs.isEmpty) return const SizedBox.shrink();
+                final parts = <String>[];
+                if (ddev.isNotEmpty) {
+                  parts.add('${ddev.length} important device(s) offline: ' +
+                      ddev.take(8).map((d) => '${d['name'] ?? d['ip'] ?? '?'}').join(', '));
+                }
+                if (dpcs.isNotEmpty) {
+                  parts.add('${dpcs.length} PC(s) not reporting: ' + dpcs.take(8).join(', '));
+                }
+                return Container(
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.amber.shade100, borderRadius: BorderRadius.circular(6)),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(Icons.link_off, size: 18, color: Colors.amber.shade900),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text('Disconnected — check & reconnect:\n' + parts.join('\n'),
+                        style: TextStyle(color: Colors.amber.shade900, fontSize: 12.5))),
+                  ]),
+                );
+              }),
               if (oldCount > 0)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),

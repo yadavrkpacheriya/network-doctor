@@ -62,3 +62,19 @@ class DisconnectedListIsShown(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MobileSnapshotCarriesNewFeatures(unittest.TestCase):
+    """The phone snapshot must carry the new fields so the mobile app can show them (Rakesh, 12 Dec: update the
+    mobile app with all new features)."""
+    def test_snapshot_has_disconnected_and_download_choices(self):
+        s = APP[APP.index("def _snapshot_build"):]
+        self.assertIn('snap["disconnected"]', s)              # disconnected devices + PCs for the phone
+        self.assertIn("disconnected_important", s)
+        self.assertIn('"eth": r.get("eth"', s)                # inventory columns on the phone too
+        self.assertIn('"nalerts": r.get("nalerts"', s)
+        self.assertIn('if r.get("renamed_away"):', s)         # renamed PCs skipped on the phone
+        self.assertIn('"pc_choices"', APP)                    # risky-download keep/remove choices
+
+    def test_download_decision_jobs_accepted(self):
+        self.assertIn('"approve-downloads", "remove-downloads"', APP)

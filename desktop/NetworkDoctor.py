@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.44"
+VERSION = "8.45"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -10028,12 +10028,14 @@ class App(tk.Tk):
                         (label, ("%d PCs" % done) if done else "all PCs")}
             self.queue_agent_want(pc, name, True)
             return {"ok": True, "message": "%s queued for %s (runs within ~5 minutes)." % (label, pc)}
-        if name in ("fix-cpuram", "fix-disk", "fix-slow", "fix-security", "undo-security", "fix-crash", "fix-all"):
+        if name in ("fix-cpuram", "fix-disk", "fix-slow", "fix-security", "undo-security", "fix-crash", "fix-all",
+                    "approve-downloads", "remove-downloads"):
             # Phone or PC triggers a safe repair the agent runs as SYSTEM (2.4.0), per PC or for ALL.
             pc = str(a.get("pc") or "").strip() or "ALL"
             label = {"fix-cpuram": "Free CPU/RAM", "fix-disk": "Free & check disk", "fix-slow": "Fix slow/hang",
                      "fix-security": "Security hardening", "undo-security": "Undo security hardening",
                      "fix-crash": "Blue-screen repair",
+                     "approve-downloads": "Keep the flagged downloads", "remove-downloads": "Remove the flagged downloads",
                      "fix-all": "Fix everything"}.get(name, name)
             if pc.upper() == "ALL":
                 done = 0
@@ -11024,7 +11026,14 @@ class App(tk.Tk):
                 if head and len(head) <= 40 and " " not in head.strip("- "):
                     pc_name = head
             pc_job, pc_job_label = self._ISSUE_FIX.get(r["kind"], (None, None))
+            # a flagged risky download isn't a one-press "fix" - it's a keep-or-remove decision, so give the phone
+            # both choices for that PC (Rakesh, 12 Dec: chat with the user, then keep or remove).
+            pc_choices = []
+            if r["kind"] == "risky_download" and pc_name:
+                pc_choices = [{"job": "approve-downloads", "label": "Keep (approve)"},
+                              {"job": "remove-downloads", "label": "Remove"}]
             alerts.append({"id": x["id"], "t": x["t"], "last": x["last"], "prio": x["prio"],
+                           "pc_choices": pc_choices,
                            "prio_text": AL.PRIO[x["prio"]], "text": x["text"], "title": r["title"], "why": r["why"],
                            "fix": x["fix"], "status": x.get("status", ""), "count": x.get("count", 1),
                            "kind": r["kind"],                         # so the phone can group/filter by type
@@ -11078,9 +11087,15 @@ class App(tk.Tk):
         try:
             folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
             old_n = 0
-            for r in EP.live_pcs(folder, now=now):
+            pc_rows = EP.live_pcs(folder, now=now)
+            down_pcs = []
+            for r in pc_rows:
+                if r.get("renamed_away"):
+                    continue                     # a renamed PC's old name is retired, not shown on the phone either
                 if r.get("agent_old"):
                     old_n += 1
+                if r.get("stale"):
+                    down_pcs.append(r.get("pc") or r.get("ip") or "?")
                 livepcs.append({"pc": r["pc"], "ip": r.get("ip", ""), "agent": r.get("agent", ""),
                                 "agent_old": bool(r.get("agent_old")),
                                 "cpu": r.get("cpu", ""), "ram": r.get("ram", ""), "disk": r.get("disk", ""),
@@ -11089,6 +11104,9 @@ class App(tk.Tk):
                                 "contained": r.get("contained", ""),
                                 "paused": self._agent_paused(r["pc"]),   # IT stopped monitoring on this PC
                                 "findings": r.get("findings", []),
+                                # inventory columns, same as the PC app (Rakesh, 12 Dec)
+                                "eth": r.get("eth", ""), "disk_status": r.get("disk_status", ""),
+                                "nalerts": r.get("nalerts", 0), "ncrit": r.get("ncrit", 0),
                                 # Full system info so the phone shows the same specs/usage as the PC app detail
                                 # pane (Rakesh, 9 Dec: "I need all functions on mobile also").
                                 "os": r.get("os", ""), "os_version": r.get("os_version", ""),
@@ -11098,6 +11116,13 @@ class App(tk.Tk):
                                 "disk_gb": r.get("disk_gb"), "disk_free_gb": r.get("disk_free_gb")})
             snap["livepcs_old"] = old_n          # how many agents the "Update all agents" button would fix
             snap["can_update_agents"] = bool(DP.admin_creds(self._settings().get("admin_logins") or []))
+            # disconnected important devices + PCs that dropped off, for the phone's own "Disconnected" view
+            try:
+                disc = [{"name": d.get("name", ""), "ip": d.get("ip", ""), "kind": d.get("kind", ""),
+                         "last_seen": d.get("last_seen", "")} for d in core.disconnected_important(list(self.devices))]
+            except Exception:  # noqa: BLE001
+                disc = []
+            snap["disconnected"] = {"devices": disc, "pcs": down_pcs}
         except Exception:  # noqa: BLE001
             pass
         snap["livepcs"] = livepcs

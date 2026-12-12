@@ -1,3 +1,22 @@
+## Network Doctor 8.45
+
+#### agent version 2.9.12   ·   mobile 1.84.0
+
+### The phone app now has the new security features too
+
+The mobile app catches up with everything added on the PC this session:
+
+- **Disconnected list** — the Office PC tab shows an amber line when important devices (cameras, NVR, router,
+  switches, printers) go offline, or a PC stops reporting.
+- **Risky-download decisions** — a flagged download shows **Keep (approve)** and **Remove** buttons on the phone, so
+  you can decide with the user from anywhere.
+- **Ransomware & spreading-threat alerts** flow to the phone like any other breach, with the right one-press fix /
+  quarantine, and the inventory columns (Ethernet, disk health, alert counts) now show on mobile too.
+
+Renamed PCs are retired on the phone as well, so the list stays clean.
+
+---
+
 ## Network Doctor 8.44
 
 #### agent version 2.9.12
