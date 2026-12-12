@@ -561,13 +561,16 @@ class UpdateAllFeedbackIsRobust(unittest.TestCase):
         self.assertIn("msg[1]()", block)
         self.assertIn("must never kill the poll loop", block)
 
-    def test_update_all_result_groups_failures(self):
+    def test_update_all_result_names_the_failing_pcs(self):
+        # 12 Dec (Rakesh: "wrong password error but it doesn't say which PC"). The unreachable PCs must be grouped
+        # by reason AND named, so IT knows exactly which PC to fix.
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         i = src.index("def _livepcs_update_all")
         block = src[i:src.index("def _tab_rca")]
-        self.assertIn("Counter(", block)              # groups reasons
-        self.assertIn("one-file setup", block)        # tells the user the real fallback
-        self.assertNotIn('f["ip"]', block)            # no KeyError-prone access in the result builder
+        self.assertIn("by_reason", block)                       # groups by reason
+        self.assertIn('f.get("name") or f.get("ip")', block)    # and names each PC (ip fallback)
+        self.assertIn("one-file setup", block)                  # tells the user the real fallback
+        self.assertNotIn('f["ip"]', block)                      # no KeyError-prone access
 
 
 class FixEverythingButton(unittest.TestCase):

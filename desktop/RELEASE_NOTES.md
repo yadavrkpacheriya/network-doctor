@@ -1,3 +1,14 @@
+## Network Doctor 8.28
+
+### The agent-update result now names the PC that couldn't be reached
+
+After "Update agents", if a PC couldn't be reached (for example a wrong admin password saved for it), the message
+said how many PCs failed and why — but not *which* ones. It now names each PC next to its reason, so you know
+exactly which machine to fix, and tells you how: open that PC and save the right admin login for it, or run the
+one-file setup on it once.
+
+---
+
 ## Network Doctor 8.27
 
 #### agent version 2.9.4

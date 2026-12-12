@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.27"
+VERSION = "8.28"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2941,13 +2941,23 @@ class App(tk.Tk):
             if ok:
                 parts.append("Pushed the update directly to %d PC(s)." % ok)
             if real_fails:
-                from collections import Counter
-                reasons = Counter((f.get("detail") or "unreachable").strip()[:80] for f in real_fails)
-                parts.append("%d PC(s) could not be reached at all (they may be off right now); they will update "
-                             "themselves when they next come online. Reasons:" % len(real_fails)
-                             + "".join("\n  - %s  (%d)" % (reason, n) for reason, n in reasons.most_common(4))
-                             + "\n\nIf one never updates, run the one-file setup (Setup > Deploy > 'Make 1-file "
-                               "setup') on it once; after that it self-updates on its own.")
+                # Group the unreachable PCs by reason AND name them, so IT knows exactly WHICH PC to fix (Rakesh,
+                # 12 Dec: "wrong password error but it doesn't say which PC"). Each fail record carries name/ip.
+                by_reason = {}
+                for f in real_fails:
+                    reason = (f.get("detail") or "unreachable").strip()[:80]
+                    who = f.get("name") or f.get("ip") or "?"
+                    by_reason.setdefault(reason, []).append(who)
+                lines = []
+                for reason, pcs in sorted(by_reason.items(), key=lambda kv: -len(kv[1])):
+                    names = ", ".join(sorted(set(pcs)))
+                    lines.append("\n  - %s: %s" % (reason, names))
+                parts.append("%d PC(s) could not be reached (they may be off right now); they will update themselves "
+                             "when they next come online:" % len(real_fails)
+                             + "".join(lines)
+                             + "\n\nFix a 'wrong password' PC: open that PC in the list and save the right admin "
+                               "login for it (Setup > Deploy the PC agent), or run the one-file setup on it once "
+                               "(Setup > Deploy > 'Make 1-file setup') - after that it self-updates on its own.")
             msg = "\n\n".join(parts) or "Everything is already on the latest agent."
             messagebox.showinfo(APP, msg)
             self._livepcs_refresh()
