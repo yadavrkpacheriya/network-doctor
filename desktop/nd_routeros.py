@@ -491,9 +491,11 @@ class RouterOS:
             # turn on the L2TP server, require IPsec with our PSK
             '/interface l2tp-server server set enabled=yes use-ipsec=required ipsec-secret=' + ros_quote(psk) + ' '
             'default-profile=nd-vpn;'
-            # IPsec: allow the standard L2TP/IPsec policy template
+            # IPsec: allow the standard L2TP/IPsec policy template. RouterOS 6.49 /ip ipsec peer takes passive +
+            # exchange-mode only here; "send-initial-contact" is NOT a peer property in 6.49 and made the whole
+            # script fail to parse (Rakesh, 12 Dec: "router refused the VPN setup: syntax error line 1 col 816").
             ':if ([:len [/ip ipsec peer find comment=$cmt]]=0) do={/ip ipsec peer add comment=$cmt passive=yes '
-            'exchange-mode=main-l2tp send-initial-contact=yes} ;'
+            'exchange-mode=main-l2tp};'
             # firewall: accept the VPN ports on the WAN input chain (place BEFORE any drop). UDP 500/4500/1701 + ESP.
             ':if ([:len [/ip firewall filter find comment=$cmt]]=0) do={'
             '/ip firewall filter add chain=input protocol=udp dst-port=500,4500,1701 action=accept comment=$cmt '

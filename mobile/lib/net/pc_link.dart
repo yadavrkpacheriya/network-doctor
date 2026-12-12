@@ -52,11 +52,21 @@ class PairedPc {
     return Uri.parse('http://$host:$port$path');
   }
 
-  /// A tunnel address (Cloudflare Tunnel, Tailscale ...) is reached over https with no literal port unless one was
-  /// typed. A scheme already in the saved address (http:// or https://) is kept as typed.
+  /// Build the remote base URL. A scheme the user typed (http:// or https://) is always kept. Otherwise pick the
+  /// right one by what the address IS (Rakesh, 12 Dec: "reach from outside is added but still not connecting"):
+  ///  - a DIRECT address - a bare IP, or any host:port - is a router port-forward to the app's own server, which
+  ///    speaks plain HTTP, so it MUST be http:// (forcing https:// there fails the TLS handshake and the phone
+  ///    reports "not reachable" even though the port is open);
+  ///  - a bare TUNNEL hostname (Cloudflare Tunnel / Tailscale / a domain, no :port) terminates TLS itself, so https://.
   Uri _remoteUri(String path) {
-    var r = remote;
-    if (!r.contains('://')) r = 'https://$r';
+    var r = remote.trim();
+    if (!r.contains('://')) {
+      final hostPart = r.split('/').first;                 // "1.2.3.4:8787" or "abc.trycloudflare.com"
+      final isIp = RegExp(r'^\d{1,3}(\.\d{1,3}){3}(:\d+)?$').hasMatch(hostPart);
+      final hasPort = RegExp(r':\d+$').hasMatch(hostPart);
+      // direct port-forward (IP, or any host with an explicit :port) -> http; a bare tunnel hostname -> https
+      r = ((isIp || hasPort) ? 'http://' : 'https://') + r;
+    }
     final u = Uri.parse(r);
     return u.replace(path: u.path + path);
   }

@@ -109,6 +109,18 @@ class Client(unittest.TestCase):
         with self.ros() as c:
             self.assertIn("No PC IP", c.setup_direct_remote(""))
 
+    def test_vpn_script_has_no_invalid_peer_property(self):
+        # Rakesh, 12 Dec: the router refused the VPN setup with "syntax error line 1 column 816" because the
+        # /ip ipsec peer add carried send-initial-contact, which is not a peer property in RouterOS 6.49. That one
+        # bad token failed the WHOLE script, so no VPN (and the user thought remote access was broken).
+        with self.ros() as c:
+            c.setup_l2tp_vpn("ndphone", "pw12345", "psk12345")
+            ran = " ".join(self.r.ran)
+            self.assertNotIn("send-initial-contact", ran)       # the invalid token is gone
+            self.assertIn("exchange-mode=main-l2tp", ran)       # the valid peer config stays
+            self.assertIn("l2tp-server", ran)
+            self.assertIn("ND VPN", ran)
+
     def test_cli_output_v7(self):
         with self.ros() as c:
             self.assertEqual(c.run_cli("/system resource print"), "uptime: 1d\nversion: 7.15")

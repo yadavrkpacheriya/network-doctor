@@ -1,3 +1,23 @@
+## Network Doctor 8.46
+
+#### agent version 2.9.12   ·   mobile 1.84.1
+
+### Remote-access VPN setup fixed (router no longer refuses it)
+
+Setting up remote access over the router's own VPN failed with "the router refused the VPN setup: syntax error
+(line 1 column 816)". One setting in the IPsec step (`send-initial-contact`) isn't valid on RouterOS 6.49, and that
+single bad word made the router reject the whole script - so no VPN was created. Removed it; the VPN setup now
+applies cleanly.
+
+### Phone picks the right http/https for a direct remote address
+
+When the remote address is a direct `IP:port` (a router port-forward to the app, which speaks plain HTTP), the phone
+now uses `http://` instead of forcing `https://` - forcing https there failed the handshake and showed "not
+reachable" even with the port open. A tunnel hostname (Cloudflare/Tailscale) still uses https, and any scheme you
+type yourself is always kept.
+
+---
+
 ## Network Doctor 8.45
 
 #### agent version 2.9.12   ·   mobile 1.84.0
