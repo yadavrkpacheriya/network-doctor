@@ -1,3 +1,22 @@
+## Network Doctor 8.42
+
+#### agent version 2.9.11
+
+### Usage tab rebuilt into clear sub-tabs with charts
+
+The Usage view was four cramped panes on one screen. It's now organised like the Computers tab, with sub-tabs:
+
+- **Overview** - headline tiles (traffic, productive, unproductive, productivity %, devices) and bar charts: top
+  apps, top websites, busiest devices, and productive vs unproductive - everything at a glance.
+- **Apps**, **Websites**, **By device** - the full tables, each on its own full-width tab so nothing is half-hidden,
+  with the same Find / Category / Department filters and click-to-sort.
+- **Patterns** - what the advisor learned (busiest hours, biggest non-work traffic, large downloads in office hours).
+
+It keeps updating live on the usual refresh, and the "Open dashboard (charts)" and "Monthly report" buttons are
+still there.
+
+---
+
 ## Network Doctor 8.41
 
 #### agent version 2.9.11

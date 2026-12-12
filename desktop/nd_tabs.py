@@ -1430,27 +1430,48 @@ class UsageTab:
         ttk.Label(flt, text="Click a column title to sort (e.g. Traffic = biggest first)",
                   foreground="#667085").pack(side="left", padx=8)
         ttk.Button(flt, text="Get exact website names...", command=self.exact_names).pack(side="right")
-        pw = ttk.PanedWindow(parent, orient="vertical")
-        pw.pack(fill="both", expand=True)
-        up, down = ttk.PanedWindow(pw, orient="horizontal"), ttk.PanedWindow(pw, orient="horizontal")
-        pw.add(up, weight=3)
-        pw.add(down, weight=2)
-        a, b, c, d = ttk.Frame(up), ttk.Frame(up), ttk.Frame(down), ttk.Frame(down)
-        up.add(a, weight=1)
-        up.add(b, weight=1)
-        down.add(c, weight=1)
-        down.add(d, weight=1)
-        self.tv_apps = UI["make_tree"](a, ("group", "cat", "bytes", "mins", "devs"),
+        # Sub-tabs like the Computers tab, so each view has room instead of four cramped panes (Rakesh, 12 Dec:
+        # usage menu is confusing; show everything clearly with tables + charts and live update).
+        nb = ttk.Notebook(parent)
+        nb.pack(fill="both", expand=True)
+        f_over = ttk.Frame(nb); nb.add(f_over, text="Overview")
+        f_apps = ttk.Frame(nb); nb.add(f_apps, text="Apps")
+        f_sites = ttk.Frame(nb); nb.add(f_sites, text="Websites")
+        f_devs = ttk.Frame(nb); nb.add(f_devs, text="By device")
+        f_pat = ttk.Frame(nb); nb.add(f_pat, text="Patterns")
+        self._nb = nb
+
+        # --- Overview: headline tiles + two bar charts (top apps, top websites), rebuilt each refresh ---
+        self.over_tiles = ttk.Frame(f_over); self.over_tiles.pack(fill="x", padx=6, pady=(8, 4))
+        oc = ttk.Frame(f_over); oc.pack(fill="both", expand=True, padx=6)
+        ocl, ocr = ttk.Frame(oc), ttk.Frame(oc)
+        ocl.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        ocr.pack(side="left", fill="both", expand=True)
+        ttk.Label(ocl, text="Top apps by traffic", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.over_apps = ttk.Frame(ocl); self.over_apps.pack(fill="x")
+        ttk.Label(ocl, text="Productive vs unproductive", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 0))
+        self.over_prod = ttk.Frame(ocl); self.over_prod.pack(fill="x")
+        ttk.Label(ocr, text="Top websites by traffic", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.over_sites = ttk.Frame(ocr); self.over_sites.pack(fill="x")
+        ttk.Label(ocr, text="Busiest devices by traffic", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(10, 0))
+        self.over_devs = ttk.Frame(ocr); self.over_devs.pack(fill="x")
+
+        # --- Apps / Websites / By device: the full tables (same data as before, one per sub-tab, full width) ---
+        self.tv_apps = UI["make_tree"](f_apps, ("group", "cat", "bytes", "mins", "devs"),
                                        ("Group", "Category", "Traffic", "Active time", "Devices"),
-                                       (120, 95, 85, 80, 55), first=("App", 190), sr=True)
-        self.tv_devs = UI["make_tree"](b, ("dept", "bytes", "work", "personal", "score", "top"),
+                                       (140, 110, 100, 95, 70), first=("App", 240), sr=True)
+        self.tv_sites = UI["make_tree"](f_sites, ("app", "cat", "bytes", "visits"),
+                                        ("App", "Category", "Traffic", "Visits"),
+                                        (180, 120, 100, 80), first=("Website", 300), sr=True)
+        self.tv_devs = UI["make_tree"](f_devs, ("dept", "bytes", "work", "personal", "score", "top"),
                                        ("Dept", "Traffic", "Productive", "Unproductive", "Productivity",
-                                        "Top unproductive"), (90, 80, 85, 90, 80, 150), first=("Device / user", 170),
+                                        "Top unproductive"), (110, 100, 100, 110, 95, 200), first=("Device / user", 200),
                                        sr=True)
         self.tv_devs.bind("<Double-1>", self._pick_dev)
-        self.tv_sites = UI["make_tree"](c, ("app", "cat", "bytes", "visits"), ("App", "Category", "Traffic", "Visits"),
-                                        (150, 100, 85, 60), first=("Website", 210), sr=True)
-        self.txt = UI["text_box"](d)
+
+        # --- Patterns: what the advisor learned ---
+        self.txt = UI["text_box"](f_pat)
+
         for tv in (self.tv_apps, self.tv_devs, self.tv_sites):
             sortable(tv)
         self.devkeys = {}
@@ -1482,7 +1503,41 @@ class UsageTab:
                          + f"  |  {len(s['devices'])} device(s)  |  {s['start']} to {s['end']}")
         self.cb_dept.configure(values=["All"] + sorted({x["dept"] for x in s["devices"] if x.get("dept")}))
         self.fill()
+        self._overview(s, tot, work, pers, score)
         self._advisor(store, tot)
+
+    def _overview(self, s, tot, work, pers, score):
+        """Overview sub-tab: headline tiles + bar charts (top apps, top websites, busiest devices, productive vs
+        unproductive), rebuilt from the same summary the tables use, so the glanceable view is always in step."""
+        fb = self.US.fmt_bytes
+        # tiles
+        for w in self.over_tiles.winfo_children():
+            w.destroy()
+        tiles = [("Internet traffic", fb(tot), "this period", TH.ACCENT),
+                 ("Productive", self._m(work), "work apps/sites", "#1d4ed8"),
+                 ("Unproductive", self._m(pers), "personal", "#c2410c"),
+                 ("Productivity", ("-" if score is None else f"{score}%"), "work share",
+                  ("#16a34a" if (score or 0) >= 60 else "#d97706" if (score or 0) >= 35 else "#dc2626")),
+                 ("Devices", str(len(s["devices"])), "seen", TH.INK)]
+        stat_tiles(self.over_tiles, tiles)
+        # charts (top 8 each)
+        def top(rows, keyname, n=8):
+            return sorted(rows, key=lambda x: -(x.get("bytes") or 0))[:n]
+        for frame, rows, labelkey, colour in (
+                (self.over_apps, s["apps"], "app", "#2563eb"),
+                (self.over_sites, s["sites"], None, "#7c3aed"),
+                (self.over_devs, s["devices"], "name", "#0d9488")):
+            for w in frame.winfo_children():
+                w.destroy()
+            data = []
+            for x in top(rows, labelkey):
+                lab = (self.US.pretty_site(x["site"]) if labelkey is None else str(x.get(labelkey) or "?"))
+                data.append((lab[:22], (x.get("bytes") or 0) / 1e6, colour))
+            bars(frame, data, height=170, unit="MB")
+        for w in self.over_prod.winfo_children():
+            w.destroy()
+        bars(self.over_prod, [("Productive", work, "#1d4ed8"), ("Unproductive", pers, "#c2410c")],
+             height=70, unit="min")
 
     def fill(self):
         """The three tables, with the Find / Category / Department filters."""

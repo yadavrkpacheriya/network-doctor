@@ -56,3 +56,19 @@ def test_dashboard_has_all_four_top10_charts():
         assert fn in html, fn
     # all four are wired into draw()
     assert "drawTopUsers();drawTopSites();drawTopProd();drawTopUnprod()" in html
+
+
+def test_usage_tab_has_subtabs_and_overview():
+    # Rakesh, 12 Dec: the Usage tab was a cramped 4-pane view. It is now sub-tabs (Overview/Apps/Websites/By device/
+    # Patterns) with charts on the Overview, like the Computers tab.
+    import os
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nd_tabs.py"),
+               encoding="utf-8").read()
+    cls = src[src.index("class UsageTab:"):src.index("class AppListDialog")]
+    for tab in ('text="Overview"', 'text="Apps"', 'text="Websites"', 'text="By device"', 'text="Patterns"'):
+        assert tab in cls, tab
+    assert "ttk.Notebook(parent)" in cls          # sub-tabs, not the old PanedWindow
+    assert "ttk.PanedWindow" not in cls           # the cramped 4-pane layout is gone
+    assert "def _overview" in cls                 # overview builds tiles + charts
+    assert "stat_tiles(self.over_tiles" in cls
+    assert "bars(" in cls
