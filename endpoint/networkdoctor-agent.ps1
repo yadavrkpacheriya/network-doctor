@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.12"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.13"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1748,7 +1748,10 @@ function Capture-Screen {
     }
     if (-not $sent) { return $null }
     $script:LastFg = @{ at = [DateTime]::UtcNow; app = $app; title = $title }
-    $line = @([int64](Get-Date -UFormat %s), ($app -replace '[",\r\n]',' '), ($title -replace '[",\r\n]',' '), $fname) -join ","
+    # Unambiguous UTC epoch - Get-Date -UFormat %s is local on some PowerShell builds, which made the app show the
+    # screenshot's time hours off the file name (Rakesh, 12 Dec). The app reads the time from the file name anyway.
+    $epoch = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $line = @($epoch, ($app -replace '[",\r\n]',' '), ($title -replace '[",\r\n]',' '), $fname) -join ","
     [void](Append-Private ("screennames-" + $pc + ".csv") "epoch,app,title,shot" $line)
     Flush-Private
     return $fname

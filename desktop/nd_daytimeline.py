@@ -199,8 +199,22 @@ def build(csv_text, history=None, screenshots=None, now=None):
         if ep <= 0:
             continue
         label, site = _app_label(s.get("app", ""), s.get("title", ""), history, ep)
-        shots.append({"at": time.strftime("%H:%M", time.localtime(ep)), "app": label or s.get("app", ""),
-                      "site": site, "title": (s.get("title") or "").strip(), "shot": s.get("shot", "")})
+        # Show the time FROM THE FILE NAME (shot-<PC>-YYYYMMDD-HHMMSS[-full].jpg), which is the PC's own local clock
+        # at capture. The epoch column was written with Get-Date -UFormat %s, which is UTC on some PowerShell builds,
+        # so the epoch-derived time was hours off the actual shot (Rakesh, 12 Dec: list said 11:41 but the file was
+        # 06:23). The file name never lies, so prefer it; fall back to the epoch only if the name has no timestamp.
+        at = time.strftime("%H:%M", time.localtime(ep))
+        shot = s.get("shot", "")
+        mt = re.search(r"-(\d{8})-(\d{6})", shot or "")
+        if mt:
+            hh, mm = mt.group(2)[0:2], mt.group(2)[2:4]
+            at = "%s:%s" % (hh, mm)
+        # Name the shot by what was on screen: the resolved site (e.g. docs.google.com -> Google Sheets) first, else
+        # the app, else the window title - so a screenshot is findable later by the site/app it captured (Rakesh, 12 Dec).
+        shot_name = site or label or s.get("app", "") or (s.get("title") or "").strip()
+        shots.append({"at": at, "app": label or s.get("app", ""),
+                      "site": site, "title": (s.get("title") or "").strip(),
+                      "label": shot_name, "shot": shot})
 
     pw = round(100 * prod["work"] / active) if active else 0
     pp = round(100 * prod["personal"] / active) if active else 0

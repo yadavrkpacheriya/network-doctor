@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.49"
+VERSION = "8.50"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2822,9 +2822,12 @@ class App(tk.Tk):
                 base = _os.path.basename(s.get("shot", "") or "")
                 star = "★ " if base in kept else ""
                 full = "  [full]" if "-full." in base.lower() else ""
-                shots_lb.insert("end", "%s%s   %s   %s%s" % (
-                    star, s.get("at", ""), s.get("app", "") or "-",
-                    (s.get("title", "") or "")[:64], full))
+                # name each shot by what it captured (site, e.g. Google Sheets; else app), then the window title,
+                # so a screenshot is findable later by its content (Rakesh, 12 Dec).
+                what = s.get("label") or s.get("app") or "-"
+                title = (s.get("title", "") or "")
+                extra = ("  -  " + title[:50]) if title and title.lower() not in str(what).lower() else ""
+                shots_lb.insert("end", "%s%s   %s%s%s" % (star, s.get("at", ""), what, extra, full))
 
         self._refresh_shot_list = refresh_shot_list
 

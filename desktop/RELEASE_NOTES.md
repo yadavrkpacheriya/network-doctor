@@ -1,3 +1,18 @@
+## Network Doctor 8.50
+
+#### agent version 2.9.13   ·   mobile 1.84.3
+
+### Screenshot time and name fixed
+
+- The screenshot list showed a time that didn't match the picture (list said 11:41, the file was 06:23). The time is
+  now read from the screenshot file itself (the PC's own clock at capture), so it always matches the picture. The
+  underlying cause - the agent writing the time in UTC on some PowerShell builds - is also fixed going forward.
+- Each screenshot is now named by what was on screen (the website, e.g. Google Sheets, or the app), then the window
+  title, so you can find a shot later by its content. (When the PC is locked, the only thing on screen is the Windows
+  lock screen, so that is what it shows.)
+
+---
+
 ## Network Doctor 8.49
 
 #### agent version 2.9.12   ·   mobile 1.84.3

@@ -324,3 +324,27 @@ class PhoneProductivityAccess(unittest.TestCase):
         with self.assertRaises(ValueError):
             V.decrypt(open(enc, "rb").read(), "wrong")
         self.assertEqual(V.decrypt(open(enc, "rb").read(), self.PW), img)
+
+
+class ShotTimeAndLabel(unittest.TestCase):
+    """Rakesh, 12 Dec: the screenshot list time didn't match the file (list 11:41, file 06:23) and shots weren't
+    named by what they captured. Time now comes from the file name; the label is the site/app on screen."""
+    def test_time_comes_from_filename_not_epoch(self):
+        csv = "epoch,state,idle_s,app,title\n1000,active,0,chrome,Google Sheets\n"
+        shots = [{"epoch": 1000, "app": "chrome", "title": "Sheet1 - Google Sheets",
+                  "shot": "shot-RAKESH-IT-20261212-062321.jpg"}]
+        rep = DT.build(csv, history=None, screenshots=shots)
+        self.assertEqual(rep["shots"][0]["at"], "06:23")          # from the file name, not the UTC-off epoch
+
+    def test_shot_has_a_content_label(self):
+        csv = "epoch,state,idle_s,app,title\n1000,active,0,chrome,Google Sheets\n"
+        shots = [{"epoch": 1000, "app": "chrome", "title": "Sheet1 - Google Sheets",
+                  "shot": "shot-PC-20261212-101500.jpg"}]
+        rep = DT.build(csv, history=None, screenshots=shots)
+        self.assertTrue(rep["shots"][0].get("label"))            # named by what it captured, for finding later
+
+    def test_full_tag_time_still_parsed(self):
+        csv = "epoch,state,idle_s,app,title\n1000,active,0,x,y\n"
+        shots = [{"epoch": 1000, "app": "x", "title": "y", "shot": "shot-PC-20261212-143000-full.jpg"}]
+        rep = DT.build(csv, history=None, screenshots=shots)
+        self.assertEqual(rep["shots"][0]["at"], "14:30")
