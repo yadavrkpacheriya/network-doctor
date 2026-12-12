@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.15"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.16"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -487,6 +487,41 @@ function Slow-Cause {
         } catch {}
     } catch {}
     return $found
+}
+
+$script:HiCpu = 0; $script:HiRam = 0; $script:HiDisk = 0
+function Watch-Overload {
+    # A PC pegged at 100% CPU/RAM/disk hangs - and because it's hung, its full report can time out, so it goes STALE
+    # and the overload NEVER reaches the list to be fixed (Rakesh, 12 Dec: "100% many times, they hang, not in the
+    # list, not in fixing"). This runs every ~60s (cheap, no WMI process walk) and raises a REAL alert once the high
+    # load is SUSTAINED (3 readings ~= 3 min), so a brief spike doesn't alarm but a true hang does - and it's raised
+    # as a health row that Sync-Http delivers incrementally even when the PC is busy. Get-PcHealth (hourly) still does
+    # the deeper "which program" analysis; this is the fast tripwire that gets a hang onto the list.
+    try {
+        $cpu = [math]::Round((Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average)
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        $ram = if ($os -and $os.TotalVisibleMemorySize) { [math]::Round(100 * ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) } else { 0 }
+        $diskBusy = $null
+        try { $idle = (Get-Counter '\PhysicalDisk(_Total)\% Idle Time' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue; if ($null -ne $idle) { $diskBusy = [math]::Round(100 - $idle) } } catch {}
+
+        $script:HiCpu  = if ($cpu  -ge 92) { $script:HiCpu + 1 } else { 0 }
+        $script:HiRam  = if ($ram  -ge 92) { $script:HiRam + 1 } else { 0 }
+        $script:HiDisk = if ($diskBusy -ne $null -and $diskBusy -ge 95) { $script:HiDisk + 1 } else { 0 }
+
+        if ($script:HiCpu -eq 3) {
+            $hog = ""
+            try { $h = Get-Process -ErrorAction SilentlyContinue | Sort-Object CPU -Descending | Select-Object -First 1; if ($h) { $hog = " - most by $($h.ProcessName)" } } catch {}
+            Health-Row "slow_cpu" "warning" "CPU" ("CPU has been pegged near 100% for a few minutes$hog - the PC hangs. 'Free CPU/RAM' ends the runaway programs; if it keeps coming back, that program (or a rogue) is the cause.")
+        }
+        if ($script:HiRam -eq 3) {
+            $hog = ""
+            try { $h = Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1; if ($h) { $hog = " - most by $($h.ProcessName)" } } catch {}
+            Health-Row "slow_ram" "warning" "Memory" ("RAM has been ${ram}% full for a few minutes$hog - the PC hangs from constant disk swapping. 'Free CPU/RAM' clears it; if it recurs daily, this PC needs more RAM or that program limited.")
+        }
+        if ($script:HiDisk -eq 3) {
+            Health-Row "slow_disk" "warning" "Disk" ("the disk has been busy ~${diskBusy}% for a few minutes - the PC feels frozen waiting on it. 'Free & check disk' helps; a constant 100% disk is usually a failing disk, a stuck update/antivirus scan, or too little free space.")
+        }
+    } catch {}
 }
 
 function Ram-Check {
@@ -4398,6 +4433,7 @@ while ($true) {
         }
         continue
     }
+    if ($tick % 20 -eq 0) { try { Watch-Overload } catch {} }  # every ~60s: catch a sustained 100% hang and get it onto the list (Rakesh, 12 Dec)
     if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
     if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it
         if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }

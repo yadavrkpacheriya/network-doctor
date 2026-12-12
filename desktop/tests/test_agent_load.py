@@ -516,3 +516,23 @@ class RelearnReportConfig(unittest.TestCase):
         self.assertIn('report.txt', fn)
         self.assertIn("-ne $RepKey", fn)                        # idempotent: no-op when the key is already right
         self.assertIn("Http-Get-NoKey", fn)                     # the bootstrap endpoint needs no key
+
+
+class OverloadWatch(unittest.TestCase):
+    """Rakesh, 12 Dec: PCs hang at 100% CPU/RAM/disk but it never reaches the list. A fast 60s watch raises a
+    sustained-high-load alert that delivers even while the PC is busy."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_watch_overload_present_and_scheduled(self):
+        self.assertIn("function Watch-Overload", self.a)
+        loop = self.a[self.a.rindex("while ($true)"):] if "while ($true)" in self.a else self.a
+        self.assertIn("Watch-Overload", loop)
+
+    def test_it_waits_for_sustained_high_not_a_spike(self):
+        fn = self.a[self.a.index("function Watch-Overload"):self.a.index("function Ram-Check")]
+        self.assertIn("HiCpu", fn)
+        self.assertIn("-eq 3", fn)                        # 3 consecutive readings = sustained, not a blip
+        self.assertIn('Health-Row "slow_cpu"', fn)
+        self.assertIn('Health-Row "slow_ram"', fn)
+        self.assertIn('Health-Row "slow_disk"', fn)

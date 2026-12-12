@@ -880,6 +880,34 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                     ["Ask the user if they downloaded this on purpose and trust the source.",
                      "Trusted: Approve (it won't be flagged again). Not sure / not wanted: Remove (quarantined)."],
                     app=("Open this PC", "livepcs"))
+    # A PC hanging at 100% CPU / RAM / disk (agent's slow_cpu/slow_ram/slow_disk). Route to the matching fix so it
+    # appears in the list AND has a working fix button (Rakesh, 12 Dec: 100% hangs weren't in the list or fixable).
+    if ("cpu" in low and ("pegged" in low or "100%" in low or "using about" in low and "cpu" in low)) \
+            or "slowing the pc" in low:
+        return _fix(2, "slow_cpu", t[:80],
+                    "This PC's CPU is maxed out, so it hangs. Usually one runaway program (or a rogue) is eating it.",
+                    "Use 'Free CPU/RAM' on this PC to end the runaway programs. If it comes back often, the same "
+                    "program is the cause - limit or remove it (a rogue is cleaned by the security fix).",
+                    ["Open Computers > this PC > Free CPU/RAM.",
+                     "If it recurs daily, see which program tops CPU here and limit/remove it."],
+                    app=("Open this PC", "livepcs"))
+    if ("ram is" in low or "ram has been" in low) and "full" in low:
+        return _fix(2, "slow_ram", t[:80],
+                    "This PC's memory is almost full, so it crawls from constant disk swapping.",
+                    "Use 'Free CPU/RAM' on this PC to clear it. If it fills up every day, this PC needs more RAM or "
+                    "the heavy program limited.",
+                    ["Open Computers > this PC > Free CPU/RAM.",
+                     "Recurring daily: plan a RAM upgrade, or limit the program using the most memory."],
+                    app=("Open this PC", "livepcs"))
+    if ("disk is busy" in low or "disk has been busy" in low or "waiting on the disk" in low):
+        return _fix(2, "slow_disk", t[:80],
+                    "This PC's disk is busy near 100%, so the whole PC feels frozen. A failing or full disk, a stuck "
+                    "update, or an antivirus scan is the usual cause.",
+                    "Use 'Free & check disk' on this PC. If it stays at 100%, check the disk's health (it may be "
+                    "failing) and free space.",
+                    ["Open Computers > this PC > Free & check disk.",
+                     "Still 100%: check Disk health - a failing disk runs at 100% and must be replaced."],
+                    app=("Open this PC", "livepcs"))
     if "this pc is crashing" in low or "blue screen" in low:
         return _fix(2, "crashes", t[:80],
                     "Unexpected restarts. If they were power cuts (common here - the router isn't on a UPS) the PC "

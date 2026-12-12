@@ -1,3 +1,23 @@
+## Network Doctor 8.55
+
+#### agent version 2.9.16   ·   mobile 1.84.3
+
+### A PC hanging at 100% now shows up and can be fixed
+
+PCs that peg at 100% CPU / RAM / disk hang - and because they're hung, their full report times out, so they went
+STALE and the overload never reached the list to be fixed. Two fixes:
+
+- **The agent now checks load every ~60 seconds** (it used to analyse this only hourly) and raises an alert once the
+  high load is *sustained* for a few minutes - a brief spike is ignored, a real hang is caught. It's sent as it
+  happens, even while the PC is busy.
+- **A 100% hang is now a proper, fixable alert** (it was being filed as a low-priority "other"): it appears in the
+  list and in Fix, with the matching fix - "Free CPU/RAM" for CPU/RAM, "Free & check disk" for disk.
+
+The permanent cause is also named in the alert (which program is eating it, or - for a disk stuck at 100% - that the
+disk may be failing), so you can stop it recurring rather than just clearing it each time.
+
+---
+
 ## Network Doctor 8.54
 
 #### agent version 2.9.15   ·   mobile 1.84.3

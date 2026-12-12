@@ -677,3 +677,18 @@ class BreachAndSlowRouteToFixNotRootCause(unittest.TestCase):
     def test_no_breach_or_slow_alert_falls_to_rca_blindly(self):
         # a generic unknown still falls through to Root cause - but breach/slow no longer do.
         self.assertEqual(AL.recipe("Something nobody has a recipe for")["app"][1], "rca")
+
+
+class HangsAreFixable(unittest.TestCase):
+    """Rakesh, 12 Dec: 100% CPU/RAM/disk hangs must land in the list with a working fix (not kind 'other')."""
+    def test_slow_alerts_classify_and_route(self):
+        import nd_alerts as AL
+        cases = {
+            "GOVIND: CPU has been pegged near 100% for a few minutes - the PC hangs - most by chrome": "slow_cpu",
+            "HR: RAM has been 95% full for a few minutes - the PC hangs - most by excel": "slow_ram",
+            "STORE: the disk has been busy ~98% for a few minutes - the PC feels frozen": "slow_disk",
+        }
+        for text, kind in cases.items():
+            r = AL.explain(text, "warning")
+            self.assertEqual(r["kind"], kind, text)
+            self.assertLessEqual(r["prio"], 2)        # a hang is a real problem, not a prio-3 note
