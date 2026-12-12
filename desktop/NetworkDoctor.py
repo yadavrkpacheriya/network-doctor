@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.35"
+VERSION = "8.36"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1698,6 +1698,28 @@ class App(tk.Tk):
         if not tv or not tv.winfo_exists():
             return
         tv.delete(*tv.get_children())
+        # AUTO-RETIRE a renamed PC's OLD name (Rakesh, 12 Dec). live_pcs flags a row renamed_away when another name
+        # reports the SAME machine_id and this one has gone stale - i.e. the same physical PC under its new name is
+        # live. Clear the old name's files + alerts so it drops off on its own, within a few minutes of the rename,
+        # and fixes stop being aimed at a name that no longer exists. A PC that is only OFF is never flagged.
+        retired = [r for r in rows if r.get("renamed_away")]
+        if retired:
+            done = getattr(self, "_renamed_done", None)
+            if done is None:
+                done = self._renamed_done = set()
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            for r in retired:
+                oldpc = r.get("pc") or ""
+                if not oldpc or oldpc in done:
+                    continue
+                done.add(oldpc)
+                try:
+                    EP.forget_pc(folder, oldpc)
+                    if getattr(self, "alert_log", None):
+                        self.alert_log.forget_pc(oldpc)
+                except Exception:  # noqa: BLE001
+                    pass
+            rows = [r for r in rows if not r.get("renamed_away")]
         self._livepcs_rows = {}
         self._livepcs_last = rows        # kept for the per-PC double-click window to reuse
         # If office-wide auto-quarantine is on, make sure every PC (incl. ones that just joined) is armed.

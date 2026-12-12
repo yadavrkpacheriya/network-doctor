@@ -731,3 +731,60 @@ class UpdateAllPermanentFix(unittest.TestCase):
         self.assertIn("if is_stale:", b)
         self.assertIn("self._wake_pc(", b)
         self.assertIn("NT.wake_on_lan(", src)
+
+
+class RenameDetection(unittest.TestCase):
+    """A reset+renamed PC should auto-retire its OLD name, but a PC that is only switched OFF must stay
+    (Rakesh, 12 Dec: differentiate a renamed PC from one that is merely off, so the wrong PC is not removed)."""
+
+    def _write(self, d, name, mid, age_s, now):
+        import json
+        p = os.path.join(d, "pc-%s.json" % name)
+        json.dump({"hostname": name, "agent": "2.9.9", "machine_id": mid,
+                   "adapters": [{"ip": "192.168.0.70"}]}, open(p, "w"))
+        t = now - age_s
+        os.utime(p, (t, t))
+
+    def test_renamed_pc_old_name_is_flagged_retired(self):
+        import nd_endpoint as EP
+        d = tempfile.mkdtemp()
+        now = time.time()
+        # same machine_id: OLD name stale (26h), NEW name live (30s)
+        self._write(d, "RAHUL-ACCOUNTS", "guid-AAAA", age_s=26 * 3600, now=now)
+        self._write(d, "ACCOUNTS-PC", "guid-AAAA", age_s=30, now=now)
+        rows = {r["pc"]: r for r in EP.live_pcs(d, now=now)}
+        self.assertTrue(rows["RAHUL-ACCOUNTS"].get("renamed_away"))      # old name retired
+        self.assertEqual(rows["RAHUL-ACCOUNTS"].get("renamed_to"), "ACCOUNTS-PC")
+        self.assertFalse(rows["ACCOUNTS-PC"].get("renamed_away"))        # new name stays
+
+    def test_pc_that_is_only_off_is_not_retired(self):
+        import nd_endpoint as EP
+        d = tempfile.mkdtemp()
+        now = time.time()
+        # a different machine_id, stale because it is switched off - must NOT be flagged
+        self._write(d, "MAYANK", "guid-BBBB", age_s=26 * 3600, now=now)
+        self._write(d, "GOVIND", "guid-CCCC", age_s=30, now=now)
+        rows = {r["pc"]: r for r in EP.live_pcs(d, now=now)}
+        self.assertFalse(rows["MAYANK"].get("renamed_away"))
+        self.assertFalse(rows["GOVIND"].get("renamed_away"))
+
+    def test_blank_machine_id_never_groups(self):
+        import nd_endpoint as EP
+        d = tempfile.mkdtemp()
+        now = time.time()
+        # two PCs with NO machine_id (old agents) must never be treated as the same machine
+        self._write(d, "PC-OLD", "", age_s=26 * 3600, now=now)
+        self._write(d, "PC-NEW", "", age_s=30, now=now)
+        rows = {r["pc"]: r for r in EP.live_pcs(d, now=now)}
+        self.assertFalse(rows["PC-OLD"].get("renamed_away"))
+        self.assertFalse(rows["PC-NEW"].get("renamed_away"))
+
+    def test_agent_reports_machine_id(self):
+        agent = open(os.path.join(os.path.dirname(__file__), "..", "..", "endpoint",
+                                  "networkdoctor-agent.ps1"), encoding="utf-8").read()
+        self.assertIn("MachineGuid", agent)
+        self.assertIn("machine_id=$machineId", agent)
+
+
+if __name__ == "__main__":
+    unittest.main()

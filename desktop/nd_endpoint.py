@@ -822,6 +822,7 @@ def live_pcs(folder, now=None):
                     "os_version": str(hw.get("os_version") or ""),
                     "model": (str(hw.get("maker") or "") + " " + str(hw.get("model") or "")).strip(),
                     "serial": str(hw.get("serial") or ""),
+                    "machine_id": str(d.get("machine_id") or hw.get("machine_id") or ""),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
     # Freshness from the NEWEST of all this PC's report files, not only pc-*.json. The details file (pc-*.json) is
     # rewritten only every ~30 min, but the agent sends connections/health/usage every ~60s - so a live PC was
@@ -1005,6 +1006,29 @@ def live_pcs(folder, now=None):
                 if (f.get("sev") or "").lower() in ("warning", "critical") and f.get("verdict") != "likely_false"]
         r["nalerts"] = len(real)
         r["ncrit"] = sum(1 for f in real if (f.get("sev") or "").lower() == "critical")
+    # RENAME DETECTION (Rakesh, 12 Dec: a reset+renamed PC left its OLD name in the list forever; "update agents"
+    # and fixes went nowhere useful). Each agent reports a STABLE machine_id (Windows MachineGuid, or BIOS serial /
+    # MAC as a fallback) that survives a rename but changes on a reimage. When two names share one machine_id, it is
+    # the SAME physical PC under an old and a new name: the one reporting most recently is current, and an OTHER name
+    # with the same id that is now STALE is the old name - flag it renamed_away so the app can auto-retire it. A PC
+    # that is merely switched OFF keeps a machine_id no live row claims, so it is never touched.
+    by_id = {}
+    for r in rows.values():
+        mid = r.get("machine_id") or ""
+        if mid:
+            by_id.setdefault(mid, []).append(r)
+    for mid, group in by_id.items():
+        if len(group) < 2:
+            continue
+        # the current name = the freshest reporter (smallest age); None-age (no file yet) counts as oldest
+        current = min(group, key=lambda r: (r.get("age_s") if r.get("age_s") is not None else 1 << 62))
+        for r in group:
+            if r is current:
+                continue
+            age = r.get("age_s")
+            if age is not None and age > 3600:   # same machine, different name, not reporting -> the old name
+                r["renamed_away"] = True
+                r["renamed_to"] = current.get("pc") or ""
     return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
 
 

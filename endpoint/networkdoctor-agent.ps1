@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.8"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2949,14 +2949,21 @@ function Send-Details {
                          wear=$wear; read_errors=$readErr; temp_c=$temp; smart=[string]$pd.HealthStatus; verdict=$verdict }
         }
     } catch {}
-    $hw = @{ maker=[string]$cs.Manufacturer; model=[string]$cs.Model; serial=[string]$bios.SerialNumber;
+    # STABLE MACHINE ID: survives a rename, but changes on a reimage/fresh Windows. Lets the app tell "same PC, new
+    # name" (retire the old name) apart from "a different PC that is only switched off" (keep it). MachineGuid is the
+    # most reliable; fall back to the BIOS serial, then the first wired MAC, so every PC still gets an id (Rakesh, 12 Dec).
+    $machineId = ""
+    try { $machineId = [string](Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name MachineGuid -ErrorAction SilentlyContinue).MachineGuid } catch {}
+    if (-not $machineId) { $bs = [string]$bios.SerialNumber; if ($bs -and $bs -notmatch '^(?i)(to be filled|default string|none|system serial number|0+|\s)*$') { $machineId = "bios:" + $bs } }
+    if (-not $machineId) { try { $m = (@($ads | Where-Object { $_.mac }) | Select-Object -First 1).mac; if ($m) { $machineId = "mac:" + $m } } catch {} }
+    $hw = @{ maker=[string]$cs.Manufacturer; model=[string]$cs.Model; serial=[string]$bios.SerialNumber; machine_id=$machineId;
              cpu=[string]$cpu.Name; ram_gb=[math]::Round(([double]$cs.TotalPhysicalMemory)/1GB,1);
              disk_gb=[math]::Round(([double]$disk.Size)/1GB); disk_free_gb=[math]::Round(([double]$disk.FreeSpace)/1GB);
              disks=$disks;
              os_name=[string]$osi.Caption; os_version=[string]$osi.Version; last_boot=[string]$osi.LastBootUpTime;
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
-    $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads);
+    $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
                last_care=[string]$script:LastCare; agent=$AgentVersion } | ConvertTo-Json -Depth 5
     foreach ($d in Dirs) { [void](Write-Report $d "pc-$pc.json" $body $false $null) }

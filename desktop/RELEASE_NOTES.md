@@ -1,3 +1,26 @@
+## Network Doctor 8.36
+
+#### agent version 2.9.9
+
+### A renamed PC updates itself in the list — and a PC that's only off is left alone
+
+When you reset and rename a PC, its old name used to sit in the list forever, and fixes/updates aimed at it went
+nowhere. The problem was that the app identified a PC only by its Windows name, so a rename looked like a brand-new
+machine while the old name lingered. Now each agent reports a **stable machine ID** (Windows MachineGuid, with BIOS
+serial or MAC as a fallback) that survives a rename but changes on a reimage. With it:
+
+- **A renamed PC is recognised as the same machine.** Within a few minutes of the renamed agent reporting, the app
+  automatically clears the old name — its records *and* its old alerts — so the list shows one correct entry and
+  fixes go to the right PC.
+- **A PC that is only switched off is never removed.** Its machine ID is unique and no live PC claims it, so it
+  stays in the list exactly as before, waiting to come back.
+- This is how the app tells "this PC was renamed" apart from "this PC is just off" — the two no longer get confused.
+
+Older agents that don't yet report a machine ID are simply never auto-retired (safe default); once they update to
+2.9.9 the rename handling kicks in on its own.
+
+---
+
 ## Network Doctor 8.35
 
 #### agent version 2.9.8
