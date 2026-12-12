@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.47"
+VERSION = "8.48"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1800,6 +1800,27 @@ class App(tk.Tk):
         self.livepcs_count.set("%d PC(s) reporting - %d need attention%s   (updated %s)" % (len(rows), bad, tail, when))
         self._update_disconnected(rows)
 
+    def _disconnected_reason(self, dev):
+        """For each offline important device, say WHY it's gone (Rakesh, 12 Dec: "check if IP changed or something
+        else"): if its MAC is in the router/OS ARP table at a DIFFERENT IP, it just CHANGED IP (still reachable);
+        otherwise its MAC isn't anywhere, so it is genuinely not responding. Adds 'reason' and 'new_ip' to each."""
+        arp = {}
+        try:
+            arp = {(m or "").upper(): ip for ip, m in core.os_arp_table().items() if m}
+        except Exception:  # noqa: BLE001
+            arp = {}
+        for d in dev:
+            mac = (d.get("mac") or "").upper()
+            old_ip = d.get("ip") or ""
+            new_ip = arp.get(mac, "") if mac else ""
+            if new_ip and new_ip != old_ip:
+                d["reason"] = "changed IP -> now at %s" % new_ip
+                d["new_ip"] = new_ip
+            else:
+                d["reason"] = "not found on the network (powered off, cable/PoE, or truly down)"
+                d["new_ip"] = ""
+        return dev
+
     def _update_disconnected(self, rows):
         """Show, above the PC list, the IMPORTANT things that have disconnected: cameras / NVR / router / switches /
         printers / biometric that went offline, plus any agent PC that was reporting and has now dropped off (not a
@@ -1807,11 +1828,12 @@ class App(tk.Tk):
         try:
             parts = []
             try:
-                dev = core.disconnected_important(list(self.devices))
+                dev = self._disconnected_reason(core.disconnected_important(list(self.devices)))
             except Exception:  # noqa: BLE001
                 dev = []
             if dev:
-                names = ", ".join((d.get("name") or d.get("ip") or "?") for d in dev[:10])
+                names = ", ".join(("%s (%s)" % (d.get("name") or d.get("ip") or "?", d.get("reason", "")))
+                                  for d in dev[:10])
                 parts.append("%d important device(s) offline: %s" % (len(dev), names))
             # agent PCs that have gone stale (dropped off) - a renamed one is retired, not "disconnected"
             down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
@@ -11119,7 +11141,9 @@ class App(tk.Tk):
             # disconnected important devices + PCs that dropped off, for the phone's own "Disconnected" view
             try:
                 disc = [{"name": d.get("name", ""), "ip": d.get("ip", ""), "kind": d.get("kind", ""),
-                         "last_seen": d.get("last_seen", "")} for d in core.disconnected_important(list(self.devices))]
+                         "last_seen": d.get("last_seen", ""), "reason": d.get("reason", ""),
+                         "new_ip": d.get("new_ip", "")}
+                        for d in self._disconnected_reason(core.disconnected_important(list(self.devices)))]
             except Exception:  # noqa: BLE001
                 disc = []
             snap["disconnected"] = {"devices": disc, "pcs": down_pcs}

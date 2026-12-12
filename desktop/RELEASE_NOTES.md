@@ -1,3 +1,22 @@
+## Network Doctor 8.48
+
+#### agent version 2.9.12   ·   mobile 1.84.2
+
+### Disconnected list now says WHY - IP change vs genuinely down
+
+For each device in the Disconnected list, Network Doctor now checks its MAC against the router/ARP table and tells you
+the reason:
+
+- **"changed IP → now at X"** - the same device is still on the network, it just got a new address (nothing to do;
+  the app follows it).
+- **"not found on the network (powered off, cable/PoE, or truly down)"** - its MAC isn't anywhere, so it's genuinely
+  offline and needs a physical check.
+
+This shows on both the PC banner and the phone, so when a camera drops you can tell at a glance whether to just note
+the new IP or go check the camera.
+
+---
+
 ## Network Doctor 8.47
 
 #### agent version 2.9.12   ·   mobile 1.84.1

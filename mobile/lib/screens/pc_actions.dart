@@ -1918,8 +1918,12 @@ class LivePcsTab extends StatelessWidget {
                 if (ddev.isEmpty && dpcs.isEmpty) return const SizedBox.shrink();
                 final parts = <String>[];
                 if (ddev.isNotEmpty) {
-                  parts.add('${ddev.length} important device(s) offline: ' +
-                      ddev.take(8).map((d) => '${d['name'] ?? d['ip'] ?? '?'}').join(', '));
+                  parts.add('${ddev.length} important device(s) offline:\n' +
+                      ddev.take(8).map((d) {
+                        final nm = '${d['name'] ?? d['ip'] ?? '?'}';
+                        final why = '${d['reason'] ?? ''}';
+                        return why.isEmpty ? '• $nm' : '• $nm — $why';
+                      }).join('\n'));
                 }
                 if (dpcs.isNotEmpty) {
                   parts.add('${dpcs.length} PC(s) not reporting: ' + dpcs.take(8).join(', '));

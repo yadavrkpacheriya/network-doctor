@@ -94,3 +94,17 @@ class MobileSnapshotCarriesNewFeatures(unittest.TestCase):
 
     def test_download_decision_jobs_accepted(self):
         self.assertIn('"approve-downloads", "remove-downloads"', APP)
+
+
+class DisconnectedReason(unittest.TestCase):
+    """Rakesh, 12 Dec: for a disconnected device, say WHY - did its IP change, or is it genuinely down?"""
+    def test_reason_uses_arp_to_tell_ip_change_from_down(self):
+        fn = APP[APP.index("def _disconnected_reason"):APP.index("def _update_disconnected")]
+        self.assertIn("os_arp_table", fn)                       # looks the MAC up in the ARP table
+        self.assertIn("changed IP", fn)                         # same MAC at a new IP -> moved
+        self.assertIn("not found on the network", fn)           # MAC absent -> genuinely down
+        self.assertIn('d["new_ip"]', fn)
+
+    def test_reason_is_shown_and_sent_to_phone(self):
+        self.assertIn("self._disconnected_reason(", APP)        # used by the PC banner
+        self.assertIn('"reason": d.get("reason"', APP)          # and sent in the phone snapshot
