@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.3"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.4"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2069,13 +2069,24 @@ function Do-Requests {
     if (Want "backup-now") { try { Backup-Weekly } catch {} }   # on-demand backup of this PC from the app
     # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
-    if (Want "fix-cpuram")   { Fix-CpuRam }
-    if (Want "fix-disk")     { Fix-Disk }
-    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }   # 2.8.8: the app's automatic, no-delete disk repair
-    if (Want "fix-slow")     { Fix-Slow }
-    if (Want "fix-security") { Fix-Security }
-    if (Want "undo-security") { Undo-Security }
-    if (Want "fix-crash")    { Fix-Crash }
+    $didFix = $false
+    if (Want "fix-cpuram")   { Fix-CpuRam;  $didFix = $true }
+    if (Want "fix-disk")     { Fix-Disk;    $didFix = $true }
+    if (Want "fix-disk-auto") { Fix-Disk -RepairOnly; $didFix = $true }   # 2.8.8: the app's automatic no-delete repair
+    if (Want "fix-slow")     { Fix-Slow;    $didFix = $true }
+    if (Want "fix-security") { Fix-Security; $didFix = $true }
+    if (Want "undo-security") { Undo-Security; $didFix = $true }
+    if (Want "fix-crash")    { Fix-Crash;   $didFix = $true }
+    # After a single fix runs, RE-CHECK this PC and push a fresh report straight away, so the finding it cleared
+    # disappears from the app now - not up to 30 minutes later on the next details refresh (Rakesh, 12 Dec:
+    # "runs but the alert comes back / nothing changes"). Without this the just-fixed problem kept showing.
+    if ($didFix) {
+        try { [void](Get-PcHealth) } catch {}      # re-read disk/driver/memory/reboot state after the repair
+        try { if (-not (Pc-Is-Busy)) { [void](Scan-Rogue) } } catch {}   # re-scan security after a clean
+        try { Write-SelfReport } catch {}
+        try { Send-Details } catch {}
+        try { Sync-Http } catch {}
+    }
     if (Want "fix-all") {
         Health-Row "fix_all" "ok" "Fix everything" "started - running every safe fix in order"
         try { Fix-CpuRam } catch {}
@@ -4167,7 +4178,10 @@ while ($true) {
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 200 -eq 0) { try { Backup-Due } catch {} }  # every ~10 min in the day: weekly backup if due + PC free
     if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
-    if ($tick % 100 -eq 0) { Do-Requests }                # every ~5 min: a job IT asked for from Network Doctor
+    if ($tick % 20 -eq 0) { Do-Requests }                 # every ~60s: a job IT asked for (fix/scan/undo). Was ~5 min,
+                                                          # which made a clicked fix feel like it did nothing for
+                                                          # minutes (Rakesh, 12 Dec: "says sent but PC never changes").
+                                                          # Cheap: Want() is a cached check and only acts on a real request.
     if ($tick % 20 -eq 0) { Lift-Containment }            # every ~60s: did IT restore this PC's internet?
     if ($tick % 20 -eq 0 -and (Want "undo-clean")) { Undo-Quarantine }   # every ~60s: urgent undo of the last clean
     if ($tick % 100 -eq 0) { Brain-Pull }                 # every ~5 min: refresh the shared brain memory from the IT PC

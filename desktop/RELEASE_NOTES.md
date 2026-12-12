@@ -1,4 +1,20 @@
-## Network Doctor 8.26
+## Network Doctor 8.27
+
+#### agent version 2.9.4
+
+### Fixes now actually apply — fast — and clear the alert
+
+When you clicked a fix (Fix everything, Clean threats, Free & check disk, Free CPU/RAM), it could feel like
+nothing happened, and the same alert would stay. Two causes, both fixed:
+
+- **The agent only looked for requested jobs every ~5 minutes.** It now checks every ~60 seconds, so a fix you
+  click starts within about a minute instead of feeling ignored.
+- **After a single fix ran, the PC wasn't re-checked straight away**, so the problem it just fixed kept showing
+  until the next report (up to 30 minutes later). Now, the moment a fix finishes, the agent re-checks the PC and
+  sends a fresh report — so a fixed problem drops off the list on its own. If a problem is still shown after that,
+  it genuinely couldn't be fully fixed (a disk still full, hardware wear) and needs a closer look.
+
+This applies to both the PC app and the phone app (they use the same agent).
 
 ### A PC's window is now cards, charts and categorised fixes
 

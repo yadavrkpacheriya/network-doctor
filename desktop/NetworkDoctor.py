@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.26"
+VERSION = "8.27"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2703,9 +2703,11 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not queue the fix: %s" % e)
             return
-        self.livepcs_count.set("%s queued for %s - the agent applies it within ~2 min." % (label, pc))
-        messagebox.showinfo(APP, "%s queued for %s. The agent applies it within ~2 minutes and the result "
-                            "appears in this PC's findings." % (label, pc))
+        self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+        messagebox.showinfo(APP, "%s queued for %s. The agent applies it within about a minute, then re-checks the "
+                            "PC and refreshes its findings here - so a fixed problem drops off the list on its own. "
+                            "If the problem is still shown after that, it could not be fully fixed (for example a "
+                            "disk that is still full, or hardware wear) and needs a closer look." % (label, pc))
 
     def _livepcs_scan_all(self, what):
         """Queue a Quick or Full scan for every reporting PC (Rakesh, 3 Dec). Quick = light event-viewer /

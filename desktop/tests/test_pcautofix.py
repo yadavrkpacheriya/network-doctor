@@ -106,10 +106,24 @@ class AgentTest(unittest.TestCase):
     def test_agent_has_no_delete_repair_and_no_instant_dismount(self):
         p = os.path.join(os.path.dirname(__file__), "..", "..", "endpoint", "networkdoctor-agent.ps1")
         s = open(p, encoding="utf-8-sig").read()
-        self.assertIn('if (Want "fix-disk-auto") { Fix-Disk -RepairOnly }', s)
+        self.assertIn('if (Want "fix-disk-auto") { Fix-Disk -RepairOnly', s)  # ...; $didFix = $true (re-report after)
         self.assertNotIn('-ArgumentList "${dl}: /f /r /x"', s)
         self.assertNotIn('-ArgumentList "$($dl): /f /r /x"', s)
         self.assertIn("if (-not $RepairOnly) { try {", s)
+
+    def test_requested_fixes_run_promptly_and_re_report(self):
+        # 12 Dec (Rakesh: "says sent but PC never changes / runs but comes back"). IT-requested jobs must be picked
+        # up every ~60s (not ~5 min), and after a single fix the agent must re-check + push a fresh report so the
+        # cleared finding drops off the app at once.
+        p = os.path.join(os.path.dirname(__file__), "..", "..", "endpoint", "networkdoctor-agent.ps1")
+        s = open(p, encoding="utf-8-sig").read()
+        self.assertIn("if ($tick % 20 -eq 0) { Do-Requests }", s)      # ~60s, was % 100 (~5 min)
+        # a single fix sets $didFix and then re-reads health + re-scans + re-reports
+        block = s[s.index("$didFix = $false"):s.index("function Fix-CpuRam")]
+        self.assertIn("if ($didFix) {", block)
+        self.assertIn("Get-PcHealth", block)
+        self.assertIn("Write-SelfReport", block)
+        self.assertIn("Sync-Http", block)
 
 
 if __name__ == "__main__":

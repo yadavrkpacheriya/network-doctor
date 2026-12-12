@@ -65,7 +65,7 @@ class AgentSecurity(unittest.TestCase):
                   "DefaultInboundAction Block", "EnableLowCpuPriority"):
             self.assertIn(k, fix, k)
         self.assertNotIn("Remove-MpPreference", fix)       # exclusions are reported, never removed
-        self.assertIn('if (Want "undo-security") { Undo-Security }', AGENT)
+        self.assertIn('if (Want "undo-security") { Undo-Security', AGENT)  # ...; $didFix (re-report after fix)
 
     def test_shot_task_removed_on_uninstall(self):
         self.assertIn("$FixName, $ShotName)", AGENT)
