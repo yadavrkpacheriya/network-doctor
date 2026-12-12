@@ -388,3 +388,29 @@ def test_disk_health_lists_all_pcs_worst_first(tmp_path):
     assert r["rows"][0]["pc"] == "STORE"          # worst first
     assert r["rows"][0]["verdict"] == "Replace"
     assert r["rows"][-1]["pc"] == "RAKESH-IT"
+
+
+def test_last_scan_shows_found_and_fixed(tmp_path):
+    import nd_endpoint as EP, time
+    now = time.time()
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    (tmp_path / "health-GOVIND.csv").write_text(
+        "time,pc,kind,severity,item,detail\n"
+        f"{ts},GOVIND,fullscan,ok,Full scan,done - deep scan complete\n"
+        f"{ts},GOVIND,auto_removed,ok,BoltDownloader.exe,removed from everywhere\n"
+        f"{ts},GOVIND,rogue_program,warning,evil.exe,calling out\n", "utf-8")
+    s = EP.last_scan(str(tmp_path), "GOVIND", now=now)
+    assert s["kind"] == "Deep scan"
+    assert "deep scan complete" in s["status"]
+    assert any("BoltDownloader" in x for x in s["fixed"])
+    assert any("evil.exe" in x for x in s["found"])
+
+
+def test_last_scan_empty_when_no_scan(tmp_path):
+    import nd_endpoint as EP, time
+    now = time.time()
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    (tmp_path / "health-HR.csv").write_text(
+        f"time,pc,kind,severity,item,detail\n{ts},HR,disk_space,warning,C:,low\n", "utf-8")
+    assert EP.last_scan(str(tmp_path), "HR", now=now) == {}
+    assert EP.last_scan(str(tmp_path), "NOBODY", now=now) == {}

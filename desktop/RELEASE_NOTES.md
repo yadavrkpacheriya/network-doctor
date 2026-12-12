@@ -1,3 +1,22 @@
+## Network Doctor 8.52
+
+#### agent version 2.9.14   ·   mobile 1.84.3
+
+### Scan results are now visible - see what a scan found and fixed
+
+Quick scan and Deep scan ran, but their results were filed as low-priority notes and didn't show anywhere, so it
+looked like nothing happened. Each PC's window now has a "Last scan" section:
+
+- **When** the last Quick/Deep scan ran and its result line (e.g. "deep scan complete", "no hidden rogue found").
+- **Cleaned (N):** what the scan removed automatically.
+- **Found, needs you (N):** anything it flagged for you to decide.
+- "Nothing harmful found" when the scan was clean.
+
+If a PC has no scan on record (or its results haven't arrived because its agent isn't reporting), it says so plainly
+instead of showing nothing.
+
+---
+
 ## Network Doctor 8.51
 
 #### agent version 2.9.14   ·   mobile 1.84.3

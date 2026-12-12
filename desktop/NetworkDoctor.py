@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.51"
+VERSION = "8.52"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2127,6 +2127,31 @@ class App(tk.Tk):
             line.append("Ethernet: %s" % r.get("eth"))
         ttk.Label(hdr, text="   ·   ".join(str(x) for x in line), justify="left",
                   foreground="#64748b").pack(anchor="w", pady=(4, 0))
+
+        # ---- Last scan result (Rakesh, 12 Dec: show whether a scan ran and what it found/fixed) ----
+        try:
+            scan = EP.last_scan(EP.default_dirs(self._settings().get("endpoint_dir") or ""), pc)
+        except Exception:  # noqa: BLE001
+            scan = {}
+        if scan:
+            sc = nd_tabs.section_card(out, "Last scan", "#475569")
+            head = "%s on %s" % (scan.get("kind", "Scan"), scan.get("when", ""))
+            if scan.get("status"):
+                head += "  -  " + scan["status"]
+            ttk.Label(sc, text=head, justify="left", foreground="#334155").pack(anchor="w")
+            if scan.get("fixed"):
+                ttk.Label(sc, text="Cleaned (%d): %s" % (len(scan["fixed"]), "; ".join(scan["fixed"])),
+                          justify="left", foreground="#047857", wraplength=820).pack(anchor="w", pady=(2, 0))
+            if scan.get("found"):
+                ttk.Label(sc, text="Found, needs you (%d): %s" % (len(scan["found"]), "; ".join(scan["found"])),
+                          justify="left", foreground="#b42318", wraplength=820).pack(anchor="w", pady=(2, 0))
+            if not scan.get("fixed") and not scan.get("found"):
+                ttk.Label(sc, text="Nothing harmful found.", foreground="#047857").pack(anchor="w", pady=(2, 0))
+        else:
+            sc = nd_tabs.section_card(out, "Last scan", "#475569")
+            ttk.Label(sc, text="No scan has run on this PC yet (or its results haven't arrived). Use Quick scan or "
+                              "Deep scan below; results appear here once the agent reports.",
+                      foreground="#64748b", wraplength=820, justify="left").pack(anchor="w")
 
         # ---- Each issue with its own single fix button ----
         issues = r.get("findings") or []

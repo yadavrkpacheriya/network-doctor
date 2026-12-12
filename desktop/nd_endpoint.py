@@ -1164,6 +1164,42 @@ def read_health(folder, since_days=14, now=None):
     return out
 
 
+def last_scan(folder, pc, now=None):
+    """The most recent scan result for one PC, so the user can SEE a scan ran and what it found/fixed (Rakesh,
+    12 Dec: "scanning results for fast and deep are not visible - did they find anything, what was fixed"). Reads
+    the health log for this PC's quickscan / fullscan / deep_scan rows and the things removed around that time.
+    Returns {when, kind, status, found:[...], fixed:[...]} or {} if no scan is on record. Read-only; never raises."""
+    want = (pc or "").strip().upper()
+    if not want:
+        return {}
+    rows = [r for r in read_health(folder, since_days=14, now=now) if (r.get("pc") or "").strip().upper() == want]
+    if not rows:
+        return {}
+    SCAN = {"quickscan", "fullscan", "deep_scan"}
+    scan_rows = [r for r in rows if (r.get("kind") or "") in SCAN]
+    if not scan_rows:
+        return {}
+    latest = scan_rows[0]                                  # read_health is newest-first
+    t0 = latest["t"]
+    kind = latest.get("kind")
+    label = {"quickscan": "Quick scan", "fullscan": "Deep scan", "deep_scan": "Deep scan"}.get(kind, kind)
+    # things the scan removed/flagged within ~15 min around this scan (auto_removed = cleaned, rogue = found)
+    fixed, found = [], []
+    for r in rows:
+        if abs(r["t"] - t0) > 15 * 60:
+            continue
+        k = r.get("kind") or ""
+        d = (r.get("item") or "") + (" - " + r.get("detail", "") if r.get("detail") else "")
+        if k == "auto_removed":
+            fixed.append(d.strip(" -"))
+        elif k in ("rogue_program", "ransomware", "fileless", "bad_parent", "beacon"):
+            found.append(d.strip(" -"))
+    # the scan's own closing line (…"done - deep scan complete" / "no hidden rogue…found")
+    status = latest.get("detail", "") or latest.get("item", "")
+    return {"when": latest.get("when", ""), "kind": label, "status": status,
+            "found": found[:12], "fixed": fixed[:12]}
+
+
 def contained_pcs(folder, since_days=3, now=None):
     """PCs the agent has auto-contained (health kind 'contained'), newest row per PC. The agent writes this
     row with severity 'critical' when it quarantines, 'warning' for limited mode, and 'ok' when restored, so
