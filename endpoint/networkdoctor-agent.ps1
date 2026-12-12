@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.9"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.10"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3504,22 +3504,35 @@ function Update-Self {
     try {
         $dist = Join-Path $Central "agent-dist"
         $verFile = Join-Path $dist "version.txt"
-        if (-not (Test-Path $verFile)) { return (Update-Over-Http) }
-        $remote = (Get-Content -LiteralPath $verFile -TotalCount 1).Trim()
-        if (-not $remote) { return $false }
-        if ([version]$remote -le [version]$AgentVersion) { return $false }
-        $src = Join-Path $dist "networkdoctor-agent.ps1"
-        if (-not (Test-Path $src)) { return $false }
-        Copy-Item -LiteralPath $src -Destination (Join-Path $DST "networkdoctor-agent.ps1") -Force
-        # Everything else Network Doctor published - fix-launch.cmd, the disk tool, whatever is added later.
-        # Named one by one on purpose: only files this agent is meant to run, never anything that happens to
-        # be sitting in the share.
-        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
-            $f = Join-Path $dist $extra
-            if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
+        # The Windows share and the app's HTTP port can DISAGREE on this one PC: on the IT PC itself the app
+        # publishes the new agent to its local folder while \\RAKESH-IT\LeakLog\agent-dist still has an OLD (or
+        # stale) version.txt. The old code trusted the share and returned $false without ever asking HTTP, so the
+        # IT PC's own agent stayed on the old version while every other PC (which can't reach the share at all, so
+        # it goes straight to HTTP) updated fine - "my own PC is still on 2.9.8" (Rakesh, 12 Dec). Fix: the share
+        # can only ADD an update, never BLOCK one. If the share doesn't give a newer agent, always fall through to
+        # HTTP, which serves whatever the running app actually published.
+        $gotFromShare = $false
+        if (Test-Path $verFile) {
+            $remote = (Get-Content -LiteralPath $verFile -TotalCount 1).Trim()
+            $src = Join-Path $dist "networkdoctor-agent.ps1"
+            if ($remote -and (Test-Path $src)) {
+                try {
+                    if ([version]$remote -gt [version]$AgentVersion) {
+                        Copy-Item -LiteralPath $src -Destination (Join-Path $DST "networkdoctor-agent.ps1") -Force
+                        # Everything else Network Doctor published - named one by one on purpose: only files this
+                        # agent is meant to run, never anything that happens to be sitting in the share.
+                        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
+                            $f = Join-Path $dist $extra
+                            if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
+                        }
+                        $gotFromShare = $true
+                    }
+                } catch {}
+            }
         }
-        return $true
-    } catch { return $false }
+        if ($gotFromShare) { return $true }
+        return (Update-Over-Http)      # share had nothing newer -> ask the app's HTTP port (the authoritative one)
+    } catch { return (Update-Over-Http) }
 }
 
 # ================================ TAMPER PROTECTION + IT-CONTROLLED UNINSTALL ================================

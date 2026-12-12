@@ -240,6 +240,18 @@ class LongRun(unittest.TestCase):
         self.assertIn("disk-rescue.cmd", fn)
         self.assertIn("fix-launch.cmd", fn)
 
+    def test_share_cannot_block_the_http_update(self):
+        # Rakesh, 12 Dec: the IT PC's own agent stayed on the old version because its local share had a stale
+        # version.txt and the agent returned $false without ever asking HTTP. The share may only ADD an update,
+        # never block one: when the share has nothing newer, Update-Self must fall through to Update-Over-Http.
+        fn = self.s[self.s.index("function Update-Self"):self.s.index("# ================================ TAMPER")]
+        self.assertIn("return (Update-Over-Http)", fn)
+        # the old early "return $false" on a not-newer share version must be gone
+        self.assertNotIn("-le [version]$AgentVersion) { return $false }", fn)
+        # it must try HTTP even when the share file exists but isn't newer: the HTTP fall-through is the LAST thing
+        tail = fn[fn.rindex("$gotFromShare"):]
+        self.assertIn("return (Update-Over-Http)", tail)
+
     def test_version_moved_on(self):
         v = re.search(r'\$AgentVersion = "([\d.]+)"', self.s).group(1)
         self.assertGreaterEqual(tuple(int(x) for x in v.split(".")), (2, 0, 0))

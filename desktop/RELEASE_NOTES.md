@@ -1,3 +1,21 @@
+## Network Doctor 8.37
+
+#### agent version 2.9.10
+
+### The IT PC's own agent now updates like every other PC
+
+Every office PC was updating to the latest agent, but the IT PC's own agent kept lagging a version behind (you saw
+RAKESH-IT stuck on 2.9.8 while the rest were on 2.9.9). The cause: on the IT PC the agent checked the Windows share
+(`\\RAKESH-IT\LeakLog\agent-dist`) first, found an old or stale version there, and stopped — it never fell back to
+asking the app directly, the way every other PC does (their share is unreachable, so they go straight to the app).
+
+- **The share can now only *add* an update, never *block* one.** If the share has nothing newer, the agent always
+  asks the app's own link for the latest version — which is the authoritative one the running app just published.
+- So the IT PC updates on the same ~2-minute cycle as everything else, and this specific "my own PC won't update"
+  situation can't happen again.
+
+---
+
 ## Network Doctor 8.36
 
 #### agent version 2.9.9
