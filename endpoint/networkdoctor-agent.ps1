@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.14"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.15"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -174,7 +174,7 @@ function Send-Passkey($mins = 90) {
 # "how far have I sent" mark, and the app answers with the size it really holds, so an upload that was cut off
 # continues from the exact byte and never sends a line twice.
 # >>> SYNC-HTTP
-$RepUrls = @(); $RepKey = ""; $RepGood = ""; $RepWait = 0; $RepPass = 0
+$RepUrls = @(); $RepKey = ""; $RepGood = ""; $RepWait = 0; $RepPass = 0; $RepFails = 0
 try {
     $rf = $env:ND_REPORT_FILE                                       # (set only by the automatic test)
     if (-not $rf) { $rf = Join-Path $env:ProgramData "NetworkDoctor\report.txt" }
@@ -277,9 +277,13 @@ function Sync-Http {
             }
             if (-not $ok) { break }
         }
-        if ($ok) { $script:RepGood = $u; return }
+        if ($ok) { $script:RepGood = $u; $script:RepFails = 0; return }
     }
     $script:RepWait = 4                                              # nothing answered: try again in ~5 minutes
+    # After a few failed passes the key/URL is probably wrong (the IT PC reset it) - re-learn it from the IT PC's
+    # LAN bootstrap endpoint, so a running agent that's being refused heals itself instead of staying stale forever.
+    $script:RepFails = [int]$script:RepFails + 1
+    if ($script:RepFails -ge 3) { try { if (Relearn-ReportConfig) { $script:RepFails = 0 } } catch {} }
 }
 # <<< SYNC-HTTP
 
@@ -3576,6 +3580,47 @@ function Http-Get($url) {
         $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
         return $txt
     } catch { return $null }
+}
+function Http-Get-NoKey($url) {
+    # Plain GET with NO report key - for the LAN-only bootstrap endpoint used to RE-LEARN the key when ours is wrong.
+    try {
+        $rq = [System.Net.HttpWebRequest]::Create($url)
+        $rq.Method = "GET"; $rq.Timeout = 5000; $rq.ReadWriteTimeout = 15000; $rq.Proxy = $null; $rq.KeepAlive = $false
+        $rs = $rq.GetResponse(); $rd = New-Object IO.StreamReader($rs.GetResponseStream())
+        $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close(); return $txt
+    } catch { return $null }
+}
+function Relearn-ReportConfig {
+    # SELF-HEAL a wrong report key/URL (Rakesh, 12 Dec: PCs are ON and the agent is RUNNING, but they show STALE -
+    # their reports are being refused). If the IT PC's app reset its report key (or the agent kept an old one), every
+    # POST 403s silently and the PC looks dead forever. When reports keep failing, re-fetch the one-file setup from
+    # the IT PC's LAN bootstrap endpoint (LAN-only, needs no key) and rewrite report.txt with the CURRENT url+key.
+    # Safe + idempotent: if the key is already right, nothing changes. Tries the known report URLs, then the hosts
+    # from the share path, so it works even if $RepUrls itself drifted.
+    $hosts = @()
+    foreach ($u in $RepUrls) { if ($u -match '^https?://([^/:]+)') { $hosts += $Matches[1] } }
+    try { if ($Central -match '\\\\([^\\]+)\\') { $hosts += $Matches[1] } } catch {}
+    $hosts = @($hosts | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($hostname in $hosts) {
+        $body = Http-Get-NoKey ("http://" + $hostname + ":8787/api/setup-cmd")
+        if (-not $body) { continue }
+        # the enabler writes report.txt as: echo <urls> / echo <key>. Pull both back out.
+        $urls = ""; $key = ""
+        foreach ($ln in ($body -split "`r?`n")) {
+            if ($ln -match 'report\.txt"\s+echo\s+(http://\S.*)$') { if (-not $urls) { $urls = $Matches[1].Trim() } }
+            elseif ($ln -match 'report\.txt"\s+echo\s+([A-Za-z0-9_\-]{16,})\s*$') { if (-not $key) { $key = $Matches[1].Trim() } }
+        }
+        if ($urls -and $key -and $key -ne $RepKey) {
+            try {
+                Set-Content -LiteralPath (Join-Path $DST "report.txt") -Value @($urls, $key) -Encoding ASCII
+                $script:RepUrls = @(($urls -split '\s*,\s*') | Where-Object { $_ -match '^http://[A-Za-z0-9_.\-]+(:\d+)?$' })
+                $script:RepKey = $key
+                $script:RepWait = 0; $script:RepGood = ""
+                return $true
+            } catch {}
+        }
+    }
+    return $false
 }
 
 function Update-Over-Http {

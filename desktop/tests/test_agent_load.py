@@ -496,3 +496,23 @@ class RansomwareScan(unittest.TestCase):
         self.assertIn('Health-Row "ransomware" "critical"', ats)
         self.assertIn("ransom note", ats.lower())
         self.assertIn("freshly-encrypted", ats.lower())
+
+
+class RelearnReportConfig(unittest.TestCase):
+    """Rakesh, 12 Dec: PCs are ON and the agent is RUNNING, yet STALE - their reports are refused (a wrong/old key).
+    After repeated report failures the agent must re-learn the current url+key from the IT PC's LAN bootstrap."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_relearn_exists_and_is_triggered_on_failure(self):
+        self.assertIn("function Relearn-ReportConfig", self.a)
+        self.assertIn("/api/setup-cmd", self.a)                 # re-fetches the current config
+        sync = self.a[self.a.index("function Sync-Http"):self.a.index("# <<< SYNC-HTTP")]
+        self.assertIn("RepFails", sync)                         # counts consecutive failures
+        self.assertIn("Relearn-ReportConfig", sync)             # and heals after a few
+
+    def test_relearn_rewrites_report_txt_only_when_key_differs(self):
+        fn = self.a[self.a.index("function Relearn-ReportConfig"):self.a.index("function Update-Over-Http")]
+        self.assertIn('report.txt', fn)
+        self.assertIn("-ne $RepKey", fn)                        # idempotent: no-op when the key is already right
+        self.assertIn("Http-Get-NoKey", fn)                     # the bootstrap endpoint needs no key

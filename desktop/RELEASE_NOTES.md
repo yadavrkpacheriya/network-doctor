@@ -1,3 +1,22 @@
+## Network Doctor 8.53
+
+#### agent version 2.9.15   ·   mobile 1.84.3
+
+### A running agent that's being refused now heals itself (fixes "ON but stale")
+
+Some PCs showed STALE even though they were on and the agent was running - their reports were being refused by the IT
+PC (an old or changed report key), so nothing arrived and the PC looked dead. There was no way for a running agent to
+recover from that on its own.
+
+- When an agent's reports keep failing for a few minutes, it now re-fetches the current address + key from the IT PC
+  over the LAN and updates itself, then resumes reporting - no reinstall, no visit. If its key was already correct
+  this does nothing.
+
+This should bring the stale-but-on PCs (and their usage, scans and screenshots) back on their own once they reach
+agent 2.9.15.
+
+---
+
 ## Network Doctor 8.52
 
 #### agent version 2.9.14   ·   mobile 1.84.3
