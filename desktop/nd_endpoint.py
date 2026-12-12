@@ -688,10 +688,34 @@ def live_pcs(folder, now=None):
                 ram = ""
         disk = _first(d.get("disk_free_pct"), _pct(hw.get("disk_free_gb"), hw.get("disk_gb")))
         uptime = _first(d.get("uptime"), _uptime_days(hw.get("last_boot")))
+        # Ethernet/link status for the inventory column (Rakesh, 12 Dec: show ethernet port at a glance). Prefer a
+        # wired adapter that is Up; fall back to any Up adapter, else "down".
+        eth = ""
+        try:
+            ads = [a for a in (d.get("adapters") or []) if isinstance(a, dict)]
+            up = [a for a in ads if str(a.get("status", "")).lower() == "up"]
+            wired_up = [a for a in up if not a.get("wifi")]
+            pick = (wired_up or up or ads)
+            if pick:
+                a0 = pick[0]
+                link = str(a0.get("speed") or "").replace(" ", "")
+                eth = ("Wi-Fi " if a0.get("wifi") else "") + (str(a0.get("status") or "")
+                        + (" " + link if link and up else "")).strip()
+        except Exception:  # noqa: BLE001
+            eth = ""
+        # Disk status word from the per-disk health the agent reports (Good/Watch/Replace): the worst verdict wins.
+        disk_status = ""
+        try:
+            verds = [str(k.get("verdict") or "") for k in (hw.get("disks") or []) if isinstance(k, dict)]
+            disk_status = ("Replace" if "Replace" in verds else "Watch" if "Watch" in verds
+                           else "Good" if verds else "")
+        except Exception:  # noqa: BLE001
+            disk_status = ""
         rows[pc] = {"pc": d.get("hostname") or pc, "ip": d.get("ip", ""),
                     "agent": str(d.get("agent") or d.get("version") or ""),
                     "os": str(d.get("os") or d.get("windows") or hw.get("os_name") or "")[:40],
                     "cpu": _blank(cpu), "ram": _blank(ram), "disk": _blank(disk),
+                    "eth": eth, "disk_status": disk_status,
                     "uptime": _blank(uptime),
                     # Full specs + usage (Rakesh, 9 Dec: show TOTAL and USED, not just free %). The agent already
                     # reports these in hw.*; surface them so the detail pane can show "12.4 of 16 GB used" etc.
@@ -878,6 +902,12 @@ def live_pcs(folder, now=None):
             r["fresh"] = "STALE %.0fh" % hrs if hrs < 48 else "STALE %.0fd" % (hrs / 24.0)
         r["stale"] = age is not None and age > 3600
         r["agent_old"] = _ver_tuple(r.get("agent")) < SELF_UPDATE_FLOOR and r.get("agent") not in ("", None)
+        # Alert counts for the inventory column (Rakesh, 12 Dec: show total + critical alerts per PC at a glance).
+        # Count only REAL findings - a note / likely-false (environmental phone-home) is not an alert that needs you.
+        real = [f for f in r.get("findings", [])
+                if (f.get("sev") or "").lower() in ("warning", "critical") and f.get("verdict") != "likely_false"]
+        r["nalerts"] = len(real)
+        r["ncrit"] = sum(1 for f in real if (f.get("sev") or "").lower() == "critical")
     return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
 
 

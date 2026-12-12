@@ -328,6 +328,25 @@ class LiveMetricsAndFreshness(unittest.TestCase):
         self.assertEqual(r["ram"], 37)   # 100 - 63 used
         self.assertEqual(r["disk"], 40)  # 160/400
 
+    def test_inventory_columns_eth_diskstatus_and_alert_counts(self):
+        # 12 Dec (Rakesh: full system details in one view - ethernet, disk status, total/critical alerts per PC).
+        import nd_endpoint as EP, tempfile, os, time
+        d = tempfile.mkdtemp()
+        self._mk(d, "INV", {"hostname": "INV", "agent": "2.9.3",
+                            "hw": {"ram_gb": 16, "disk_gb": 500, "disk_free_gb": 120,
+                                   "disks": [{"verdict": "Watch"}]},
+                            "adapters": [{"name": "Ethernet", "status": "Up", "wifi": False, "speed": "1 Gbps"}]})
+        mon = time.strftime("%Y-%m", time.localtime())
+        with open(os.path.join(d, "health-INV-%s.csv" % mon), "w", encoding="utf-8") as fh:
+            fh.write("time,pc,kind,severity,item,detail\n")
+            fh.write("%s,INV,disk_smart,critical,Disk,SSD life used 80%%\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        r = {x["pc"]: x for x in EP.live_pcs(d)}["INV"]
+        self.assertIn("Up", r["eth"])
+        self.assertEqual(r["disk_status"], "Watch")
+        self.assertEqual(r["ram_gb"], 16)
+        self.assertEqual(r["nalerts"], 1)
+        self.assertEqual(r["ncrit"], 1)
+
     def test_housekeeping_does_not_make_a_pc_warning(self):
         import nd_endpoint as EP, tempfile, os, time
         d = tempfile.mkdtemp()

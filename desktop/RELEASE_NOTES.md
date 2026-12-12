@@ -1,3 +1,17 @@
+## Network Doctor 8.25
+
+### A full system-inventory view on the Computers tab
+
+The Computers tab is now a full-screen inventory you can read at a glance. Each PC shows its live load (CPU %,
+RAM free %, Disk free %), its total RAM and disk, its disk health (Good / Watch / Replace), its ethernet/link
+status, agent version, how fresh its report is, and its alert count (with how many are critical) — all in one row.
+
+The list is now full-height with smooth mouse-wheel scrolling, so nothing is half-hidden below it. **Click any PC**
+to open its full window — details, every issue with its own fix, scans and usage — in its own window, instead of a
+cramped panel under the list. Clicking a PC that's already open just brings its window to the front.
+
+---
+
 ## Network Doctor 8.24
 
 ### A cleaner, more glanceable Computers toolbar

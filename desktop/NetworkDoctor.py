@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.24"
+VERSION = "8.25"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1596,46 +1596,41 @@ class App(tk.Tk):
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
         mb.pack(side="left", padx=(4, 0))
-        pv = ttk.PanedWindow(f, orient="vertical")
-        pv.pack(fill="both", expand=True)
-        a = ttk.Frame(pv); pv.add(a, weight=3)
+        # FULL-HEIGHT inventory table - the whole system picture in one view, no half-hidden panel below (Rakesh,
+        # 12 Dec). Click a PC name to open its full window (issues, fixes, usage charts); the list stays full-screen
+        # and scrolls smoothly. Columns: live load (CPU/RAM/Disk), total RAM & disk, disk health, ethernet, agent,
+        # alerts, state.
+        a = ttk.Frame(f); a.pack(fill="both", expand=True)
         self.livepcs_tv = make_tree(
-            a, ("ip", "agent", "cpu", "ram", "disk", "last", "live", "state"),
-            ("IP", "Agent", "CPU %", "RAM free %", "Disk free %", "Last report", "Live", "State"),
-            (110, 90, 60, 80, 80, 85, 80, 140), first=("PC", 160), sr=True)
+            a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
+                "agent", "live", "alerts", "state"),
+            ("IP", "CPU %", "RAM free", "RAM", "Disk free", "Disk", "Disk health", "Ethernet",
+             "Agent", "Live", "Alerts", "State"),
+            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 58, 120), first=("PC", 150), sr=True)
         for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
-        self.livepcs_tv.bind("<<TreeviewSelect>>", self._livepcs_pick)
-        self.livepcs_tv.bind("<Double-1>", self._livepcs_open_window)   # double-click: full PC window
-        b = ttk.Frame(pv, padding=(2, 6)); pv.add(b, weight=2)
-        # The 'Fix this PC' action buttons MUST always be visible. Packing the detail text with expand=True first made
-        # it eat the whole pane and push the buttons off the bottom with no way to reach them (Rakesh, 11 Dec: "opened
-        # pc full options are not properly visible below the pc list and no scrolling"). So reserve the action row at
-        # the BOTTOM first (side="bottom"), inside its own horizontally-scrollable strip in case there are many
-        # buttons, THEN let the detail text fill whatever is left above it.
-        act_wrap = ttk.Frame(b)
-        act_wrap.pack(side="bottom", fill="x", pady=(6, 0))
-        ttk.Label(act_wrap, text="Fix this PC:", font=("Segoe UI", 9, "bold")).pack(side="top", anchor="w")
-        act_canvas = tk.Canvas(act_wrap, height=40, highlightthickness=0, background=self.cget("background"))
-        act_hbar = ttk.Scrollbar(act_wrap, orient="horizontal", command=act_canvas.xview)
-        act_canvas.configure(xscrollcommand=act_hbar.set)
-        act_canvas.pack(side="top", fill="x")
-        act_hbar.pack(side="top", fill="x")
-        self.livepcs_actions = ttk.Frame(act_canvas)
-        act_canvas.create_window((0, 0), window=self.livepcs_actions, anchor="nw")
-        self.livepcs_actions.bind(
-            "<Configure>", lambda e, c=act_canvas: c.configure(scrollregion=c.bbox("all")))
-        detail_wrap = ttk.Frame(b)
-        detail_wrap.pack(side="top", fill="both", expand=True)
-        dsb = ttk.Scrollbar(detail_wrap, orient="vertical")
-        self.livepcs_detail = tk.Text(detail_wrap, height=8, wrap="word", font=("Segoe UI", 9),
-                                      relief="flat", background="#f8fafc", yscrollcommand=dsb.set)
-        dsb.config(command=self.livepcs_detail.yview)
-        dsb.pack(side="right", fill="y")
-        self.livepcs_detail.pack(side="left", fill="both", expand=True)
-        self.livepcs_detail.insert("1.0", "Select a PC to see its latest findings.")
-        self.livepcs_detail.configure(state="disabled")
+        # single click on a row opens that PC's full window (its name is the obvious thing to click); Enter does too
+        def _click_open(e):
+            if self.livepcs_tv.identify_row(e.y):      # only when a real row was clicked, not the header/empty space
+                self.after(1, self._livepcs_open_window)
+        self.livepcs_tv.bind("<ButtonRelease-1>", _click_open)
+        self.livepcs_tv.bind("<Return>", self._livepcs_open_window)
+        self.livepcs_tv.bind("<Double-1>", self._livepcs_open_window)
+        # smooth mouse-wheel scrolling over the list
+        def _wheel(e):
+            self.livepcs_tv.yview_scroll(int(-1 * (e.delta / 120)) if e.delta else (1 if e.num == 5 else -1), "units")
+            return "break"
+        self.livepcs_tv.bind("<MouseWheel>", _wheel)
+        self.livepcs_tv.bind("<Button-4>", _wheel)
+        self.livepcs_tv.bind("<Button-5>", _wheel)
+        ttk.Label(f, text="Click a PC to open its full details, issues, fixes and usage in a new window.",
+                  style="CardMuted.TLabel").pack(anchor="w", pady=(2, 0))
+        # The old below-the-list detail panel and action strip are gone - each PC opens in its own window now, so
+        # the list is full-height and nothing is half-hidden (Rakesh, 12 Dec). Keep the attribute names other code
+        # reads as harmless no-op placeholders.
+        self.livepcs_actions = None
+        self.livepcs_detail = None
         self._livepcs_rows = {}
         self._livepcs_refresh()
         if not getattr(self, "_livepcs_auto_on", False):
@@ -1717,14 +1712,18 @@ class App(tk.Tk):
                      else "Limited block" if r.get("contained") == "limited"
                      else r["worst"].title() if r["worst"] != "ok" else "OK")
             def pct(v):
-                return str(v) if v not in ("", None) else "-"
+                return (str(v) + "%") if v not in ("", None) else "-"
+            def gb(v):
+                return ("%g GB" % v) if v not in ("", None) else "-"
             agent = r.get("agent", "") or "?"
             if r.get("agent_old"):
                 agent += " (old)"
+            na, nc = r.get("nalerts", 0), r.get("ncrit", 0)
+            alerts = ("%d (%d crit)" % (na, nc)) if nc else (str(na) if na else "-")
             tv.insert("", "end", iid=r["pc"], text=r["pc"],
-                      values=(r.get("ip", ""), agent, pct(r.get("cpu")), pct(r.get("ram")),
-                              pct(r.get("disk")), r.get("last", "-") or "-",
-                              r.get("fresh", "?"), state),
+                      values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
+                              pct(r.get("disk")), gb(r.get("disk_gb")), r.get("disk_status") or "-",
+                              r.get("eth") or "-", agent, r.get("fresh", "?"), alerts, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
@@ -1737,6 +1736,10 @@ class App(tk.Tk):
         self.livepcs_count.set("%d PC(s) reporting - %d need attention%s" % (len(rows), bad, tail))
 
     def _livepcs_pick(self, _=None):
+        # The below-the-list detail panel was removed (each PC opens in its own window now, Rakesh 12 Dec). This is
+        # kept only so any older caller is harmless.
+        if getattr(self, "livepcs_actions", None) is None or getattr(self, "livepcs_detail", None) is None:
+            return
         tv = self.livepcs_tv
         sel = tv.selection()
         for w in self.livepcs_actions.winfo_children():
@@ -1865,6 +1868,17 @@ class App(tk.Tk):
         if not r:
             return
         pc = r["pc"]
+        # If this PC's window is already open, just raise it - don't spawn a second one (single-click can fire more
+        # than once, Rakesh 12 Dec: click opens the PC in a window).
+        self._pcwin = getattr(self, "_pcwin", {})
+        existing = self._pcwin.get(pc)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify(); existing.lift(); existing.focus_set()
+                    return
+            except Exception:  # noqa: BLE001
+                pass
         win = tk.Toplevel(self)
         win.title("%s - full details, issues & fixes" % pc)
         # Open large (most of the screen) and let it be resized/maximised so nothing is cut off (Rakesh, 10 Dec).
