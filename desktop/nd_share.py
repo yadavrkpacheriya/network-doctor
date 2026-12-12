@@ -455,6 +455,13 @@ class ShareServer:
         try:
             n = int(h.headers.get("Content-Length", "0"))
             if n > 16384:
+                # Read (and drop) a moderately oversized body before answering: closing the socket with unread
+                # data makes Windows reset the connection, so the sender never sees the 413 (CI, 12 Dec).
+                if n <= 1024 * 1024:
+                    try:
+                        h.rfile.read(n)
+                    except Exception:  # noqa: BLE001
+                        pass
                 return self._send(h, 413, {"error": "too large"})
             body = h.rfile.read(n).decode("utf-8-sig", "replace")
             data = json.loads(body or "{}")

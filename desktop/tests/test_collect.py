@@ -329,7 +329,19 @@ class AgentOnWindows(unittest.TestCase):
                 f.write("on")
             p = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", AGENT,
                                   "-Mode", "recorder"])
-            time.sleep(8)
+            # Wait until the agent has really opened its ports (PowerShell 5 needs several seconds just to parse
+            # the ~4,000-line agent, so a fixed 8 s wait started failing on CI as the agent grew - 12 Dec).
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    probe.bind(("0.0.0.0", CL.FLOW_PORT))
+                except OSError:
+                    break                        # the agent holds the port: it is listening
+                finally:
+                    probe.close()
+                time.sleep(1)
+            time.sleep(1)
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             now = time.time()
             payloads = [v9_template(now), v9_data(now, [up_flow(1234)])]
