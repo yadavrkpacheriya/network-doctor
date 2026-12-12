@@ -1,3 +1,22 @@
+## Network Doctor 8.21
+
+#### agent version 2.9.1
+
+### The "Steady phone-home" alerts are fixed at the source — permanently
+
+The repeating "Steady phone-home to <IP>" alerts are gone. The cause: a PC was flagged just for connecting
+regularly to an outside address that has no reverse-DNS name — but countless normal Indian internet, CDN and
+online-service addresses have no name, so ordinary background traffic (a browser, an updater, Windows itself, a
+SaaS app) was raised as a "phone-home" on every PC, over and over.
+
+Now a phone-home warning is raised only when the **program** making the connection is not a normal, validly-signed
+program. A signed program (a browser, an updater, a system service) talking to any address — named or not — is
+recorded as a quiet note, never a P2 alert. A real covert beacon — an **unsigned** program quietly calling an
+obscure address — still raises the warning immediately. And when a fleet-wide phone-home storm is cleared, it is
+now acknowledged rather than just closed, so the agents re-reporting it can't make it pop back up again and again.
+
+---
+
 ## Network Doctor 8.20
 
 #### agent version 2.9.0 · phone 1.82.1

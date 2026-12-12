@@ -94,6 +94,31 @@ class FailedLoginsReportedOnce(unittest.TestCase):
         self.assertIn("foreach ($e in $fresh)", self.fn)
 
 
+class BeaconNeedsASuspiciousProgram(unittest.TestCase):
+    """11-12 Dec (Rakesh: "Steady phone-home error again and again, fix it permanently"). A nameless outside IP is
+    NOT proof of malware - countless legit ISP/CDN/SaaS endpoints in India have no reverse-DNS. The agent must only
+    raise the phone-home WARNING when the program behind the connection is not validly signed; a signed program
+    calling a nameless address is normal background traffic and is recorded as a quiet note, not a P2 beacon."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_connection_owner_is_captured(self):
+        blk = self.a[self.a.index("# 3) BEACON HEARTBEAT"):self.a.index("# keep the heartbeat file small")]
+        self.assertIn("OwningProcess", blk)                 # we record which program owns the connection
+        self.assertIn("Sig-Status", blk)                    # and check its signature
+
+    def test_signed_caller_is_a_note_not_a_warning(self):
+        blk = self.a[self.a.index("# 3) BEACON HEARTBEAT"):self.a.index("# keep the heartbeat file small")]
+        # the trusted-caller branch raises a NOTE (new_dest), the untrusted one raises the beacon WARNING
+        self.assertIn('$trusted = ($callerSig -eq "trusted")', blk)
+        self.assertIn('Health-Row "new_dest" "note"', blk)
+        warn = blk[blk.index('if ($trusted) {'):]
+        self.assertIn('Health-Row "beacon" "warning"', warn)
+        # the warning must be in the ELSE (untrusted) branch, after the trusted note
+        self.assertLess(blk.index('Health-Row "new_dest" "note" "$ip" ("this PC connects regularly to $ip. The program'),
+                        blk.index('Health-Row "beacon" "warning"', blk.index('if ($trusted)')))
+
+
 class NoConsoleFlashFromTasks(unittest.TestCase):
     """11 Dec (Rakesh: "pop-ups are still flickering again and again" - even after the v8.10 compile fix). A SYSTEM
     scheduled task launching powershell/cmd directly makes Windows flash a console window before -WindowStyle Hidden

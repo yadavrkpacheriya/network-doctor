@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.20"
+VERSION = "8.21"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1097,11 +1097,14 @@ class App(tk.Tk):
                         self._auto_fix(x)
                         fixed += 1
                         continue
-                    # 2) no solid proof -> close it (false alarm, environmental, or an unconfirmed lead)
-                    why = ("fleet-wide phone-home storm - environmental" if (beacon_storm and self._is_bare_beacon(kind, x, r))
+                    # 2) no solid proof -> close it (false alarm, environmental, or an unconfirmed lead). An
+                    # environmental phone-home storm is acknowledged, not just fixed, so the agents re-reporting it
+                    # every scan cannot reopen it (the "again and again" / Times:276 effect - Rakesh, 12 Dec).
+                    env_beacon = beacon_storm and self._is_bare_beacon(kind, x, r)
+                    why = ("fleet-wide phone-home storm - environmental" if env_beacon
                            else "false alarm" if verdict == "likely_false"
                            else "no proof of a breach/virus - unconfirmed lead")
-                    self.alert_log.set_status([x["id"]], "fixed", by="Fix all (%s)" % why)
+                    self.alert_log.set_status([x["id"]], "acknowledged" if env_beacon else "fixed", by="Fix all (%s)" % why)
                     false_closed += 1
                 except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
                     needs_you += 1
@@ -1154,10 +1157,17 @@ class App(tk.Tk):
                 # NEVER auto-closed - it waits for the user. Everything else (likely_false, or an unconfirmed
                 # "check" lead like wps.exe/photolaunch.exe "hiding") has no proof, so it is closed here too.
                 if v and v != "genuine" and not self._is_real_hardware_problem(x, r):
-                    why = ("fleet-wide phone-home storm (environmental)" if (beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r))
+                    env_beacon = beacon_storm and self._is_bare_beacon(r.get("kind", ""), x, r)
+                    why = ("fleet-wide phone-home storm (environmental)" if env_beacon
                            else "false alarm (app-judged)" if v == "likely_false"
                            else "no proof of a breach/virus (unconfirmed lead)")
-                    self.alert_log.set_status([x["id"]], "fixed", by="auto-closed: %s" % why)
+                    # An environmental phone-home storm is re-reported by the agents every scan, so closing it as
+                    # "fixed" just lets the next report REOPEN it within the hour (the "Times: 276" / "again and
+                    # again" effect - Rakesh, 12 Dec). ACKNOWLEDGE it instead: the re-detection never reopens an
+                    # acknowledged alert, so a given environmental destination is silenced for good once swept, while
+                    # a genuinely new/obscure destination (not part of the storm) still comes through as its own alert.
+                    status = "acknowledged" if env_beacon else "fixed"
+                    self.alert_log.set_status([x["id"]], status, by="auto-closed: %s" % why)
                     closed += 1
             if closed:
                 self.alert_log.save()

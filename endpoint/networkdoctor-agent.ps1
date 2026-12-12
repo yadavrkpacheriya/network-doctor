@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.0"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.1"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1048,13 +1048,16 @@ function Advanced-Threat-Scan {
     #    is the tell. Also flag a brand-new outside address never seen on this PC before.
     try {
         $knownIps = @("103.155.204.191")
-        $seen = @{}
+        # Record each outside address AND the program behind it. A beacon only matters when a SUSPICIOUS program is
+        # calling - a steady connection by a signed, normal program (a browser, an updater, a system service, SaaS
+        # client) is ordinary background traffic no matter what the address looks like.
+        $seen = @{}         # ip -> owning process id (the last one seen this pass)
         foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
             $ra = "$($c.RemoteAddress)"
             if ($ra -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|169\.254\.|::1|fe80)') { continue }
             if ($knownIps -contains $ra) { continue }
             if (Is-WellKnownCloud $ra) { continue }         # Google/MS/AWS/Cloudflare/DNS - every PC talks to these, not a beacon
-            $seen[$ra] = $true
+            $seen[$ra] = [int]$c.OwningProcess
         }
         $hbFile = Join-Path $local "beacon-seen.txt"
         $hist = @{}
@@ -1065,18 +1068,36 @@ function Advanced-Threat-Scan {
             $hist[$ip] = $n
             if (& $okHit $ip) { continue }
             if ($n -eq 3) {       # seen on 3 separate passes ~ a steady heartbeat, not a one-off page load
-                # BUT a steady connection to an address that has a REVERSE-DNS NAME, or belongs to a hosting/cloud
-                # provider, is normal background traffic (app updates, telemetry, sync, SaaS APIs) - NOT a covert
-                # phone-home. 113 such alerts fired across the fleet for ordinary service IPs (Rakesh, 11 Dec). A
-                # real C2 beacon goes to an obscure, NAMELESS address. So only raise the warning when the address has
-                # no name behind it; a named/hosted one is recorded quietly as a note instead, never as a P2 breach.
+                # A steady connection is only a phone-home worth raising when BOTH are true: the address is obscure
+                # (no reverse-DNS name, not a hosting/cloud provider) AND the PROGRAM behind it is not a normal,
+                # validly-signed program. A nameless IP alone is NOT proof - countless legit ISP/CDN/SaaS endpoints
+                # in India have no PTR record, and they were lighting up "Steady phone-home" on every PC, again and
+                # again (Rakesh, 11-12 Dec). A real C2 beacon is an unsigned/odd program calling an obscure address.
+                # So: named/hosted address -> quiet note; nameless but the caller is trusted-signed -> quiet note;
+                # nameless AND caller is unsigned/unknown/odd -> the warning. Matches the rule "only flag with proof".
                 $nb = ""
                 try { $nb = (Resolve-DnsName -Name $ip -Type PTR -QuickTimeout -ErrorAction SilentlyContinue | Select-Object -First 1).NameHost } catch {}
                 $hosted = Is-HostingProvider $ip
                 if ($nb -or $hosted) {
                     Health-Row "new_dest" "note" "$ip" ("this PC connects regularly to $ip" + $(if ($nb) { " ($nb)" } else { " (a hosting/cloud provider)" }) + " - it has a real name / is a known provider, so this is normal background traffic (updates, sync, an online service), not a hidden phone-home.")
                 } else {
-                    Health-Row "beacon" "warning" "$ip" ("this PC keeps connecting to the same outside address ($ip) on a steady rhythm, and that address has NO name behind it - that nameless, regular 'phone-home' pattern is how remote-controlled malware behaves. Check what program is calling it (See what it's calling).")
+                    # look at the program that owns this connection
+                    $callerName = ""; $callerSig = "unknown"; $callerPath = ""
+                    try {
+                        $op = $seen[$ip]
+                        $pr = Get-Process -Id $op -ErrorAction SilentlyContinue
+                        if ($pr) { $callerName = $pr.ProcessName; $callerPath = "$($pr.Path)" }
+                        if ($callerPath) { $callerSig = Sig-Status $callerPath }
+                    } catch {}
+                    $trusted = ($callerSig -eq "trusted")
+                    # a signed system/service process (svchost, etc.) with no path is still Windows itself - trust it
+                    if (-not $callerPath -and $callerName -match '^(svchost|services|lsass|System|wininit|csrss|smss|spoolsv|RuntimeBroker|SearchHost|dllhost|taskhostw)$') { $trusted = $true }
+                    if ($trusted) {
+                        Health-Row "new_dest" "note" "$ip" ("this PC connects regularly to $ip. The program calling it, $callerName, is validly signed, so this is normal background traffic (an app updating, syncing or using an online service), not a hidden phone-home.")
+                    } else {
+                        $who = if ($callerName) { "the program calling it is '$callerName'" + $(if ($callerSig -ne 'trusted') { " and it is NOT validly signed" } else { "" }) } else { "the program behind it could not be identified" }
+                        Health-Row "beacon" "warning" "$ip" ("this PC keeps connecting to the same nameless outside address ($ip) on a steady rhythm, and $who - that pattern (an unsigned program quietly phoning home to an obscure address) is how remote-controlled malware behaves. Check what program is calling it (See what it's calling).")
+                    }
                 }
             }
             if ($brainDests.Count -gt 20 -and $brainDests -notcontains $ip -and $n -eq 1) {

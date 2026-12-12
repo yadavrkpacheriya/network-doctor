@@ -434,6 +434,10 @@ class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
         self.assertIn('verdict == "genuine" or self._is_real_hardware_problem', fa)   # only these are held
         ac = s[s.index("def _auto_close_false"):s.index("def _secure_private_records")]
         self.assertIn('v != "genuine" and not self._is_real_hardware_problem', ac)
+        # a fleet phone-home storm is ACKNOWLEDGED, not just fixed, so the agents re-reporting it can't reopen it
+        # (the "again and again" / Times:276 effect - Rakesh, 12 Dec).
+        self.assertIn('"acknowledged" if env_beacon else "fixed"', ac)
+        self.assertIn('"acknowledged" if env_beacon else "fixed"', fa)
 
 
 class OnlySolidProofNeedsApproval(unittest.TestCase):
