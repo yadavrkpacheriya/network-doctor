@@ -138,3 +138,16 @@ class RecentlyAppeared(unittest.TestCase):
         self.assertIn("recently_appeared_important", APP)
         self.assertIn('"appeared": appeared', APP)
         self.assertIn("new device(s) appeared", APP)
+
+
+class StalePcReason(unittest.TestCase):
+    """Rakesh, 12 Dec: PCs on but stale - the app must say WHY (agent stopped vs PC off), via an off-thread ping."""
+    def test_stale_classify_present_and_off_thread(self):
+        self.assertIn("def _classify_stale_pcs", APP)
+        self.assertIn("def _queue_stale_classify", APP)
+        self.assertIn("core.ping(", APP)
+        fn = APP[APP.index("def _classify_stale_pcs"):APP.index("def _livepcs_pick")]
+        self.assertIn("agent isn't reporting", fn)       # reachable -> agent stopped/blocked
+        self.assertIn("off, asleep", fn)                 # not reachable -> off/asleep
+        q = APP[APP.index("def _queue_stale_classify"):APP.index("def _classify_stale_pcs")]
+        self.assertIn("threading.Thread", q)             # never pings on the UI thread

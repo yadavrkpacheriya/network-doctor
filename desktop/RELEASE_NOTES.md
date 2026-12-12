@@ -1,3 +1,21 @@
+## Network Doctor 8.54
+
+#### agent version 2.9.15   ·   mobile 1.84.3
+
+### A stale PC now tells you why it's stale
+
+When a PC isn't reporting, the "not reporting" line now says the reason for each one, worked out by pinging it:
+
+- **"on the network but its agent isn't reporting (restart the agent / check its firewall)"** - the PC is up and
+  reachable, so the agent is stopped or something is blocking it. That one needs the agent restarted (or a firewall
+  rule), not a reinstall.
+- **"off, asleep, or off the network"** - the PC can't be reached at all, so there's nothing to fix remotely until
+  it's back on.
+
+This separates a real agent problem from a PC that's simply switched off, so you're not chasing the wrong thing.
+
+---
+
 ## Network Doctor 8.53
 
 #### agent version 2.9.15   ·   mobile 1.84.3

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.53"
+VERSION = "8.54"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1845,11 +1845,19 @@ class App(tk.Tk):
                 nnames = ", ".join(("%s (%s)" % (d.get("name") or d.get("ip") or "?", d.get("since", "")))
                                    for d in newdev[:10])
                 parts.append("%d new device(s) appeared: %s" % (len(newdev), nnames))
-            # agent PCs that have gone stale (dropped off) - a renamed one is retired, not "disconnected"
+            # agent PCs that have gone stale (dropped off) - a renamed one is retired, not "disconnected".
+            # Classify each with a reachability reason worked out off-thread (see _classify_stale_pcs), so a stale
+            # PC says WHY it's stale (Rakesh, 12 Dec: PCs on but stale): reachable on the LAN -> its agent is
+            # stopped/blocked (needs a restart/firewall check); not reachable -> it's off or asleep.
             down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
             if down_pcs:
-                pnames = ", ".join((r.get("pc") or "?") for r in down_pcs[:10])
+                reasons = getattr(self, "_stale_reason", {}) or {}
+                pnames = ", ".join(("%s%s" % (r.get("pc") or "?",
+                                              (" - " + reasons[r.get("pc")]) if reasons.get(r.get("pc")) else ""))
+                                   for r in down_pcs[:10])
                 parts.append("%d PC(s) not reporting: %s" % (len(down_pcs), pnames))
+                # refresh the reachability classification in the background for next time (never on the UI thread)
+                self._queue_stale_classify([(r.get("pc"), r.get("ip")) for r in down_pcs if r.get("ip")])
             lbl = getattr(self, "_disc_lbl", None)
             if not lbl:
                 return
@@ -1866,6 +1874,35 @@ class App(tk.Tk):
             else:
                 self.livepcs_disc.set("")
                 lbl.pack_forget()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _queue_stale_classify(self, pcs):
+        """Kick off a background ping of each stale PC to work out WHY it isn't reporting, at most once a minute so
+        it never piles up. Results land in self._stale_reason for the next banner refresh."""
+        import time as _t
+        if _t.monotonic() - getattr(self, "_stale_classify_t", 0) < 60:
+            return
+        self._stale_classify_t = _t.monotonic()
+        import threading
+        threading.Thread(target=self._classify_stale_pcs, args=(list(pcs),), daemon=True).start()
+
+    def _classify_stale_pcs(self, pcs):
+        """Ping each stale PC (off the UI thread). Reachable on the LAN but not reporting => its agent is stopped or
+        blocked (restart it / check its firewall). Not reachable => it's off or asleep. Stores a short reason per PC."""
+        out = {}
+        for pc, ip in pcs:
+            if not pc or not ip:
+                continue
+            try:
+                alive = core.ping(ip)
+            except Exception:  # noqa: BLE001
+                alive = False
+            out[pc] = ("on the network but its agent isn't reporting (restart the agent / check its firewall)"
+                       if alive else "off, asleep, or off the network")
+        self._stale_reason = out
+        try:
+            self.q.put(("call", self._refresh_alerts))   # harmless nudge so the banner re-renders with reasons
         except Exception:  # noqa: BLE001
             pass
 
