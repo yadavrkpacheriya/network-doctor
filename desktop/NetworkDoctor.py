@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.30"
+VERSION = "8.31"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2526,9 +2526,10 @@ class App(tk.Tk):
 
         def render(me):
             if not me:
-                messagebox.showinfo(APP, "No usage data for %s yet.\n\nThe agent collects apps + browser history "
-                                    "every ~30 minutes when the PC is not busy (needs agent 2.5.0+). Try again "
-                                    "shortly, or run a Quick scan on this PC." % pc)
+                messagebox.showinfo(APP, "No usage data for %s yet.\n\nThe agent writes the usage report about a "
+                                    "minute after it starts, then refreshes it every ~10 minutes. A PC that just "
+                                    "updated or restarted may not have written its first one yet - try again in a "
+                                    "minute, or run a Quick scan on this PC to pull it now." % pc)
                 return
             w = tk.Toplevel(self)
             w.title("History & usage - %s" % pc)
