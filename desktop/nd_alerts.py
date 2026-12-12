@@ -947,6 +947,37 @@ class AlertLog:
         self.save()
         return n
 
+    def forget_pc(self, pc):
+        """Drop every alert that names one PC, so a renamed / reset / retired PC's OLD alert history goes away
+        with its report files instead of lingering and re-counting (Rakesh, 12 Dec: reset + renamed RAHUL, but its
+        old BoltDownloader alerts kept showing 359x). A PC agent names itself at the START of the alert text
+        ('RAHUL-ACCOUNTS: ...') and in 'device'; match the full name on a word/':'/'-'/'.' boundary so
+        RAHUL-ACCOUNTS never catches a different RAHUL. Returns how many were removed."""
+        want = str(pc or "").strip().lower()
+        if not want:
+            return 0
+
+        def names_pc(x):
+            dev = str(x.get("device") or "").strip().lower()
+            if dev == want:
+                return True
+            txt = str(x.get("text") or "").lower()
+            if txt.startswith(want):
+                nxt = txt[len(want):len(want) + 1]
+                if nxt in ("", ":", " ", "-", ".", ")"):
+                    return True
+            return False
+
+        with self.lock:
+            gone = [x for x in self.items if names_pc(x)]
+            if gone:
+                drop = {id(x) for x in gone}
+                self.items = [x for x in self.items if id(x) not in drop]
+        if gone:
+            self._closed(gone)
+            self.save()
+        return len(gone)
+
     def _closed(self, xs):
         if self.on_close:
             for x in xs:

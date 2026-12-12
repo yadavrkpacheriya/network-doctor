@@ -86,6 +86,29 @@ class Log(unittest.TestCase):
         self.assertEqual(log.get(aid)["count"], 2)                 # still counted
         self.assertEqual(len([x for x in log.recent() if x["status"] == "open"]), 0)
 
+    def test_forget_pc_clears_only_that_pcs_alerts(self):
+        # Rakesh, 12 Dec: reset + renamed RAHUL, but its old BoltDownloader alerts kept showing 359x. Forgetting a
+        # PC must wipe its OLD alert history, and must not catch a different PC whose name is a prefix.
+        log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "alerts.json"))
+        log.add("critical", "RAHUL-ACCOUNTS: A program is hiding on this PC - BoltDownloader.exe", "PC health", now=1000)
+        log.add("critical", "RAHUL-ACCOUNTS: calling out to an unknown address", "PC health", now=1100)
+        log.add("warning", "RAHUL: something else entirely", "PC health", now=1200)   # a DIFFERENT PC
+        log.add("warning", "STORE: SSD life used 85%", "PC health", now=1300)
+        n = log.forget_pc("RAHUL-ACCOUNTS")
+        self.assertEqual(n, 2)                                   # both RAHUL-ACCOUNTS alerts gone
+        texts = [x["text"] for x in log.items]
+        self.assertTrue(any("RAHUL: something else" in t for t in texts))   # the other RAHUL survives
+        self.assertTrue(any("STORE:" in t for t in texts))                  # unrelated PC untouched
+        self.assertFalse(any("RAHUL-ACCOUNTS" in t for t in texts))
+        # it persists: reloading from disk shows them really gone
+        self.assertEqual(len(AL.AlertLog(log.path).items), 2)
+
+    def test_forget_pc_no_name_is_safe(self):
+        log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "alerts.json"))
+        log.add("warning", "STORE: SSD life used 85%", "PC health", now=1000)
+        self.assertEqual(log.forget_pc(""), 0)
+        self.assertEqual(len(log.items), 1)
+
     def test_ids_unique_within_same_millisecond(self):
         # two different alerts created at the same instant must still get distinct ids, or the
         # alerts table (which uses the id as the row id) crashes with "Item ... already exists".

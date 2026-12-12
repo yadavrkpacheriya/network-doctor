@@ -1,3 +1,23 @@
+## Network Doctor 8.35
+
+#### agent version 2.9.8
+
+### A renamed or reset PC no longer keeps showing its old alerts
+
+When a PC is reset and renamed, its agent re-registers under the new name, but the old name's alert history used
+to linger and keep re-counting — so a PC that had been cleaned still showed hundreds of old "open" alerts (the
+359× BoltDownloader on RAHUL-ACCOUNTS). "Forget" removed the old report files but left the old alerts behind.
+
+- **"Remove from list" / "Forget" now also clears that PC's old alert history**, not just its report files, so a
+  renamed/reset PC starts clean.
+- Matching is exact on the PC name, so forgetting "RAHUL-ACCOUNTS" never touches a different "RAHUL".
+- The result message now says how many old alerts were cleared alongside the record files.
+
+*Note:* this clears stale history for a PC you've reset/renamed. It does not touch a live PC's current findings —
+if the agent still detects a real problem, it reports it again on its next scan.
+
+---
+
 ## Network Doctor 8.34
 
 #### agent version 2.9.8

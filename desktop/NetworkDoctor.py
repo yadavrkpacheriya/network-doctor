@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.34"
+VERSION = "8.35"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9960,10 +9960,21 @@ class App(tk.Tk):
             def do():
                 folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
                 n = EP.forget_pc(folder, pc)
+                a_cleared = 0
+                try:
+                    if getattr(self, "alert_log", None):
+                        a_cleared = self.alert_log.forget_pc(pc)   # also wipe its stale alert history (Rakesh, 12 Dec)
+                except Exception:  # noqa: BLE001
+                    pass
                 self.q.put(("call", self._livepcs_refresh))
-                return n
-            n = do()
-            return {"ok": True, "message": "Removed %s from the list (%d old record file(s) cleared)." % (pc, n)}
+                try:
+                    self.q.put(("call", self._refresh_alerts))
+                except Exception:  # noqa: BLE001
+                    pass
+                return n, a_cleared
+            n, a_cleared = do()
+            tail = (" and %d old alert(s)" % a_cleared) if a_cleared else ""
+            return {"ok": True, "message": "Removed %s from the list (%d old record file(s)%s cleared)." % (pc, n, tail)}
         if name in ("day_timeline", "day_timeline_days", "day_shot", "shot_password_status", "set_shot_password"):
             return self._remote_productivity(name, a)
         if name in ("uncontain", "contain_limited", "netshield_off", "netshield_on"):
