@@ -1,3 +1,22 @@
+## Network Doctor 8.39
+
+#### agent version 2.9.10
+
+### The same problem on a PC is now one row, not five
+
+A single issue — like HR's failing SSD — was showing as several separate alerts (counts 10, 35, 278...) because each
+agent report worded the detail slightly differently (a changing error count, a timestamp, a wear %), and the app
+treated each wording as a new alert.
+
+- **Alerts are now merged by the problem, not the exact wording.** The same issue on the same PC collapses to one
+  row that counts up, and shows the latest wording. So HR's disk trouble is one line, not five.
+- **Different problems stay separate.** The program name is part of the identity, so two different programs
+  "hiding" (e.g. BoltDownloader vs find.exe) remain two rows, and the same problem on a different PC stays its own
+  row.
+- Alerts already piled up from before this fix merge together the next time the list loads.
+
+---
+
 ## Network Doctor 8.38
 
 #### agent version 2.9.10

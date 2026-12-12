@@ -103,6 +103,44 @@ class Log(unittest.TestCase):
         # it persists: reloading from disk shows them really gone
         self.assertEqual(len(AL.AlertLog(log.path).items), 2)
 
+    def test_same_problem_shifting_detail_is_one_row(self):
+        # Rakesh, 12 Dec: the HR SSD error showed 5 times (10 / 35 / 278 unreadable sectors). The same problem on
+        # the same PC must be ONE row that counts up, even when the detail differs between reports.
+        log = AL.AlertLog(tempfile.mkdtemp() + "/a.json")
+        log.add("critical", "HR: The disk reports trouble - Speed Star: 10 unreadable sector(s)", "PC health", now=1000)
+        log.add("critical", "HR: The disk reports trouble - Speed Star: 35 unreadable sector(s); SMART: Caution", "PC health", now=1100)
+        log.add("critical", "HR: The disk reports trouble - Speed Star: 278 unreadable sector(s)", "PC health", now=1200)
+        self.assertEqual(len(log.items), 1)
+        self.assertEqual(log.items[0]["count"], 3)
+        self.assertIn("278", log.items[0]["text"])          # row shows the latest wording
+
+    def test_different_programs_stay_separate_rows(self):
+        # the executable name is the identity: two different programs "hiding" must NOT merge into one row.
+        log = AL.AlertLog(tempfile.mkdtemp() + "/a.json")
+        log.add("critical", "RAHUL-ACCOUNTS: A program is hiding on this PC - BoltDownloader.exe (C:\\ProgramData\\x)", "PC health", now=1000)
+        log.add("critical", "RAHUL-ACCOUNTS: A program is hiding on this PC - find.exe (C:\\ProgramData\\y)", "PC health", now=1100)
+        self.assertEqual(len(log.items), 2)
+
+    def test_same_problem_different_pc_stays_separate(self):
+        # the same problem on a DIFFERENT PC is a different row (the PC is part of the key).
+        log = AL.AlertLog(tempfile.mkdtemp() + "/a.json")
+        log.add("critical", "HR: The disk reports trouble - Speed Star: 10 unreadable sector(s)", "PC health", now=1000)
+        log.add("critical", "STORE: The disk reports trouble - WD Blue: 4 unreadable sector(s)", "PC health", now=1100)
+        self.assertEqual(len(log.items), 2)
+
+    def test_collapse_open_merges_preexisting_duplicates(self):
+        # a backlog of separate rows for the same problem (raised before this fix) merges on load/refresh.
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.json")
+        import json
+        rows = [{"id": str(i), "t": 1000 + i, "last": 1000 + i, "sev": "critical", "status": "open", "count": 1,
+                 "text": "HR: The disk reports trouble - Speed Star: %d unreadable sector(s)" % n,
+                 "prio": 1, "kind": "disk_smart", "fix": "", "ip": ""} for i, n in enumerate([10, 35, 27, 11, 278])]
+        json.dump(rows, open(p, "w"))
+        log = AL.AlertLog(p)        # __init__ runs collapse_open()
+        self.assertEqual(len([x for x in log.items if x["status"] == "open"]), 1)
+        self.assertEqual(log.items[0]["count"], 5)
+
     def test_forget_pc_no_name_is_safe(self):
         log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "alerts.json"))
         log.add("warning", "STORE: SSD life used 85%", "PC health", now=1000)

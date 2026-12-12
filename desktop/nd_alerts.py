@@ -148,6 +148,34 @@ def _ip_of(text, skip=("255.255.255.255", "0.0.0.0")):
     return ""
 
 
+def dedup_key(text):
+    """A stable fingerprint for "the same problem on the same PC", so one problem is ONE row even when its detail
+    varies between agent reports (Rakesh, 12 Dec: the HR SSD error showed 5 times - 10 / 35 / 278 unreadable
+    sectors, a wear %, a timestamp - each counted as a different alert). Keeps the PC name and the problem phrase,
+    drops everything that changes report to report: digits, times, dates, (paths), trailing "score N", and the
+    detail after the first ':' or ' - '. Two alerts with the same key are the same problem and are merged."""
+    t = (text or "").strip().lower()
+    # keep "<PC>:" prefix, then cut the volatile detail after the first ':' that follows a PC name, or after ' - '
+    pc = ""
+    m = re.match(r"\s*([a-z0-9][a-z0-9_.\-]{1,40}):\s*(.*)$", t)
+    if m:
+        pc, t = m.group(1), m.group(2)
+    # The executable name IS the identity for a program/breach alert: BoltDownloader.exe and find.exe are two
+    # different problems and must stay two rows, even though both say "a program is hiding". Keep the first .exe
+    # name (if any) and append it, so same-program alerts merge but different programs don't.
+    exe = ""
+    em = re.search(r"([a-z0-9_.\-]+\.exe)", t)
+    if em:
+        exe = em.group(1).rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+    t = re.split(r"\s+-\s+|:\s", t, maxsplit=1)[0]  # the core problem phrase, before the varying detail
+    t = re.sub(r"\(.*?\)", "", t)                   # drop any (path / parenthetical)
+    t = re.sub(r"\bscore\s+\d+\b", "", t)           # drop "score 13"
+    t = re.sub(r"\b\d[\d.,:/%-]*\b", "", t)         # drop numbers, times, dates, percentages
+    t = re.sub(r"\s+", " ", t).strip(" -|,.")
+    core = (t + ("|" + exe if exe else ""))
+    return (pc + "|" + core) if core else (pc + "|" + (text or "").strip().lower()[:60])
+
+
 def _fix(prio, kind, title, why, fix, steps, auto=(), app=None):
     """auto: (label, where, command) or (label, where, command, undo_command) - where is "router"
     (RouterOS script) or "pc" (runs on this PC). The 4th, optional item is what reverts the command
@@ -925,9 +953,12 @@ class AlertLog:
             for x in reversed(self.items):
                 if x.get("status") != "open" or not x.get("text"):
                     continue
-                keep = newest.get(x["text"])
+                # Merge by a normalised key, so the SAME problem on the same PC is one row even when its detail
+                # (counts, times, score) differs between reports (Rakesh, 12 Dec: HR SSD error shown 5 times).
+                k = dedup_key(x["text"])
+                keep = newest.get(k)
                 if keep is None:
-                    newest[x["text"]] = x
+                    newest[k] = x
                     continue
                 keep["count"] = keep.get("count", 1) + x.get("count", 1)
                 keep["t"] = min(keep.get("t", 0) or x.get("t", 0), x.get("t", 0) or keep.get("t", 0))
@@ -1003,20 +1034,26 @@ class AlertLog:
         recurring problem is ONE row with a count, not a new row every hour. Returns the entry."""
         now = time.time() if now is None else now
         r = explain(text, sev, lip, gw)
+        key = dedup_key(text)
         with self.lock:
             for x in reversed(self.items[-400:]):
                 # the same problem again: count it on the existing row while that row is still OPEN (however
-                # long ago it started), or when it came back within the hour after being marked fixed.
+                # long ago it started), or when it came back within the hour after being marked fixed. "The same
+                # problem" is matched by a NORMALISED key, not the exact text, so the SAME issue on a PC whose
+                # detail shifts between reports (10 / 35 / 278 unreadable sectors) stays ONE row, not five
+                # (Rakesh, 12 Dec). The displayed text is refreshed to the latest so the count sits on current wording.
+                same = (x.get("text") == text) or (dedup_key(x.get("text", "")) == key)
+                if not same:
+                    continue
                 # EXCEPTION: an ACKNOWLEDGED alert stays acknowledged and is NEVER reopened - this is for a real
                 # but unfixable-by-software problem the user has accepted and is acting on themselves, above all a
                 # worn-out SSD / failing disk (chkdsk/DISM can't cure physical wear - the disk must be replaced).
-                # Without this, the agent re-detects the wear every scan and the alert keeps coming back for ever
-                # even after the user says "I know, it's being replaced" (Rakesh, 11 Dec).
-                if x["text"] == text and x.get("status") == "acknowledged":
+                if x.get("status") == "acknowledged":
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     return x
-                if x["text"] == text and (x.get("status") == "open" or now - x["last"] < 3600):
+                if x.get("status") == "open" or now - x["last"] < 3600:
                     x["last"], x["count"] = now, x.get("count", 1) + 1
+                    x["text"] = text[:600]      # keep the row on the most recent wording of the same problem
                     if x.get("status") == "fixed":
                         x["status"] = "open"
                     return x
