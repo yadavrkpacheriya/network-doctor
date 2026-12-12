@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.5"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.6"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2469,6 +2469,7 @@ function Run-QuickScan {
     try { Send-Passkey 720 } catch {}        # website passkey / security-key prompts from the event log
     try { [void](Get-PcHealth) } catch {}    # drivers, disk space %, pending reboot - the maintenance summary
     try { Send-Connections } catch {}        # which app is on the network right now (usage data)
+    try { Write-UsageData } catch {}         # write the apps + history usage report now, so "Quick scan to pull it" works even on a just-started agent (Rakesh, 12 Dec)
     try { Write-SelfReport } catch {}        # refresh the report the app + phone read
     try { Sync-Http } catch {}
     Health-Row "quickscan" "ok" "Quick scan" "done"
@@ -4215,7 +4216,11 @@ while ($true) {
     if ($tick % 100 -eq 0 -and -not (Pc-Is-Busy)) { [void](Scan-Rogue) }     # every ~5 min, if PC not busy: is something hiding on this PC (learns + decides with the brain)
     if ($tick % 7200 -eq 0 -and (Pc-Is-Idle)) { Write-SelfReport }   # ~6 h, while nobody is working
     if ($tick % 1200 -eq 0) { Write-FullReport }     # ~1 h: checks a stamp, so it really runs once a day
-    if ($tick % 600 -eq 0) { Write-UsageData }       # every ~30 min: apps + browser history - ALWAYS, busy or free (Rakesh, 9 Dec). Light + background priority.
+    # Usage card data (apps + browser history). Was every ~30 min, so a freshly started/updated agent left the
+    # phone + PC-detail "usage" card empty for up to half an hour, and GOVIND showed "no usage data yet" at 11am
+    # (Rakesh, 12 Dec). Now: once at tick 20 (~60s after start) so data appears within a minute, then every ~10
+    # min. The clear-proof history LOG inside it is watermark-deduped, so a shorter cycle never double-logs.
+    if ($tick -eq 20 -or ($tick % 200 -eq 0)) { Write-UsageData }
     if ($tick % 20 -eq 0) { try { Sample-Activity } catch {} }  # every ~60s: one row of the day timeline (idle/active + foreground app) - Rakesh, 11 Dec
     if (($tick % 200 -eq 0) -or (($tick % 20 -eq 0) -and (Want "screen-now"))) {          # ~every 10 min, plus on demand: a screenshot for the
         try {                                                   # productivity view / real-site confirmation (only when

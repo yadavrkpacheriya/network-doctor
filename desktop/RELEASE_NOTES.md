@@ -1,3 +1,24 @@
+## Network Doctor 8.31
+
+#### agent version 2.9.6
+
+### Usage data appears in about a minute, not up to half an hour
+
+The apps + browsing "usage" card for a PC was only written every ~30 minutes, counting from when that PC's agent
+started. So a PC that had just updated or restarted showed "No usage data yet" for up to half an hour — which is
+why GOVIND looked empty at 11am even though its agent was current.
+
+- **The agent now writes its first usage report about a minute after it starts, then refreshes every ~10 minutes.**
+  A freshly updated or rebooted PC fills its usage card within a minute.
+- **"Quick scan" on a PC now pulls the usage report immediately**, so you never have to wait for the timer.
+- The clear-proof browsing log inside it is unchanged (deduped by watermark), so the shorter cycle never
+  double-logs anything.
+- The "no usage data yet" message now explains the real reason (agent just started) instead of a stale version note.
+
+The minute-by-minute idle/active + per-app timeline was already sampled every 60 seconds and is unchanged.
+
+---
+
 ## Network Doctor 8.30
 
 #### agent version 2.9.5
