@@ -1,3 +1,20 @@
+## Network Doctor 8.26
+
+### A PC's window is now cards, charts and categorised fixes
+
+When you open a PC, its details are now shown as clear stat tiles you read at a glance — CPU load, RAM free, Disk
+free (with totals), Disk health, Alerts and Agent — each coloured green/amber/red by how it's doing, instead of a
+wall of text.
+
+**Today's usage is right there** as a card: working vs idle minutes, productivity %, and a small bar chart of the
+top apps used today — plus a button straight to the full day timeline and screenshots, so you don't have to hunt
+for them.
+
+**The fix buttons are now grouped by purpose** — Performance, Disk, Security and Scan — so each fix is easy to
+find and click, with the one big "Fix EVERYTHING on this PC" button on top.
+
+---
+
 ## Network Doctor 8.25
 
 ### A full system-inventory view on the Computers tab

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.25"
+VERSION = "8.26"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1951,29 +1951,47 @@ class App(tk.Tk):
             except (TypeError, ValueError):
                 return None
 
-        # ---- Header: full details ----
+        # ---- Header: stat tiles (glanceable) + one details line ----
         hdr = nd_tabs.section_card(out, "%s   (%s)" % (pc, r.get("ip", "?")), "#0f766e")
-        state = r.get("fresh", "?")
-        det = []
-        det.append("Status: %s    Agent: %s    Last report: %s    Uptime: %s"
-                   % (state, r.get("agent", "?"), r.get("last", "-") or "-", r.get("uptime", "-") or "-"))
-        if r.get("model") or r.get("cpu_name"):
-            det.append("System: %s   %s" % (r.get("model", ""), r.get("cpu_name", "")))
         rg, mu = _gb(r.get("ram_gb")), r.get("mem_used_pct")
-        if rg:
-            used = (" - %d%% used (%.1f of %.1f GB)" % (int(float(mu)), rg * float(mu) / 100, rg)) if str(mu).replace(".", "").isdigit() else ""
-            det.append("RAM: %.1f GB total%s" % (rg, used))
         dg, df = _gb(r.get("disk_gb")), _gb(r.get("disk_free_gb"))
-        if dg:
-            det.append("Disk C:  %.0f GB total - %.0f GB used, %.0f GB free (%d%% free)"
-                       % (dg, dg - df, df, round(100 * df / dg)) if df is not None else "Disk C:  %.0f GB total" % dg)
-        if str(r.get("cpu", "")).replace(".", "").isdigit():
-            det.append("CPU load now: %s%%" % r.get("cpu"))
+        na, nc = r.get("nalerts", 0), r.get("ncrit", 0)
+
+        def _num(v):
+            return str(v) if str(v).replace(".", "").isdigit() else None
+        OK, WARN, BAD, BLU = "#059669", "#b45309", "#b42318", "#0f766e"
+        cpu_v = _num(r.get("cpu"))
+        ram_v = _num(r.get("ram"))
+        dsk_v = _num(r.get("disk"))
+        tiles = [
+            ("CPU load", (cpu_v + "%") if cpu_v else "-", r.get("cpu_name", "")[:22],
+             BAD if cpu_v and int(float(cpu_v)) >= 85 else BLU),
+            ("RAM free", (ram_v + "%") if ram_v else "-",
+             ("%.0f GB total" % rg) if rg else "", BAD if ram_v and int(float(ram_v)) <= 10 else OK),
+            ("Disk free", (dsk_v + "%") if dsk_v else "-",
+             ("%.0f of %.0f GB" % (df, dg)) if (dg and df is not None) else (("%.0f GB" % dg) if dg else ""),
+             BAD if dsk_v and int(float(dsk_v)) <= 10 else OK),
+            ("Disk health", r.get("disk_status") or "-", "",
+             BAD if r.get("disk_status") == "Replace" else WARN if r.get("disk_status") == "Watch" else OK),
+            ("Alerts", ("%d" % na) if na else "0", ("%d critical" % nc) if nc else "none need you",
+             BAD if nc else (WARN if na else OK)),
+            ("Agent", r.get("agent", "?") or "?", ("stale" if r.get("stale") else r.get("fresh", "")),
+             WARN if (r.get("agent_old") or r.get("stale")) else OK),
+        ]
+        nd_tabs.stat_tiles(hdr, tiles)
+        line = []
+        if r.get("model"):
+            line.append(r.get("model"))
         if r.get("os_version"):
-            det.append("Windows: %s (%s)" % (r.get("os", ""), r.get("os_version", "")))
+            line.append("Windows %s" % r.get("os_version"))
+        line.append("Uptime: %s" % (r.get("uptime", "-") or "-"))
+        line.append("Last report: %s" % (r.get("last", "-") or "-"))
         if r.get("serial"):
-            det.append("Serial: %s    System type: %s" % (r.get("serial"), r.get("os", "")))
-        ttk.Label(hdr, text="\n".join(det), justify="left", foreground="#334155").pack(anchor="w")
+            line.append("Serial: %s" % r.get("serial"))
+        if r.get("eth"):
+            line.append("Ethernet: %s" % r.get("eth"))
+        ttk.Label(hdr, text="   ·   ".join(str(x) for x in line), justify="left",
+                  foreground="#64748b").pack(anchor="w", pady=(4, 0))
 
         # ---- Each issue with its own single fix button ----
         issues = r.get("findings") or []
@@ -2085,20 +2103,64 @@ class App(tk.Tk):
             ttk.Button(sb, text="Arm auto-protect (auto-block a breach)",
                        command=lambda p=pc: self._livepcs_act("netshield_on", p)).pack(side="left", padx=(0, 6))
 
-        # ---- All fixes at once + scans + history ----
+        # ---- Usage (today) + screenshots, as a card with charts ----
+        self._pcwin_usage_card(out, pc)
+
+        # ---- Fixes, CATEGORISED so each is easy to find and click (Rakesh, 12 Dec) ----
         fx = nd_tabs.section_card(out, "Fix / scan this PC", "#334155")
-        r1 = ttk.Frame(fx); r1.pack(anchor="w", pady=(0, 4))
-        ttk.Button(r1, text="Fix EVERYTHING on this PC", style="Big.TButton", command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 8))
-        ttk.Button(r1, text="Quick scan", command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
-        ttk.Button(r1, text="Full scan", command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
-        ttk.Button(r1, text="History & usage", command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))
-        r2 = ttk.Frame(fx); r2.pack(anchor="w")
-        ttk.Label(r2, text="Single fixes:", foreground="#334155").pack(side="left", padx=(0, 6))
-        for label, job in (("Free CPU/RAM", "fix-cpuram"), ("Free & check disk", "fix-disk"),
-                           ("Fix slow/hang", "fix-slow"), ("Security", "fix-security"),
-                           ("Undo security", "undo-security"), ("Blue-screen repair", "fix-crash")):
-            ttk.Button(r2, text=label, command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
+        top = ttk.Frame(fx); top.pack(anchor="w", pady=(0, 6))
+        ttk.Button(top, text="Fix EVERYTHING on this PC", style="Big.TButton",
+                   command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left")
+
+        def _group(title, items):
+            g = ttk.Frame(fx); g.pack(anchor="w", fill="x", pady=(2, 2))
+            ttk.Label(g, text=title, width=12, foreground="#64748b",
+                      font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
+            for label, job in items:
+                ttk.Button(g, text=label,
+                           command=lambda p=pc, j=job, l=label: self._livepcs_fix_one(p, j, l)).pack(side="left", padx=(0, 4))
+
+        _group("Performance", (("Free CPU/RAM", "fix-cpuram"), ("Fix slow/hang", "fix-slow"),
+                               ("Blue-screen repair", "fix-crash")))
+        _group("Disk", (("Free & check disk", "fix-disk"),))
+        _group("Security", (("Clean threats", "fix-security"), ("Undo security", "undo-security")))
+        sg = ttk.Frame(fx); sg.pack(anchor="w", fill="x", pady=(2, 2))
+        ttk.Label(sg, text="Scan", width=12, foreground="#64748b",
+                  font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
+        ttk.Button(sg, text="Quick scan", command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 4))
+        ttk.Button(sg, text="Full scan", command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 4))
+        ttk.Button(sg, text="History & usage", command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 4))
         return self._pc_signature(r)
+
+    def _pcwin_usage_card(self, out, pc):
+        """Today's usage for this PC as a card with simple charts (active vs idle, top apps) plus a button to the
+        full day timeline & screenshots - so usage is right here, not something to hunt for (Rakesh, 12 Dec)."""
+        uc = nd_tabs.section_card(out, "Usage today & screenshots", "#7c3aed")
+        try:
+            folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+            rep = EP.read_day_timeline(folder, pc, None)
+        except Exception:  # noqa: BLE001
+            rep = None
+        if not rep or not rep.get("samples"):
+            ttk.Label(uc, text="No usage recorded today yet (the agent samples activity every minute once it is on "
+                      "2.8.0+).", foreground="#64748b").pack(anchor="w")
+        else:
+            act, idle, off = rep.get("active_min", 0), rep.get("idle_min", 0), rep.get("off_min", 0)
+            nd_tabs.stat_tiles(uc, [
+                ("Working", "%d min" % act, "active at the PC", "#059669"),
+                ("Idle", "%d min" % idle, "on, not used", "#b45309"),
+                ("Productivity", "%d%%" % rep.get("working_pct", 0), "of time on", "#0f766e"),
+            ])
+            apps = rep.get("apps", [])[:6]
+            if apps:
+                ttk.Label(uc, text="Top apps today (minutes)", foreground="#334155",
+                          font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(6, 2))
+                nd_tabs.bars(uc, [(a.get("app", a.get("name", "?")),
+                                   a.get("active_min", a.get("minutes", 0)), "#1d4ed8")
+                                  for a in apps], unit="m")
+        br = ttk.Frame(uc); br.pack(anchor="w", pady=(6, 0))
+        ttk.Button(br, text="Open full day timeline & screenshots",
+                   command=lambda p=pc: self._livepcs_usage(p)).pack(side="left")
 
     def _livepcs_breach_conns(self, pc):
         """Show this PC's recent OUTBOUND connections (process -> outside address) - the breach evidence. Reads

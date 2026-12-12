@@ -175,6 +175,63 @@ def section_card(parent, title, color="#475569", pady=(0, 10)):
     body = _ttk.Frame(inner, padding=(12, 10), style="Card.TFrame")
     body.pack(fill="x")
     return body
+
+
+def stat_tiles(parent, tiles):
+    """A row of compact metric tiles - one glanceable number each (Rakesh, 12 Dec: show specs/usage in cards, not a
+    wall of text). `tiles` is a list of (label, value, sub, colour). Wraps to the width available."""
+    import tkinter as _tk
+    row = _tk.Frame(parent, bg=TH.CARD)
+    row.pack(fill="x", pady=(0, 4))
+    for label, value, sub, colour in tiles:
+        cell = _tk.Frame(row, bg=TH.LINE)
+        cell.pack(side="left", padx=(0, 8), pady=2)
+        inner = _tk.Frame(cell, bg="#ffffff")
+        inner.pack(padx=1, pady=1)
+        _tk.Frame(inner, bg=colour or TH.ACCENT, height=3).pack(fill="x")
+        pad = _tk.Frame(inner, bg="#ffffff")
+        pad.pack(fill="both", padx=12, pady=(6, 8))
+        _tk.Label(pad, text=str(label).upper(), bg="#ffffff", fg=TH.MUTED,
+                  font=(TH.FAMILY, 8, "bold")).pack(anchor="w")
+        _tk.Label(pad, text=str(value), bg="#ffffff", fg=TH.INK,
+                  font=(TH.FAMILY, 16, "bold")).pack(anchor="w")
+        if sub:
+            _tk.Label(pad, text=str(sub), bg="#ffffff", fg=TH.MUTED, font=(TH.FAMILY, 8)).pack(anchor="w")
+    return row
+
+
+def bars(parent, data, height=150, unit=""):
+    """A simple horizontal bar chart drawn on a Canvas (no matplotlib - light and theme-matching). `data` is a list
+    of (label, value, colour). Values scale to the widest bar. Used for day/week usage so numbers read at a glance."""
+    import tkinter as _tk
+    data = [(str(l), float(v or 0), c) for (l, v, c) in data]
+    if not data:
+        _tk.Label(parent, text="No data yet.", bg=TH.CARD, fg=TH.MUTED, font=(TH.FAMILY, 9)).pack(anchor="w")
+        return None
+    mx = max((v for _, v, _ in data), default=0) or 1
+    rowh = 24
+    cv = _tk.Canvas(parent, height=max(height, rowh * len(data) + 8), bg="#ffffff",
+                    highlightthickness=0)
+    cv.pack(fill="x")
+    def draw(_=None):
+        cv.delete("all")
+        w = cv.winfo_width() or 600
+        labw, valw, pad = 120, 90, 8
+        barmax = max(60, w - labw - valw - pad * 2)
+        for i, (label, val, colour) in enumerate(data):
+            y = 4 + i * rowh
+            cv.create_text(labw - 6, y + rowh / 2 - 2, text=label[:18], anchor="e",
+                           fill=TH.TEXT, font=(TH.FAMILY, 9))
+            bw = int(barmax * (val / mx))
+            cv.create_rectangle(labw, y + 3, labw + barmax, y + rowh - 5, fill="#eef2f7", width=0)
+            if bw > 0:
+                cv.create_rectangle(labw, y + 3, labw + max(2, bw), y + rowh - 5, fill=colour or TH.ACCENT, width=0)
+            txt = ("%g%s" % (round(val, 1), unit)) if val else "0" + unit
+            cv.create_text(labw + barmax + pad, y + rowh / 2 - 2, text=txt, anchor="w",
+                           fill=TH.INK, font=(TH.FAMILY, 9, "bold"))
+    cv.bind("<Configure>", draw)
+    cv.after(30, draw)
+    return cv
 APP = "Network Doctor"
 
 
