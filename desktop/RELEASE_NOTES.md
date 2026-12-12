@@ -1,3 +1,29 @@
+## Network Doctor 8.40
+
+#### agent version 2.9.10
+
+### A threat that spreads to several PCs is now cleaned everywhere and blocked network-wide
+
+If the same confirmed threat turns up on 2 or more PCs, Network Doctor now treats it as a spreading breach:
+
+- **It deep-cleans every affected PC automatically** (the agent's full rogue removal), not just the one you happened
+  to open.
+- **It blacklists the threat across the whole network** — every PC's agent pulls that blacklist and kills/blocks it
+  on sight, so it can't quietly come back on another machine.
+- **You get one clear alert** ("Spreading threat … found on N PCs — auto-cleaning all of them and blacklisting it")
+  instead of the same thing listed per PC.
+
+### A "Disconnected" list so nothing important stays down unnoticed
+
+The Computers tab now shows, above the list, anything important that has dropped off the network:
+
+- **Important devices offline** — cameras, NVR/DVR, the router, switches/APs, printers, biometric readers (everyday
+  phones and random devices are ignored, since those go offline all the time).
+- **PCs that were reporting and have stopped** — so you can tell a genuinely disconnected PC from one that was just
+  renamed. The line is hidden when everything important is connected.
+
+---
+
 ## Network Doctor 8.39
 
 #### agent version 2.9.10

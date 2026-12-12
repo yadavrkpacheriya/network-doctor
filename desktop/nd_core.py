@@ -1050,6 +1050,35 @@ PHONE_NAMES = (r"(android|iphone|ipad|galaxy|redmi|oppo|vivo|realme|oneplus|poco
 # is safe to reserve even when its MAC has the locally-administered bit set
 FIXED_MAC_CATS = (CAT_CAM, CAT_NET, CAT_ROUTER, CAT_PRN, CAT_BIO)
 
+# Device categories that matter if they drop off: cameras/NVR, router, network gear, printers, biometric, servers.
+# A phone or random IoT going offline is normal and never listed here (Rakesh, 12 Dec: show important disconnects).
+IMPORTANT_CATS = (CAT_CAM, CAT_NET, CAT_ROUTER, CAT_PRN, CAT_BIO)
+
+
+def disconnected_important(devices):
+    """Important devices that are currently OFFLINE but were seen before, so the user can spot and reconnect
+    something that matters (a camera, the router, a switch, a printer, a biometric) instead of it quietly staying
+    down (Rakesh, 12 Dec). A phone / random-MAC device is never included - those go offline all the time. Returns
+    [{name, ip, mac, kind, last_seen}], most-recently-seen first. Pure/read-only; never raises."""
+    out = []
+    for d in devices or []:
+        try:
+            if d.get("online"):
+                continue
+            mac = d.get("mac") or ""
+            # the category remembered from when it was last online (prev_cat), falling back to its current label
+            cat = str(d.get("prev_cat") or d.get("category") or "")
+            was_important = any(c in cat for c in IMPORTANT_CATS)
+            # a fixed-MAC infrastructure device; never a randomized-MAC phone wrongly tagged as a camera
+            if not was_important or is_random_mac(mac):
+                continue
+            out.append({"name": d.get("name") or d.get("ip") or mac, "ip": d.get("ip") or "",
+                        "mac": mac, "kind": cat, "last_seen": d.get("last_seen") or d.get("status") or ""})
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda r: r.get("last_seen") or "", reverse=True)
+    return out
+
 
 def resolve_ips(ips, router_arp, ping):
     """A device can show two IPs after a DHCP change: the live one AND an old one the router still holds in its

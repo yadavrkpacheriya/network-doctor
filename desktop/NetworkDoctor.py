@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.39"
+VERSION = "8.40"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1617,6 +1617,12 @@ class App(tk.Tk):
         # 12 Dec). Click a PC name to open its full window (issues, fixes, usage charts); the list stays full-screen
         # and scrolls smoothly. Columns: live load (CPU/RAM/Disk), total RAM & disk, disk health, ethernet, agent,
         # alerts, state.
+        # Disconnected important devices + agent PCs that dropped off (Rakesh, 12 Dec: show what's disconnected so
+        # nothing important stays down unnoticed). A compact amber line above the list; blank when all is connected.
+        self.livepcs_disc = tk.StringVar(value="")
+        self._disc_lbl = tk.Label(f, textvariable=self.livepcs_disc, anchor="w", justify="left",
+                                  fg="#92400e", bg="#fef3c7", wraplength=1400, padx=8, pady=4)
+        # packed above the table only when there is something disconnected (see _update_disconnected)
         a = ttk.Frame(f); a.pack(fill="both", expand=True)
         self.livepcs_tv = make_tree(
             a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
@@ -1788,6 +1794,44 @@ class App(tk.Tk):
         import time as _t
         when = _t.strftime("%H:%M:%S")
         self.livepcs_count.set("%d PC(s) reporting - %d need attention%s   (updated %s)" % (len(rows), bad, tail, when))
+        self._update_disconnected(rows)
+
+    def _update_disconnected(self, rows):
+        """Show, above the PC list, the IMPORTANT things that have disconnected: cameras / NVR / router / switches /
+        printers / biometric that went offline, plus any agent PC that was reporting and has now dropped off (not a
+        renamed one). Blank when nothing important is down (Rakesh, 12 Dec)."""
+        try:
+            parts = []
+            try:
+                dev = core.disconnected_important(list(self.devices))
+            except Exception:  # noqa: BLE001
+                dev = []
+            if dev:
+                names = ", ".join((d.get("name") or d.get("ip") or "?") for d in dev[:10])
+                parts.append("%d important device(s) offline: %s" % (len(dev), names))
+            # agent PCs that have gone stale (dropped off) - a renamed one is retired, not "disconnected"
+            down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
+            if down_pcs:
+                pnames = ", ".join((r.get("pc") or "?") for r in down_pcs[:10])
+                parts.append("%d PC(s) not reporting: %s" % (len(down_pcs), pnames))
+            lbl = getattr(self, "_disc_lbl", None)
+            if not lbl:
+                return
+            if parts:
+                self.livepcs_disc.set("Disconnected - check & reconnect:   " + "      ".join(parts))
+                if not lbl.winfo_ismapped():
+                    # place it directly above the PC table (the last child packed into the tab frame)
+                    tbl = getattr(self, "livepcs_tv", None)
+                    anchor = tbl.master if tbl is not None else None
+                    try:
+                        lbl.pack(fill="x", before=anchor) if anchor is not None else lbl.pack(fill="x")
+                    except Exception:  # noqa: BLE001
+                        lbl.pack(fill="x")
+            else:
+                self.livepcs_disc.set("")
+                lbl.pack_forget()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _livepcs_pick(self, _=None):
         # The below-the-list detail panel was removed (each PC opens in its own window now, Rakesh 12 Dec). This is
@@ -4482,6 +4526,65 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001 - the brain is best-effort; never let it break the app
             pass
 
+    def _fleet_threat_sweep(self):
+        """When the SAME confirmed-bad threat is on 2+ PCs, treat it as a spreading breach (Rakesh, 12 Dec): deep-
+        clean EVERY affected PC automatically, make sure the signature is blacklisted network-wide (the shared brain,
+        which every agent pulls, so it is killed/blocked on sight everywhere), and raise ONE clear alert. Runs on the
+        IT PC on a worker thread, once per threat per day so it can't spam the fix queue. Never raises."""
+        try:
+            cfg = self._settings()
+            if cfg.get("auto_fleet_clean") is False:
+                return
+            share = cfg.get("endpoint_dir") or ""
+            if not share:
+                return
+            folder = EP.default_dirs(share)
+            try:
+                bad = TBRAIN.learned_bad(folder)
+            except Exception:  # noqa: BLE001
+                return
+            now = time.time()
+            hist = cfg.setdefault("fleet_clean_hist", {})
+            changed = False
+            for g in bad:
+                pcs = sorted(p for p in (g.get("pcs") or set()) if p)
+                if len(pcs) < 2:
+                    continue                       # only a threat that has SPREAD (2+ PCs) triggers the fleet response
+                sig = g.get("sig") or g.get("sha") or ""
+                if not sig:
+                    continue
+                # make sure it is blacklisted network-wide so every agent kills/blocks it on sight (idempotent)
+                try:
+                    TBRAIN.write_shared_brain(folder, share)
+                except Exception:  # noqa: BLE001
+                    pass
+                last = float(hist.get(sig) or 0)
+                if now - last < 86400:
+                    continue                       # already handled this threat in the last day; don't re-queue
+                hist[sig] = now
+                changed = True
+                # deep-clean every affected PC right now (fix-security runs the agent's full rogue removal)
+                cleaned = 0
+                for pc in pcs:
+                    try:
+                        self.queue_agent_want(pc, "fix-security", True)
+                        cleaned += 1
+                    except Exception:  # noqa: BLE001
+                        continue
+                name = g.get("name") or sig
+                self._record_alert_plain(
+                    "critical",
+                    "Spreading threat across the network: %s found on %d PCs (%s) - auto-cleaning all of them and "
+                    "blacklisting it network-wide so it cannot come back." % (name, len(pcs), ", ".join(pcs[:8])),
+                    "Fleet defense", kind="breach", item=name,
+                    detail="%s on %d PCs; deep-clean queued on %d; blacklisted in the office brain" % (name, len(pcs), cleaned))
+            for k in [k for k, t in hist.items() if now - float(t or 0) > 7 * 86400]:
+                hist.pop(k, None)
+            if changed:
+                self._save_settings()
+        except Exception:  # noqa: BLE001 - fleet defense is best-effort; never break the tick
+            pass
+
     def _brainpack_publish(self):
         """Publish the 'standby brain' pack to the share so Rakesh's phone keeps working if THIS PC is off/broken
         (10 Dec: don't be reliant on the PC). Writes a small brain/ folder with the current phone snapshot, a
@@ -5336,6 +5439,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_brain_t", 0) > 600:      # every 10 min: fold every PC's confirmed
                 self._brain_t = time.time()                           # threats into one office-wide brain and
                 threading.Thread(target=self._brain_publish, daemon=True).start()  # publish it for the agents
+            if time.time() - getattr(self, "_fleet_t", 0) > 600:      # every 10 min: a threat on 2+ PCs -> deep-clean
+                self._fleet_t = time.time()                           # every affected PC + blacklist it network-wide
+                threading.Thread(target=self._fleet_threat_sweep, daemon=True).start()
             if time.time() - getattr(self, "_brainpack_t", 0) > 60:   # every 1 min: publish the standby-brain pack
                 self._brainpack_t = time.time()                       # (snapshot + heartbeat + hashed phone tokens)
                 threading.Thread(target=self._brainpack_publish, daemon=True).start()  # so the phone survives PC off
