@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.23"
+VERSION = "8.24"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1567,27 +1567,35 @@ class App(tk.Tk):
         that PC's recent findings and, if it is quarantined, the Undo / Limited / Turn-off buttons."""
         f = self.nav.page("livepcs")
         self._page_header(f, "livepcs", "All computers - live status, full details, issues and fixes")
+        # Toolbar: one PRIMARY action + tidy grouped secondaries, instead of 9 equal buttons in a row that was hard
+        # to scan (Rakesh, 12 Dec: compact, categorized, glanceable). Rare actions move into a "More" menu.
         top = ttk.Frame(f, padding=(0, 6))
         top.pack(fill="x")
-        ttk.Button(top, text="Refresh", command=self._livepcs_refresh).pack(side="left")
-        ttk.Button(top, text="Fix everything + update agents",
-                   command=self._livepcs_fix_everything).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Update agents only",
-                   command=self._livepcs_update_all).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Quick scan all",
-                   command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Deep scan + clean ALL PCs",
-                   command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Auto-quarantine breaches",
-                   command=self._toggle_auto_quarantine).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Back up all PCs now",
-                   command=self._backup_all).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Restore files",
-                   command=self._restore_rescued).pack(side="left", padx=(6, 0))
-        ttk.Button(top, text="Disk health (all PCs)",
-                   command=self._disk_health_window).pack(side="left", padx=(6, 0))
+        # the count sits on the RIGHT, bold, so the fleet status reads at a glance
         self.livepcs_count = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.livepcs_count, foreground="#64748b").pack(side="left", padx=10)
+        ttk.Label(top, textvariable=self.livepcs_count, style="CardHead.TLabel").pack(side="right", padx=(10, 2))
+        ttk.Button(top, text="↻", width=3, command=self._livepcs_refresh).pack(side="right")
+        # primary: the one button that does the most
+        ttk.Button(top, text="Fix everything + update agents", style="Big.TButton",
+                   command=self._livepcs_fix_everything).pack(side="left")
+        # group: scanning
+        ttk.Button(top, text="Quick scan",
+                   command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(12, 4))
+        ttk.Button(top, text="Deep scan + clean",
+                   command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(0, 4))
+        # group: view
+        ttk.Button(top, text="Disk health",
+                   command=self._disk_health_window).pack(side="left", padx=(8, 4))
+        # everything else (less frequent) in a compact menu
+        mb = ttk.Menubutton(top, text="More  ▾")
+        mm = tk.Menu(mb, tearoff=0)
+        mm.add_command(label="Update agents only", command=self._livepcs_update_all)
+        mm.add_command(label="Back up all PCs now", command=self._backup_all)
+        mm.add_command(label="Restore files", command=self._restore_rescued)
+        mm.add_separator()
+        mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
+        mb["menu"] = mm
+        mb.pack(side="left", padx=(4, 0))
         pv = ttk.PanedWindow(f, orient="vertical")
         pv.pack(fill="both", expand=True)
         a = ttk.Frame(pv); pv.add(a, weight=3)
@@ -2066,7 +2074,7 @@ class App(tk.Tk):
         # ---- All fixes at once + scans + history ----
         fx = nd_tabs.section_card(out, "Fix / scan this PC", "#334155")
         r1 = ttk.Frame(fx); r1.pack(anchor="w", pady=(0, 4))
-        ttk.Button(r1, text="Fix EVERYTHING on this PC", command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 8))
+        ttk.Button(r1, text="Fix EVERYTHING on this PC", style="Big.TButton", command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything")).pack(side="left", padx=(0, 8))
         ttk.Button(r1, text="Quick scan", command=lambda p=pc: self._livepcs_scan_one(p, "quickscan")).pack(side="left", padx=(0, 6))
         ttk.Button(r1, text="Full scan", command=lambda p=pc: self._livepcs_scan_one(p, "fullscan")).pack(side="left", padx=(0, 6))
         ttk.Button(r1, text="History & usage", command=lambda p=pc: self._livepcs_usage(p)).pack(side="left", padx=(0, 6))

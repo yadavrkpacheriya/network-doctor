@@ -1,3 +1,16 @@
+## Network Doctor 8.24
+
+### A cleaner, more glanceable Computers toolbar
+
+The Computers tab had nine equal buttons crowded in one row, which was hard to scan. It's now organised: one
+clear primary button (**Fix everything + update agents**), the common actions grouped next to it (Quick scan, Deep
+scan + clean, Disk health), and the less-frequent ones (Update agents only, Back up, Restore files,
+Auto-quarantine) tucked into a tidy **More ▾** menu. The fleet status count now sits on the right in bold so it
+reads at a glance, and a PC's own **Fix EVERYTHING** button stands out as the main action. (This builds on 8.22,
+which removed the repeating sections in a PC's details.)
+
+---
+
 ## Network Doctor 8.23
 
 #### agent version 2.9.3
