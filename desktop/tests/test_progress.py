@@ -98,7 +98,7 @@ class AgentWritesIt(unittest.TestCase):
 
     def test_it_writes_a_progress_file_the_app_can_collect(self):
         self.assertIn('"prog-" + $pc + ".json"', self.s)
-        self.assertIn("(pc|prog)-.+\\.json", self.s)        # included in the upload scan
+        self.assertIn("(pc|prog|usage)-.+\\.json", self.s)  # included in the upload scan (usage too - Rakesh 12 Dec)
 
     def test_it_measures_this_run_for_the_next_one(self):
         self.assertIn("fix-times.json", self.s)
@@ -107,6 +107,14 @@ class AgentWritesIt(unittest.TestCase):
     def test_the_old_status_line_still_starts_the_same_way(self):
         # fix-launch.cmd reads the first two fields; adding a third must not move them
         self.assertIn('$line = "$state|$label|$note"', self.s)
+
+    def test_usage_json_is_delivered_over_http(self):
+        # Rakesh, 12 Dec: "No usage data for GOVIND" though GOVIND reports live. usage-<PC>.json was written only
+        # locally/to the dead share and never HTTP-synced, so it never reached the IT PC. It must be in Sync-Http's
+        # upload scan alongside pc/prog.
+        sync = self.s[self.s.index("function Sync-Http"):self.s.index("function Sync-Http") + 2000]
+        self.assertIn("usage", sync)
+        self.assertRegex(sync, r"\(pc\|prog\|usage\)")
 
 
 def load_tests(loader, tests, pattern):

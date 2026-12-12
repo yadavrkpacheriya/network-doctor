@@ -1,3 +1,24 @@
+## Network Doctor 8.51
+
+#### agent version 2.9.14   ·   mobile 1.84.3
+
+### Usage data now reaches the IT PC from every PC (not just this one)
+
+This is the real cause behind "No usage data for GOVIND / HR / HITESH-STORE" even though those PCs report live: the
+usage file (apps + browsing per PC) was only ever written to the PC's own disk and to the Windows share - and this
+office's share doesn't work - so it never travelled to the IT PC over the app link the way the live status does. The
+IT PC therefore only had its OWN usage.
+
+- The usage file is now sent to the IT PC over the same link that already carries every PC's live status, so once a
+  PC is on the current agent its usage (and productivity, sites, apps) shows up on the IT PC and the phone.
+
+This takes effect on each PC as it updates to agent 2.9.14. Screenshots and the day timeline already travelled over
+that link; only the usage file was missing from it.
+
+*(Also in 8.50: screenshot time now matches the picture and each shot is named by what was on screen.)*
+
+---
+
 ## Network Doctor 8.50
 
 #### agent version 2.9.13   ·   mobile 1.84.3

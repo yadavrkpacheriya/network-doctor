@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.13"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.14"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -215,8 +215,11 @@ function Sync-Http {
     $sd = Join-Path $local ".sync"
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
+    # usage-<PC>.json MUST be in this list or it never reaches the IT PC over HTTP - the office share is dead, so a
+    # file only written locally stays on the PC and the IT PC shows "No usage data" for every PC but its own (Rakesh,
+    # 12 Dec: "only working on my PC"). pc/prog/usage are the whole-file JSONs; the rest are append logs.
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^((pc|prog)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog|usage)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
