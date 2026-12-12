@@ -84,7 +84,28 @@ class PcLink {
   static const _key = 'paired_pcs';
 
   /// Hosts we are currently reaching through their remote address (set after the LAN fails, cleared on the LAN).
+  /// Persisted so that reopening the app OUTSIDE the office starts remote-first instead of wasting a LAN timeout
+  /// on every launch - the single biggest cause of "connection keeps dropping out of the office" (Rakesh, 12 Dec).
   static final Set<String> viaRemote = {};
+  static const _viaRemoteKey = 'nd_via_remote';
+  static bool _viaRemoteLoaded = false;
+
+  /// Load the remembered remote-first hosts once per app run. Safe to call repeatedly.
+  static Future<void> _loadViaRemote() async {
+    if (_viaRemoteLoaded) return;
+    _viaRemoteLoaded = true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      viaRemote.addAll((p.getStringList(_viaRemoteKey) ?? const <String>[]));
+    } catch (_) {}
+  }
+
+  static Future<void> _saveViaRemote() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList(_viaRemoteKey, viaRemote.toList());
+    } catch (_) {}
+  }
 
   /// host -> standby agent IP (from the last good snapshot's "standby"), tried when the main PC does not answer.
   static final Map<String, String> standbyOf = {};
@@ -435,6 +456,7 @@ class PcLink {
   /// throws. Returns true if the PC answered. Used on a short timer between data polls so the link does not
   /// idle out and a drop is noticed (and the other address tried) quickly (Rakesh, 24 Nov).
   static Future<bool> keepAlive(PairedPc pc) async {
+    await _loadViaRemote();
     final base = viaRemote.contains(pc.host) && pc.remote.isNotEmpty ? pc.uriVia('/api/hello', true) : pc.uri('/api/hello');
     try {
       final r = await http.get(base, headers: _h(pc)).timeout(const Duration(seconds: 4));
@@ -460,6 +482,7 @@ class PcLink {
   static Future<http.Response> _withFallback(
       Future<http.Response> Function(Uri base) build, PairedPc pc, String path, String what,
       {Duration timeout = const Duration(seconds: 6)}) async {
+    await _loadViaRemote();                  // start on whichever side worked last time, even after a restart
     final lan = Uri.parse('http://${pc.host}:${pc.port}$path');
     final rem = pc.remote.isEmpty ? null : pc.uriVia(path, true);
     final preferRemote = viaRemote.contains(pc.host) && rem != null;
@@ -471,15 +494,23 @@ class PcLink {
       tries.add(MapEntry(lan, false));
       if (rem != null) tries.add(MapEntry(rem, true));
     }
+    // The first leg is a guess at which side we're on; if it's wrong we want to fall through to the other address
+    // fast, not sit on a full timeout. So the first of two addresses gets a short probe budget (but never longer
+    // than the caller's own timeout), while the address we commit to gets the full budget (Rakesh, 12 Dec).
+    final probe = timeout < const Duration(seconds: 3) ? timeout : const Duration(milliseconds: 2500);
     PcError? last;
-    for (final t in tries) {
+    for (var i = 0; i < tries.length; i++) {
+      final t = tries[i];
+      final budget = (tries.length > 1 && i == 0) ? probe : timeout;
       try {
-        final r = await _send(() => build(t.key), what, timeout: timeout);
+        final r = await _send(() => build(t.key), what, timeout: budget);
+        final wasRemote = viaRemote.contains(pc.host);
         if (t.value) {
           viaRemote.add(pc.host);
         } else {
           viaRemote.remove(pc.host);
         }
+        if (wasRemote != t.value) _saveViaRemote();   // remember the side that answered for next launch
         onStandby.remove(pc.host);          // the real PC answered -> we are NOT in standby mode
         return r;
       } on PcError catch (e) {
@@ -499,7 +530,10 @@ class PcLink {
         last = e;
       }
     }
-    // Neither address connected: the PC's LAN IP may have changed - rediscover it and retry once.
+    // Neither address connected: the PC's LAN IP may have changed - rediscover it and retry once. Skip this when
+    // we're reaching the PC from OUTSIDE the office (remote-first): mDNS can't cross the internet, so it only
+    // wastes ~2s and could overwrite the saved LAN host with a wrong guess (Rakesh, 12 Dec).
+    if (preferRemote) throw last ?? PcError('Could not $what.');
     try {
       final found = await discover();
       FoundPc? pick;
