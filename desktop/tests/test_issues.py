@@ -88,3 +88,34 @@ def test_false_alarms_drop_off_the_recurring_banner():
     details = " ".join(r.get("detail", "") for r in rec)
     assert "life used 2" not in details    # the warm-clean SSD row was dropped
     assert "power losses" not in details
+
+
+def test_beacons_drop_off_the_send_to_claude_list():
+    """Rakesh, 14 Dec: the recurring 'phone-home' beacons kept showing on Send-to-Claude even after I asked to clear
+    them. A fleet-wide shared-service beacon, and any bare address-only beacon (no program to fix), must drop off."""
+    import nd_issues as ISS
+    import time
+    now = time.time()
+
+    def beacon(pc, ip):
+        return {"kind": "beacon", "ip": ip, "title": "Steady phone-home", "fix": "",
+                "text": "%s: Steady 'phone-home' to %s at 12 Dec 09:10" % (pc, ip),
+                "item": ip, "detail": "", "t": now - 3600, "last": now - 60, "count": 500, "status": "acknowledged"}
+
+    # 7 PCs on one block = shared service; plus a lone bare beacon to an unknown IP (no program behind it)
+    items = [beacon(p, "72.154.7.%d" % (100 + i))
+             for i, p in enumerate(["SUMIT", "GOVIND", "PPC", "FANAIR", "PLANT", "HITESH", "MUKESH"])]
+    items.append(beacon("3D-EXPERIENCES", "171.33.116.152"))
+    fleet = ISS.beacon_fleet(items)
+    assert fleet["net"]["72.154.7"] == 7
+    rows = ISS.top_issues(items, now=now, days=1, n=20)
+    assert not any(ISS.needs_claude(r, fleet) for r in rows)   # NONE of the beacons go to Claude
+    assert ISS.recurring(items, now=now) == []
+
+    # a REAL breach with a named program behind it must STILL reach Claude
+    real = [{"kind": "beacon", "ip": "5.5.5.5", "title": "breach", "fix": "",
+             "text": "X: evil.exe (score 9) calling out to 5.5.5.5", "item": "5.5.5.5",
+             "detail": "evil.exe score 9 calling out", "t": now - 3600, "last": now - 60,
+             "count": 5, "status": "open"} for _ in range(4)]
+    rfleet = ISS.beacon_fleet(real)
+    assert any(ISS.needs_claude(r, rfleet) for r in ISS.top_issues(real, now=now, n=20))

@@ -66,15 +66,63 @@ def _is_fixable(row):
     return (row.get("kind") or "other") not in INFORMATIONAL_KINDS
 
 
-def _is_false_alarm(row):
+def beacon_fleet(items):
+    """How many DISTINCT office PCs phone home to each outside destination (and each /24), read from the beacon
+    alerts themselves. A destination shared by many PCs is a shared service, not malware - judge_alert uses this
+    to clear the recurring beacons the static IP lists can't name (Rakesh, 14 Dec: the 72.154.7.x / 171.33.x
+    phone-homes kept sitting on the Send-to-Claude banner). The alert text is 'PCNAME: Steady phone-home to <IP>'."""
+    import re
+    by_ip, by_net = {}, {}
+    for x in items or []:
+        if (x.get("kind") or "") != "beacon":
+            continue
+        t = x.get("text", "") or ""
+        pcm = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9_.\-]{1,40}):", t)
+        pc = (pcm.group(1).lower() if pcm else (x.get("pc") or "")).strip().lower()
+        ipm = re.search(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b", (x.get("ip") or "") + " " + t)
+        if not pc or not ipm:
+            continue
+        ip = ipm.group(1)
+        by_ip.setdefault(ip, set()).add(pc)
+        by_net.setdefault(ip.rsplit(".", 1)[0], set()).add(pc)
+    return {"ip": {k: len(v) for k, v in by_ip.items()},
+            "net": {k: len(v) for k, v in by_net.items()}}
+
+
+def _is_bare_beacon(row):
+    """A beacon that names ONLY an outside address - no program (.exe), no bad-score / named-bad marker. The app
+    itself only ever calls this 'a lead, not a confirmed breach', and there is nothing to permanently FIX: no
+    program to remove, no code to change. So it must not sit on the 'needs a permanent fix' / Send-to-Claude list
+    (Rakesh, 14 Dec: these beacons keep showing there even after I asked to clear them). It still appears in the
+    normal Alerts with its verdict, so nothing is hidden."""
+    if (row.get("kind", "") or "") != "beacon":
+        return False
+    blob = ((row.get("text", "") or "") + " " + (row.get("detail", "") or "")).lower()
+    if ".exe" in blob:
+        return False
+    if any(s in blob for s in ("confirmed", "known bad", "boltdownloader", "virtucontainer", "high risk",
+                               "score 1", "score 2", "score 9", "hidden", "encoded", "unsigned", "rogue")):
+        return False
+    return True
+
+
+def _is_false_alarm(row, fleet=None):
     """True when the app's own verdict says this recurring 'problem' is almost certainly a FALSE alarm - a clean
-    power cut counted as a crash, a warm-but-healthy SSD, etc. (Rakesh, 10 Dec: the same false crash/disk items
-    kept showing on the 'needs a permanent fix' banner even after the app learned they were false). We never put
-    a likely-false item on the recurring / Send-to-Claude list; it still shows in the normal alerts with its
-    'Likely FALSE alarm' label, so nothing is hidden."""
+    power cut counted as a crash, a warm-but-healthy SSD, a fleet-wide shared-service beacon, etc. (Rakesh, 10 &
+    14 Dec: the same false crash/disk/beacon items kept showing on the 'needs a permanent fix' banner even after
+    the app learned they were false). We never put a likely-false item on the recurring / Send-to-Claude list; it
+    still shows in the normal alerts with its 'Likely FALSE alarm' label, so nothing is hidden."""
+    # A bare address-only beacon has no program/code to fix - never a Send-to-Claude item (whatever the fleet count).
+    if _is_bare_beacon(row):
+        return True
     try:
         import nd_pchealth as _PH
-        v = _PH.judge_alert(row.get("kind", ""), row.get("item", ""), row.get("detail", ""))
+        # the beacon's destination IP lives in row['ip'] - give judge_alert the IP as the item so its fleet rule
+        # (and its hosting/cloud lists) can see the address, and pass the fleet map so a shared destination clears.
+        item = row.get("item", "")
+        if (row.get("kind", "") == "beacon") and row.get("ip"):
+            item = row["ip"]
+        v = _PH.judge_alert(row.get("kind", ""), item, row.get("detail", ""), fleet=fleet)
         return (v or {}).get("verdict") == "likely_false"
     except Exception:  # noqa: BLE001
         return False
@@ -83,9 +131,11 @@ def _is_false_alarm(row):
 def recurring(items, now=None, days=1, min_count=3):
     """The FIXABLE problems that happened at least `min_count` times in the window - the ones worth fixing for
     good. Usage/bandwidth observations are excluded (they aren't faults the app can fix), and so are items the
-    app has judged a likely false alarm (so a counted-wrong power cut never nags as 'needs a permanent fix')."""
+    app has judged a likely false alarm (so a counted-wrong power cut, or a shared-service beacon, never nags as
+    'needs a permanent fix')."""
+    fleet = beacon_fleet(items)
     return [r for r in group(items, now, days)
-            if r["count"] >= min_count and _is_fixable(r) and not _is_false_alarm(r)]
+            if r["count"] >= min_count and _is_fixable(r) and not _is_false_alarm(r, fleet)]
 
 
 def top_issues(items, now=None, days=1, n=10):
@@ -93,11 +143,11 @@ def top_issues(items, now=None, days=1, n=10):
     return group(items, now, days)[:n]
 
 
-def needs_claude(row):
+def needs_claude(row, fleet=None):
     """A recurring problem the app could NOT fix itself is the one to hand to Claude for a permanent fix:
-    it recurs (>=3), is still open, AND is a real fixable fault - never a usage/bandwidth observation, which the
-    app can't fix and which should never land on the Send-to-Claude list."""
-    return row["count"] >= 3 and row["open"] and _is_fixable(row) and not _is_false_alarm(row)
+    it recurs (>=3), is still open, AND is a real fixable fault - never a usage/bandwidth observation, and never a
+    fleet-wide shared-service beacon (pass `fleet` from beacon_fleet(items) so those clear)."""
+    return row["count"] >= 3 and row["open"] and _is_fixable(row) and not _is_false_alarm(row, fleet)
 
 
 def _ago(seconds):

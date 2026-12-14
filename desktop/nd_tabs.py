@@ -2655,13 +2655,14 @@ class AlertsTab:
         app = self.app
         items = list(getattr(app.alert_log, "items", []))
         rows = ISS.top_issues(items, days=1, n=10)
+        fleet = ISS.beacon_fleet(items)   # a shared-service beacon on many PCs isn't a "needs Claude" problem
         w = tk.Toplevel(app)
         w.title("Top daily issues")
         w.geometry("900x460")
         w.transient(app)
         top = ttk.Frame(w, padding=10)
         top.pack(fill="both", expand=True)
-        rec = [r for r in rows if ISS.needs_claude(r)]
+        rec = [r for r in rows if ISS.needs_claude(r, fleet)]
         ttk.Label(top, justify="left", foreground="#0f766e", wraplength=860,
                   text=("Most frequent problems in the last 24 hours. %d need a permanent fix (recurring and the "
                         "app couldn't solve them) - select one and 'Copy for Claude' to get the full issue + code "
@@ -2672,9 +2673,9 @@ class AlertsTab:
         rowmap = {}
         for r in rows:
             iid = tvw.insert("", "end", text=r["title"] or r["kind"],
-                             tags=("new",) if ISS.needs_claude(r) else (),
+                             tags=("new",) if ISS.needs_claude(r, fleet) else (),
                              values=(r["ip"] or "(network)", r["count"], r["status"],
-                                     "YES" if ISS.needs_claude(r) else "-"))
+                                     "YES" if ISS.needs_claude(r, fleet) else "-"))
             rowmap[iid] = r
 
         def code_for(kind):
@@ -2717,7 +2718,7 @@ class AlertsTab:
             for i, r in enumerate(rows, 1):
                 parts.append("%d. **%s** - %s - %d times - %s%s" %
                              (i, r["title"] or r["kind"], r["ip"] or "(network)", r["count"], r["status"],
-                              "  **[needs Claude]**" if ISS.needs_claude(r) else ""))
+                              "  **[needs Claude]**" if ISS.needs_claude(r, fleet) else ""))
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(parts))
             messagebox.showinfo("Top daily issues", "Saved: " + path)

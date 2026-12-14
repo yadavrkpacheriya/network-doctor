@@ -1,3 +1,17 @@
+## Network Doctor 8.61
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### "Send to Claude" no longer lists the phone-home beacons
+
+The recurring-issue banner (and the "Top daily issues" list) kept showing the "Steady phone-home" beacons even after they were cleared elsewhere, because that list judged them with a different, older check. Now it uses the same fleet-aware judgement as the rest of the app:
+
+- A destination that **many office PCs** call is a shared service (ERP/Tally cloud, an update/antivirus server), not malware - it drops off the list.
+- A **bare "phone-home to an address"** with no program behind it has nothing to permanently fix, so it never belongs on the Send-to-Claude list - it stays in the normal Alerts with its verdict instead.
+- A **real breach** - a named program calling out, a high score, hidden code - still reaches the list, as it should.
+
+---
+
 ## Network Doctor 8.60
 
 #### agent version 2.9.19   ·   mobile 1.84.3

@@ -270,7 +270,8 @@ class HomeTab:
     def _needs_claude_rows(self):
         import nd_issues as ISS
         items = list(getattr(self.app.alert_log, "items", []))
-        return [r for r in ISS.top_issues(items, days=1, n=20) if ISS.needs_claude(r)], items
+        fleet = ISS.beacon_fleet(items)   # so a shared-service beacon on many PCs never lands on Send-to-Claude
+        return [r for r in ISS.top_issues(items, days=1, n=20) if ISS.needs_claude(r, fleet)], items
 
     def _send_to_claude(self):
         """One click: package every recurring problem the app couldn't fix (issue + history + code) and put it
