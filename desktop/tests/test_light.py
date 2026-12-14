@@ -377,6 +377,17 @@ class WindowWorkOnlyWhenSeen(unittest.TestCase):
         tab = self.body("_tab_changed")
         self.assertIn('if cur == "livepcs":', tab)
 
+    def test_ui_thread_work_is_throttled_each_tick(self):
+        # Rakesh, 14 Dec: "Not Responding" -> make the app lighter. The per-tick UI-thread work is throttled.
+        t = self.body("_tick")
+        self.assertIn('getattr(self, "_home_ref_t", 0) > 6', t)       # Home rebuilt every ~6 s, not every 2 s
+        self.assertIn('getattr(self, "_label_t", 0) > 5', t)         # status labels every ~5 s
+        self.assertIn("threading.Thread(target=self._checklist_build", t)  # checklist off the UI thread
+
+    def test_usage_flush_is_throttled(self):
+        u = self.body("_usage_tick")
+        self.assertIn('getattr(self, "_usage_flush_t", 0) > 20', u)   # SQLite flush every ~20 s, not every tick
+
 
 if __name__ == "__main__":
     unittest.main()

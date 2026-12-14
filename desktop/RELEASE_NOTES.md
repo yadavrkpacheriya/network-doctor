@@ -1,3 +1,20 @@
+## Network Doctor 8.57
+
+#### agent version 2.9.17   ·   mobile 1.84.3
+
+### App no longer freezes ("Not Responding")
+
+The main window did too much work on its own thread every 2 seconds, which caused the hangs. That work is now spread out and moved off the display thread:
+
+- **Home screen** rebuilds its threat / problem / usage cards every ~6 seconds instead of every 2.
+- **Health checklist** is now built on a background thread (every ~30 seconds), not on the display thread.
+- **Status labels** (share, DNS filter) refresh every ~5 seconds instead of every 2.
+- **Usage saving** writes to its database every ~20 seconds instead of every tick (open/close still saves immediately, so nothing is lost).
+
+Together these keep the window responsive even with the Usage tab open and a full fleet reporting.
+
+---
+
 ## Network Doctor 8.56
 
 #### agent version 2.9.17   ·   mobile 1.84.3

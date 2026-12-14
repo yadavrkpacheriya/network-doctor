@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.56"
+VERSION = "8.57"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5650,13 +5650,25 @@ class App(tk.Tk):
             self._mon_tries = 0
             self.start_monitor()
 
+    def _checklist_build(self):
+        """Build the phone checklist OFF the UI thread (it walks devices/agents + router feed status). Stores the
+        data cache the phone snapshot reads; only reads app state, never touches Tk."""
+        try:
+            self._checklist_cache = [{"ok": ok, "title": t, "detail": d}
+                                     for ok, t, d, _, _ in self.home.checklist()]
+        except Exception:  # noqa: BLE001
+            pass
+
     def _tick(self):
         try:
             self._tick_once()
         except Exception:
             pass
         try:
-            if self.nav.current() == "home":
+            # Home only needs refreshing every ~6 s, not every 2 s - it rebuilds threat/problem/usage cards on the
+            # UI thread, and doing that every tick was a big part of the "Not Responding" freeze (Rakesh, 14 Dec).
+            if self.nav.current() == "home" and time.time() - getattr(self, "_home_ref_t", 0) > 6:
+                self._home_ref_t = time.time()
                 self.home.refresh()
             if time.time() - getattr(self, "_upd_tick_t", 0) > 60:  # hourly + daily-15:00 update check
                 self._upd_tick_t = time.time()
@@ -5725,10 +5737,9 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_threatnews_t", 0) > 6 * 3600:  # ~4x/day: pull cyber-threat headlines
                 self._threatnews_t = time.time()                           # + flag ones affecting his own stack
                 threading.Thread(target=self._threatnews_refresh, daemon=True).start()
-            if time.time() - getattr(self, "_checklist_t", 0) > 10:  # for the phone app (read on another thread)
-                self._checklist_t = time.time()
-                self._checklist_cache = [{"ok": ok, "title": t, "detail": d}
-                                         for ok, t, d, _, _ in self.home.checklist()]
+            if time.time() - getattr(self, "_checklist_t", 0) > 30:  # for the phone app (built OFF the UI thread now)
+                self._checklist_t = time.time()                      # - checklist() walks devices/agents and was
+                threading.Thread(target=self._checklist_build, daemon=True).start()  # freezing the window (14 Dec)
             if time.time() - getattr(self, "_snmp_bw_t", 0) > 25:
                 self._snmp_bw_t = time.time()
                 self._snmp_bw_sample()
@@ -5749,14 +5760,18 @@ class App(tk.Tk):
                 self._svc_watch_tick()             # confirming a failure; the probes run on a worker thread
         except Exception:  # noqa: BLE001
             self._svcwatch_busy = False
-        try:
-            self._share_label()
-        except Exception:
-            pass
-        try:
-            self._dnsfilter_info_refresh()
-        except Exception:
-            pass
+        # These are only on-screen status labels; refreshing them every 2 s added needless UI-thread work. Every
+        # ~5 s is imperceptible and lighter (Rakesh, 14 Dec: make the app lighter so it stops hanging).
+        if time.time() - getattr(self, "_label_t", 0) > 5:
+            self._label_t = time.time()
+            try:
+                self._share_label()
+            except Exception:
+                pass
+            try:
+                self._dnsfilter_info_refresh()
+            except Exception:
+                pass
         try:
             self._auto_tick()
         except Exception:
@@ -6078,12 +6093,17 @@ class App(tk.Tk):
         """Saves usage every minute; every 3 minutes reads the router's DNS cache (names of internet addresses)."""
         if not self.usage:
             return
-        try:
-            self.usage.flush()
-            if self.cov:
-                self.cov.flush()
-        except Exception:
-            pass
+        # Flush usage to disk every ~20 s, not every 2 s. It's a SQLite write and, with every PC reporting, doing it
+        # on the UI thread every tick was needless work that helped freeze the window (Rakesh, 14 Dec). The buffer
+        # holds fine for 20 s; it's also flushed on close.
+        if time.time() - getattr(self, "_usage_flush_t", 0) > 20:
+            self._usage_flush_t = time.time()
+            try:
+                self.usage.flush()
+                if self.cov:
+                    self.cov.flush()
+            except Exception:
+                pass
         if time.time() - self._rec_t > 120:   # recorders: pick up what they recorded while this PC was off
             self._rec_t = time.time()
             self._recorders_import()
