@@ -296,6 +296,31 @@ def test_live_pcs_state_matches_pc_health(tmp_path):
     assert "HR" in issues and "OK" not in issues  # exactly matches Live PCs
 
 
+def test_signed_app_breach_does_not_flag_pc_critical(tmp_path):
+    """Rakesh, 14 Dec: every PC read Critical/Warning but nothing real was behind it. A rogue/breach finding for a
+    SIGNED business app (OfficeClickToRun / OneDrive / WPS) is a false match and must NOT flag the PC red here."""
+    import nd_endpoint as EP, json, time, os
+    now = time.time()
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - 3600))
+    (tmp_path / "pc-HITESH-STORE.json").write_text(
+        json.dumps({"hostname": "HITESH-STORE", "ip": "192.168.0.88", "agent": "2.9.19"}), "utf-8")
+    os.utime(tmp_path / "pc-HITESH-STORE.json", (now, now))
+    (tmp_path / "health-HITESH-STORE-202612.csv").write_text(
+        "time,pc,kind,severity,item,detail\n" + ts +
+        ',HITESH-STORE,rogue_program,critical,OfficeClickToRun.exe,'
+        '"Possible breach: OfficeClickToRun.exe (score 7) is calling out to the internet"\n', "utf-8")
+    rows = {r["pc"].upper(): r for r in EP.live_pcs(str(tmp_path), now=now)}
+    assert rows["HITESH-STORE"]["worst"] in ("ok", "note")   # false match -> not Critical
+    # but a REAL malware family still flags the PC
+    (tmp_path / "health-X-202612.csv").write_text(
+        "time,pc,kind,severity,item,detail\n" + ts +
+        ',X,rogue_program,critical,find.exe,"BoltDownloader find.exe calling out, confirmed bad"\n', "utf-8")
+    (tmp_path / "pc-X.json").write_text(json.dumps({"hostname": "X", "ip": "192.168.0.99", "agent": "2.9.19"}), "utf-8")
+    os.utime(tmp_path / "pc-X.json", (now, now))
+    rows = {r["pc"].upper(): r for r in EP.live_pcs(str(tmp_path), now=now)}
+    assert rows["X"]["worst"] == "critical"                  # a real breach still flags
+
+
 def test_mass_identical_signal_is_downranked(tmp_path):
     """10 Dec (Rakesh: 160+ identical 'Hidden-code attack: powershell.exe' P1 alerts on every PC at once). The same
     signal on many standalone PCs is an environmental false alarm, not many breaches - live_pcs must mark it

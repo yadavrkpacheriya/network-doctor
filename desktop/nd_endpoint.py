@@ -1085,12 +1085,23 @@ def live_pcs(folder, now=None):
         kind = (h.get("kind") or "").lower()
         sev = (h.get("severity") or "").lower()
         if kind in BREACH_KINDS and sev in ("warning", "critical"):
+            # A breach/rogue finding the app judges a FALSE match (a signed business app like OfficeClickToRun /
+            # OneDrive / WPS calling out, a cloud address, a bare beacon) must NOT force the PC red here - that is
+            # exactly why every PC read Critical with nothing real behind it (Rakesh, 14 Dec: "they show critical/
+            # warning but I can't see anything"). Only a genuine or still-unconfirmed breach flags the PC.
+            try:
+                import nd_pchealth as _PH
+                _blob = (h.get("detail") or "") + " " + (h.get("item") or "")
+                _verdict = _PH.judge_alert(kind, h.get("item", ""), _blob).get("verdict")
+            except Exception:  # noqa: BLE001
+                _verdict = ""
+            if _verdict == "likely_false":
+                continue                      # a false match never flags the PC red/amber
             if order.get(sev, 0) > order.get(rows[pc]["worst"], 0):
                 rows[pc]["worst"] = sev
             if len(rows[pc]["findings"]) < 6 and not any(
                     f.get("item") == h.get("item", "") for f in rows[pc]["findings"]):
                 try:
-                    import nd_pchealth as _PH
                     _title, _fix = _PH._advice(kind, h.get("item", ""), h.get("detail", ""))
                 except Exception:  # noqa: BLE001
                     _title, _fix = (h.get("item", ""), "")

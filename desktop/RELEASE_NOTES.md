@@ -1,3 +1,13 @@
+## Network Doctor 8.67
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### PCs no longer read "Critical" for a false alarm
+
+Nearly every PC was showing Critical or Warning with nothing real behind it. The cause: a "breach" finding for a **signed business program** (OfficeClickToRun, OneDrive, WPS) was flagging the PC red in the Computers list without being checked against the app's own false-match judgement. Now a finding the app judges a false match (a signed app calling out, a cloud address, a bare phone-home) **no longer flags the PC** - so the list shows red/amber only for a PC with a genuine problem (a real virus, a failing disk). A real malware family or a high-score threat still flags, as it should.
+
+---
+
 ## Network Doctor 8.66
 
 #### agent version 2.9.19   ·   mobile 1.84.3

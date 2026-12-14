@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.66"
+VERSION = "8.67"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1668,7 +1668,10 @@ class App(tk.Tk):
         self._disc_lbl = tk.Label(f, textvariable=self.livepcs_disc, anchor="w", justify="left",
                                   fg="#92400e", bg="#fef3c7", wraplength=1400, padx=8, pady=4)
         # packed above the table only when there is something disconnected (see _update_disconnected)
-        a = ttk.Frame(f); a.pack(fill="both", expand=True)
+        # The table fills ALL remaining space directly under the toolbar - no top padding, so there is no empty band
+        # between the buttons and the list (Rakesh, 14 Dec: unwanted space between the submenu and the list).
+        a = ttk.Frame(f)
+        a.pack(fill="both", expand=True, pady=(0, 0))
         self.livepcs_tv = make_tree(
             a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
                 "agent", "live", "alerts", "state"),
