@@ -1,3 +1,17 @@
+## Network Doctor 8.65
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Is this app slowing the internet? - answered on the Home screen
+
+A new Home-checklist line answers it plainly. The app only sits in the internet's path when the **website firewall (DNS filtering) is turned on** - which is off by default. When it's off, the line says so: the app only watches the network passively (router data), so it **cannot slow browsing for anyone**. When it's on, the line shows the real median DNS answer time and how much is served instantly from cache, so "slow" is a number you can see, not a worry.
+
+### Lightness / hang - where it stands
+
+The window's 2-second refresh was the hang, and it's now trimmed to the minimum: the graph, talkers and bandwidth column are drawn only while their page is open, the health checklist is built on a background thread, Home rebuilds every ~6 s, status labels every ~5 s, and the usage database is flushed every ~20 s instead of every tick. The event list is capped per tick so an event storm can't freeze it. Heavy work (scans, router/DNS reads, screenshots) runs off the UI thread at lowest priority. A PC that still hangs is one that's genuinely overloaded (100% CPU) - the agent now catches that and raises it so you can see which PC and why.
+
+---
+
 ## Network Doctor 8.64
 
 #### agent version 2.9.19   ·   mobile 1.84.3

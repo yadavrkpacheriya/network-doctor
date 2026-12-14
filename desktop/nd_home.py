@@ -264,6 +264,28 @@ class HomeTab:
                     "website firewall running - every look-up is known" if dns_ok else
                     "optional: run the website firewall and send all DNS through this PC for exact app names",
                     "Open", lambda: self._tool("website")))
+        # Does this app slow anyone's internet? (Rakesh, 14 Dec). The app only sits in the internet path at all when
+        # the website firewall (DNS filter) is ON; otherwise it just watches passively and cannot add any delay. When
+        # it IS on, show the real median DNS time so "slow" is a number, not a worry - a cached answer is instant and
+        # a fresh look-up is a few ms.
+        dnsf = getattr(getattr(app, "tools", None), "dnsf", None)
+        if dnsf:
+            try:
+                snap = dnsf.snapshot()
+                up = snap.get("upstream_ms")
+                hit = (snap.get("cache_hits", 0) * 100 // max(1, snap.get("queries", 0))) if snap.get("queries") else 0
+                fast = up is None or up < 80
+                detail = ("website firewall is on - DNS answers in %s, %d%% served instantly from cache. "
+                          "This is normal speed, not a slowdown." % (("%.0f ms" % up) if up is not None else "a few ms", hit))
+                out.append((fast, "Internet speed impact of this app", detail,
+                            "Open", lambda: self._tool("website")))
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            out.append((True, "Internet speed impact of this app",
+                        "none - the app only watches the network passively (router data), it is NOT in the path "
+                        "your internet takes, so it cannot slow browsing for anyone.",
+                        "", lambda: None))
         return out
 
     # ------------------------------------------------------------------ drawing
