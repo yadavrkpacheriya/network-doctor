@@ -1,3 +1,13 @@
+## Network Doctor 8.69
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### One-click fix for stale / old-agent PCs
+
+The PCs stuck on an old agent can't update themselves, and the admin-share push doesn't reach standalone PCs - so each one needs a person to run one thing. Computers tab > More > **"Fix stale / old-agent PCs (one-click command)..."** now gives you a single copy-paste command (with this IT PC's address already filled in). Run it once on each stuck PC in an Administrator Command Prompt: it pulls the current agent straight from this IT PC over the office network - no internet, no USB, no browsing to a share. After it runs once, that PC self-updates from then on, and its disk health, screenshots and browsing history start arriving.
+
+---
+
 ## Network Doctor 8.68
 
 #### agent version 2.9.19   ·   mobile 1.84.3

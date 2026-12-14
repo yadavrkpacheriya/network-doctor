@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.68"
+VERSION = "8.69"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1652,6 +1652,7 @@ class App(tk.Tk):
         mb = ttk.Menubutton(top, text="More  ▾")
         mm = tk.Menu(mb, tearoff=0)
         mm.add_command(label="Update agents only", command=self._livepcs_update_all)
+        mm.add_command(label="Fix stale / old-agent PCs (one-click command)...", command=self._stale_fix_command)
         mm.add_command(label="Back up all PCs now", command=self._backup_all)
         mm.add_command(label="Restore files", command=self._restore_rescued)
         mm.add_separator()
@@ -2802,6 +2803,55 @@ class App(tk.Tk):
             return
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
+
+    def _stale_fix_command(self):
+        """A single copy-paste command that gets a STALE or OLD-AGENT PC current in one go (Rakesh, 14 Dec). Those
+        PCs can't self-update because they're stale/too old, and the admin-share push fails on standalone PCs - so a
+        person has to run ONE thing on each. This command pulls the full 1-file agent setup from THIS IT PC over the
+        LAN (the same /api/setup-cmd the app already serves) and runs it, which installs the current agent pointed at
+        this PC. No internet, no USB, no browsing to a share. Shows the command with this IT PC's address filled in."""
+        import tkinter as tk
+        from tkinter import ttk
+        ip = getattr(self, "lip", "") or "192.168.0.70"
+        # Make sure the LAN report port is actually listening, so the command can reach /api/setup-cmd.
+        try:
+            self._agent_report_route()
+        except Exception:  # noqa: BLE001
+            pass
+        url = "http://%s:8787/api/setup-cmd" % ip
+        # Run as Administrator. curl ships with Windows 10 1803+; the PowerShell line is the fallback for anything
+        # older or where curl is missing. Both download the setup to a temp file and run it.
+        cmd_curl = 'curl -s -o "%TEMP%\\nd-setup.cmd" ' + url + ' && "%TEMP%\\nd-setup.cmd"'
+        cmd_ps = ('powershell -NoProfile -Command "Invoke-WebRequest %s -OutFile $env:TEMP\\nd-setup.cmd; '
+                  'Start-Process $env:TEMP\\nd-setup.cmd -Verb RunAs"') % url
+        w = tk.Toplevel(self)
+        w.title("%s - Fix stale / old-agent PCs" % APP)
+        w.geometry("760x460")
+        ttk.Label(w, padding=(12, 10), justify="left", wraplength=730,
+                  text="Some PCs are stale or on an old agent and can't update themselves. Run ONE of the commands "
+                       "below on each of those PCs, in an Administrator Command Prompt (or PowerShell). It pulls the "
+                       "current agent straight from this IT PC over the office network - no internet, no USB. After it "
+                       "runs once, that PC updates itself from then on.\n\nHow to open it on the other PC: Start > type "
+                       "cmd > right-click 'Command Prompt' > Run as administrator > paste > Enter.").pack(anchor="w")
+        def _block(label, text):
+            ttk.Label(w, text=label, padding=(12, 6, 12, 0),
+                      foreground="#5b21b6", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+            box = tk.Text(w, height=3, wrap="word", font=("Consolas", 9), padx=8, pady=6,
+                          relief="solid", borderwidth=1)
+            box.pack(fill="x", padx=12)
+            box.insert("1.0", text)
+            box.configure(state="disabled")
+            def copy():
+                self.clipboard_clear()
+                self.clipboard_append(text)
+                self.var_status.set("Copied the stale-PC fix command.")
+            ttk.Button(w, text="Copy this command", command=copy).pack(anchor="w", padx=12, pady=(4, 8))
+        _block("Command Prompt (recommended - Windows 10/11):", cmd_curl)
+        _block("PowerShell (fallback for older PCs):", cmd_ps)
+        ttk.Label(w, padding=(12, 2), foreground="#64748b", wraplength=730,
+                  text="Stale PCs right now are the ones shown STALE or '(old)' in the Agent column of this list. "
+                       "If a PC can't reach this one, check they're on the same office network and this app is open.").pack(anchor="w")
+        ttk.Button(w, text="Close", command=w.destroy).pack(side="right", padx=12, pady=8)
 
     def _fleet_diag_window(self):
         """Diagnose EVERY agent at once (Rakesh, 14 Dec: a diagnostics menu for all agents to find all issues in one
