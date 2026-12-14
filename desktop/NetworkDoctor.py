@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.67"
+VERSION = "8.68"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7304,7 +7304,12 @@ class App(tk.Tk):
             for dom, v in sites.most_common(15):
                 t.insert("end", "   %-34s %d visits\n" % (dom[:34], v), "mono")
         else:
-            t.insert("end", "   No browsing history recorded yet.\n", "mute")
+            # Say WHY it's empty and the one thing to turn on, instead of a dead end (Rakesh, 14 Dec: fix issues that
+            # make things hard for everyone). Browsing history needs the agent's history collection, which arrives
+            # with usage; website NAMES need the website firewall (DNS) on for exact per-site names.
+            t.insert("end", "   No browsing history on the IT PC yet. It is collected by each PC's agent and arrives "
+                            "with its usage data; for exact site names, turn on the website firewall in Setup > "
+                            "Website names & filtering. The live heaviest users are still shown below.\n", "mute")
         heaviest.sort(key=lambda x: -x[1])
         if heaviest:
             t.insert("end", "\nBusiest PCs by browsing (last 14 days)\n", "h")

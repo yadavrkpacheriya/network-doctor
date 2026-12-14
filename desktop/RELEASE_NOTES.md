@@ -1,3 +1,13 @@
+## Network Doctor 8.68
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Root cause: "no browsing history" now tells you what to do
+
+When Root cause has no office browsing history yet, it no longer dead-ends with "No browsing history recorded yet". It explains that history is collected by each PC's agent and arrives with its usage data, that exact site names need the website firewall turned on (Setup > Website names & filtering), and it still shows the live heaviest users below - so the page is always useful.
+
+---
+
 ## Network Doctor 8.67
 
 #### agent version 2.9.19   ·   mobile 1.84.3
