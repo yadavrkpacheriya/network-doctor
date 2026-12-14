@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.71"
+VERSION = "8.72"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -734,7 +734,8 @@ class App(tk.Tk):
         ttk.Button(bot, text="Forget offline devices", command=self.forget_offline).pack(side="left")
 
         self.nav = nd_tabs.SectionNav(self, on_change=self._tab_changed,
-                                      mode=self._settings().get("net_mode", "auto"), on_mode=self._net_mode_changed)
+                                      mode=self._settings().get("net_mode", "auto"), on_mode=self._net_mode_changed,
+                                      simple=bool(self._settings().get("simple_mode", False)))
         nd_tabs.install_wheel_router(self)      # one mouse-wheel handler for every scrolling page in the app
         nd_view.load(self._settings().get("view_modes"))
         self.nav.on_view = self._view_saved
@@ -4673,6 +4674,18 @@ class App(tk.Tk):
             target=self.reload_threats, args=(True,), daemon=True).start()).pack(side="left")
         self.var_threat = tk.StringVar(value="Threat lists: loading...")
         ttk.Label(top, textvariable=self.var_threat).pack(side="left", padx=10)
+        # Simple / Full menu (Rakesh, 14 Dec: the store copy should be compact). Simple hides the advanced IT tabs
+        # (Advanced Network, This PC & Wi-Fi, Firewall); Full shows everything. Takes effect on the next start.
+        viewc = nd_tabs.section_card(f, "App menu", "#0369a1")
+        self.var_simple = tk.BooleanVar(value=bool(self._settings().get("simple_mode", False)))
+
+        def _toggle_simple():
+            self._settings()["simple_mode"] = bool(self.var_simple.get())
+            self._save_settings()
+            from tkinter import messagebox
+            messagebox.showinfo(APP, "Saved. Close and reopen Network Doctor to apply the menu change.")
+        ttk.Checkbutton(viewc, text="Simple menu (hide Advanced Network, This PC & Wi-Fi and Firewall - best for a "
+                                    "basic user)", variable=self.var_simple, command=_toggle_simple).pack(anchor="w")
         rep = nd_tabs.section_card(f, "Daily report & learning", "#7c3aed")
         ttk.Button(rep, text="Daily report", command=self._daily_report_now).pack(side="left")
         ttk.Button(rep, text="Teach the brain", command=self._teach_brain).pack(side="left", padx=6)

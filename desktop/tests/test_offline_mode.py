@@ -41,6 +41,16 @@ class OnlinePages(unittest.TestCase):
         for key in T.OFFLINE_SECTIONS:
             self.assertIn(key, real, key + " is not a real section")
 
+    def test_simple_mode_hides_only_the_advanced_tabs(self):
+        # Rakesh, 14 Dec: the store copy hides Advanced Network, This PC & Wi-Fi and Firewall, nothing else.
+        real = {s[0] for s in T.SECTIONS}
+        for key in T.SIMPLE_HIDE_SECTIONS:
+            self.assertIn(key, real, key + " is not a real section")
+        self.assertEqual(T.SIMPLE_HIDE_SECTIONS, {"nettools_s", "pctools_s", "firewall_s"})
+        # core sections a basic user needs are NOT hidden
+        for keep in ("devices_s", "cameras_s", "computers_s", "alerts_s", "internet_s", "setup_s"):
+            self.assertNotIn(keep, T.SIMPLE_HIDE_SECTIONS)
+
 
 if __name__ == "__main__":
     unittest.main()

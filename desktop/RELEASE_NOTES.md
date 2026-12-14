@@ -1,3 +1,13 @@
+## Network Doctor 8.72
+
+#### agent version 2.9.19   ·   mobile 1.85.0
+
+### Simple menu for a basic user
+
+Setup > App menu has a **"Simple menu"** switch. On, it hides the advanced IT tabs most downloaders never need - **Advanced Network, This PC & Wi-Fi, and Firewall** - so the app is compact and easy to understand; the pages still exist, they're just off the top menu. Off (the default for IT), everything shows. One codebase, two faces - good for the store copy. Takes effect on the next start.
+
+---
+
 ## Network Doctor 8.71
 
 #### agent version 2.9.19   ·   mobile 1.85.0

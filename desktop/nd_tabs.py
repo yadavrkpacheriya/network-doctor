@@ -3499,14 +3499,20 @@ VIEW_CHOICES = ("Table", "List", "Table (all tabs)", "List (all tabs)")
 
 OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "alerts_s", "setup_s"]
 
+# SIMPLE MODE (the Play Store / Microsoft Store copy): advanced IT tabs that most downloaders never need are hidden
+# so the app is compact and easy to understand (Rakesh, 14 Dec). The PAGES still exist (nothing removed), they're
+# just not shown in the top menu; an IT user turns the full menu back on in Setup. One codebase, two faces.
+SIMPLE_HIDE_SECTIONS = {"nettools_s", "pctools_s", "firewall_s"}
+
 
 class SectionNav:
     """Two rows of coloured buttons (section, then its pages) above one page area. Pages are created up front
     (page(key) -> frame) and shown with select(key); on_change(key) runs after every switch."""
 
-    def __init__(self, master, on_change=None, mode="auto", on_mode=None):
+    def __init__(self, master, on_change=None, mode="auto", on_mode=None, simple=False):
         self.on_change = on_change
         self.on_mode = on_mode
+        self.simple = bool(simple)   # Store copy: hide advanced IT tabs (pages still built, just not in the menu)
         self.fam = TH.FAMILY
         modebar = tk.Frame(master, bg=TH.PANEL)
         modebar.pack(fill="x", padx=12, pady=(4, 0))
@@ -3537,8 +3543,14 @@ class SectionNav:
         self.sub_mark = {}
         self.sec_of, self.last = {}, {}
         self.cur, self.cur_sec = None, None
-        self._sec_order = [s[0] for s in SECTIONS]
+        self._sec_order = [s[0] for s in SECTIONS if not (self.simple and s[0] in SIMPLE_HIDE_SECTIONS)]
         for key, title, col, light, subs in SECTIONS:
+            # map every page to its section even for a hidden one, so a direct show_tab() still works; just don't
+            # draw the top-menu button for a hidden section in simple mode.
+            if self.simple and key in SIMPLE_HIDE_SECTIONS:
+                for p, t in subs:
+                    self.sec_of[p] = key
+                continue
             b = tk.Label(self.top, text=title, font=(self.fam, 10), fg=TH.TEXT, bg=TH.PANEL,
                          padx=11, pady=7, cursor="hand2")
             b.bind("<Button-1>", lambda e, k=key: self.select_section(k))
