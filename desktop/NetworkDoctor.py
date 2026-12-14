@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.57"
+VERSION = "8.58"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1102,7 +1102,8 @@ class App(tk.Tk):
                     # 1) likely-false -> close it (it isn't a real problem)
                     verdict = ""
                     try:
-                        verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"]).get("verdict", "")
+                        verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"],
+                                                  fleet=getattr(self, "_beacon_fleet", None)).get("verdict", "")
                     except Exception:  # noqa: BLE001
                         verdict = ""
                     # RULE (Rakesh, 11 Dec): "Fix all should fix it; only ask me when there is a data breach or
@@ -1181,7 +1182,8 @@ class App(tk.Tk):
             for x in open_alerts:
                 try:
                     r = AL.explain(x["text"], x.get("sev", "warning"), self.lip, self.gw, self.net)
-                    v = _PH.judge_alert(r.get("kind", ""), x.get("ip", ""), x["text"]).get("verdict", "")
+                    v = _PH.judge_alert(r.get("kind", ""), x.get("ip", ""), x["text"],
+                                        fleet=getattr(self, "_beacon_fleet", None)).get("verdict", "")
                 except Exception:  # noqa: BLE001
                     v = ""
                     r = {}
@@ -4817,8 +4819,36 @@ class App(tk.Tk):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _beacon_fleet_map(self, found):
+        """How many DISTINCT PCs phone home to each outside destination (and each /24), across every PC's findings.
+        A destination shared by many PCs is an office service (ERP/Tally cloud, AV/update CDN, Microsoft), not
+        malware - judge_alert uses this to clear the beacons the static IP lists can't name (Rakesh, 14 Dec)."""
+        import re as _re
+        by_ip, by_net = {}, {}
+        for a in found or []:
+            if (a.get("pc_kind") or a.get("kind") or "").lower() != "beacon":
+                continue
+            pc = (a.get("pc") or "").strip().lower()
+            if not pc:
+                continue
+            m = _re.search(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b",
+                           str(a.get("item") or a.get("text") or ""))
+            if not m:
+                continue
+            ip = m.group(1)
+            by_ip.setdefault(ip, set()).add(pc)
+            by_net.setdefault(ip.rsplit(".", 1)[0], set()).add(pc)
+        return {"ip": {k: len(v) for k, v in by_ip.items()},
+                "net": {k: len(v) for k, v in by_net.items()}}
+
     def _pchealth_alerts(self, found):
         self._pch_busy = False
+        # Cache the fleet beacon map so _record_alert_plain (new alerts) and _auto_close_false (the backlog) both
+        # judge a beacon with the same fleet context - a shared-service phone-home never becomes an open alert.
+        try:
+            self._beacon_fleet = self._beacon_fleet_map(found)
+        except Exception:  # noqa: BLE001
+            self._beacon_fleet = {}
         for a in found:
             # pass the kind + the text (which carries the specifics judge_alert reads: temp, power cuts, the IP, the
             # program) so a likely-false alarm is filtered out before it floods the alert list (Rakesh, 10 Dec).
@@ -8800,7 +8830,8 @@ class App(tk.Tk):
             if source == "PC health":
                 try:
                     import nd_pchealth as _PH
-                    v = _PH.judge_alert(kind, item, detail or text).get("verdict")
+                    v = _PH.judge_alert(kind, item, detail or text,
+                                        fleet=getattr(self, "_beacon_fleet", None)).get("verdict")
                     if v == "likely_false":
                         return                     # don't raise a known false alarm
                 except Exception:  # noqa: BLE001
@@ -11360,7 +11391,8 @@ class App(tk.Tk):
         for x in self.alert_log.recent(80):
             r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
             try:
-                verdict = _PHv.judge_alert(r["kind"], x.get("ip", ""), x["text"]).get("verdict", "check")
+                verdict = _PHv.judge_alert(r["kind"], x.get("ip", ""), x["text"],
+                                           fleet=getattr(self, "_beacon_fleet", None)).get("verdict", "check")
             except Exception:  # noqa: BLE001
                 verdict = "check"
             # the PC the alert is about (its text is "PCNAME: ...") and the one-press PC repair for its kind, so the

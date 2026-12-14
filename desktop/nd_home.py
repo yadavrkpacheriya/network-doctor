@@ -205,6 +205,20 @@ class HomeTab:
         fs = mon.feed_status() if mon else {}
         r = st.get("router_api") or {}
         out = []
+        # Big internet services FIRST (Rakesh, 14 Dec: WhatsApp/Instagram were down but the app said "everything is
+        # fine"). Read from the background service watch (nd_outage.ServiceWatch, run off the UI thread by the app) -
+        # never probe here. A service that is currently down shows red with its name; otherwise green.
+        sw = getattr(app, "_svcwatch_last", None)
+        if sw:
+            ev = sw.get("event") or {}
+            down = [str(x) for x in (ev.get("down") or []) if x]   # ServiceWatch.update returns a list of names
+            if down:
+                out.append((False, "Big internet services (WhatsApp, Gmail, etc.)",
+                            "%s %s down right now" % (", ".join(down), "is" if len(down) == 1 else "are"),
+                            "Web check", lambda: self._tool("speed")))
+            else:
+                out.append((True, "Big internet services (WhatsApp, Gmail, etc.)",
+                            "all the watched services are reachable", "Web check", lambda: self._tool("speed")))
         ident = r.get("ident", "")
         out.append((bool(r.get("user")) and "connected" in ident, "Router login",
                     ident or "not saved - needed for phone names, website names and applying changes",

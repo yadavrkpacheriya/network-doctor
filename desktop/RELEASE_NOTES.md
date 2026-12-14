@@ -1,3 +1,21 @@
+## Network Doctor 8.58
+
+#### agent version 2.9.18   ·   mobile 1.84.3
+
+### Recurring "phone-home" alerts clear themselves
+
+Beacon/phone-home alerts to the same outside address kept sitting open forever (e.g. the 72.154.7.x block flagged on 9 PCs, 2000+ times each). These were never malware - a real phone-home hits one PC, not the whole office. Now when the **same destination (or network block) is called by several office PCs with no suspicious program behind it**, the app recognises it as a shared service (the ERP/Tally cloud, an antivirus/Windows-update server, a business app's back-end) and clears it automatically - on the PC app and the phone. A real threat (a named virus, hidden/downloaded code, a high score, or one PC calling an obscure address) is still held for you.
+
+### Stale PCs recover on their own
+
+A PC that was ON and running the agent could still show **stale** if its reports couldn't reach the IT PC - usually because it couldn't resolve the IT PC's name (a workgroup with no DNS) or the IT PC's address had drifted. The agent now re-learns the IT PC's **address as well as the report key**, and if its known addresses don't answer it does a quick scan of the local network to find the IT PC and resume reporting - no reinstall needed.
+
+### Big internet services on the Home screen
+
+The Home checklist now shows a **"Big internet services"** line (WhatsApp, Gmail, and the rest the app already watches), so a WhatsApp/Instagram outage shows up as a real problem instead of "everything is fine".
+
+---
+
 ## Network Doctor 8.57
 
 #### agent version 2.9.17   ·   mobile 1.84.3

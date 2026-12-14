@@ -182,10 +182,29 @@ def rows_to_issues(rows, now=None, stale_days=STALE_DAYS):
             g["last"] = t
             g["detail"] = (r.get("detail") or "").strip()
             g["sev"] = (r.get("severity") or "warning").strip().lower()
+    # Fleet beacon map: how many DISTINCT PCs call each outside destination (and each /24). A destination shared by
+    # many PCs is an office service, not malware - judge_alert uses this to clear beacons the IP lists can't name
+    # (Rakesh, 14 Dec). Built once here over every PC's findings, then handed to each judge call.
+    import re as _re
+    fleet_ip, fleet_net = {}, {}
+    for g in by.values():
+        if (g.get("kind") or "").lower() != "beacon":
+            continue
+        pc = (g.get("pc") or "").strip().lower()
+        if not pc:
+            continue
+        m = _re.search(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b", str(g.get("item") or ""))
+        if not m:
+            continue
+        ip = m.group(1)
+        fleet_ip.setdefault(ip, set()).add(pc)
+        fleet_net.setdefault(ip.rsplit(".", 1)[0], set()).add(pc)
+    fleet = {"ip": {k: len(v) for k, v in fleet_ip.items()},
+             "net": {k: len(v) for k, v in fleet_net.items()}}
     out = []
     for g in by.values():
         title, what = _advice(g["kind"], g["item"], g["detail"])
-        j = judge_alert(g["kind"], g["item"], g["detail"])   # app decides: genuine / likely-false / check
+        j = judge_alert(g["kind"], g["item"], g["detail"], fleet=fleet)   # app decides: genuine / likely-false / check
         out.append(dict(g, title=title, what=what, verdict=j["verdict"], verdict_reason=j["reason"],
                         current=(now - g["last"]) <= stale_days * 86400))
     out.sort(key=lambda g: (not g["current"], SEV.get(g["sev"], 1), -g["last"]))
@@ -430,13 +449,19 @@ def mass_signature(kind, item):
     return (k + "|" + it) if it else k
 
 
-def judge_alert(kind, item, detail):
+def judge_alert(kind, item, detail, fleet=None):
     """Let the APP decide whether a PC-health alert is a GENUINE problem or a LIKELY FALSE alarm, and say WHY
     (Rakesh, 10 Dec: the app should check the real reason itself, not me). Returns:
         {"verdict": "genuine" | "likely_false" | "check", "reason": "<plain words>"}
     This encodes the real-world knowledge an engineer would apply - e.g. a warm NVMe SSD is normal, a clean power
     cut is not a PC crash - so an obviously-false alert is labelled instead of worrying the user. It is advisory:
-    it never hides the alert, it just tells the user how seriously to take it."""
+    it never hides the alert, it just tells the user how seriously to take it.
+
+    `fleet` is an optional dict {"ip": {<dest ip>: <#distinct PCs>}, "net": {<dest /24>: <#distinct PCs>}} built
+    once over ALL PCs' findings. A beacon destination that MANY office PCs call (Rakesh, 14 Dec: the same 72.154.7.x
+    phone-home sat open on 9 PCs for days, 2000+ times each) is a shared office service - the ERP/Tally cloud, the
+    AV/update CDN, Microsoft/Windows - not malware, which targets one victim at a time. The static IP lists can't
+    name every ISP/CDN, so this fleet signal is what finally clears those permanent-limbo beacons."""
     import re
     k = (kind or "").lower()
     d = (detail or "").lower()
@@ -541,6 +566,26 @@ def judge_alert(kind, item, detail):
             return {"verdict": "likely_false", "reason": "This address belongs to a major cloud / DNS provider "
                     "(Google, Microsoft, AWS, Cloudflare and the like) that every PC talks to normally - not a "
                     "phone-home. A real breach calls an obscure, random address."}
+        # FLEET SIGNAL: the SAME outside destination called by many office PCs is a shared service (the ERP/Tally
+        # cloud, an AV/update CDN, Microsoft/Windows), not malware - a real phone-home hits one victim, not the
+        # whole office (Rakesh, 14 Dec: 72.154.7.x beacons open on 9 PCs, 2000+ hits each, forever). This is the one
+        # thing the static IP lists can't cover - an unlisted ISP/CDN still clears once enough PCs share it. A
+        # program with real proof behind it (hidden/encoded code, a named family, high score) was already held above,
+        # so this only ever clears a BARE address-only beacon.
+        if (k == "beacon" or ("phone-home" in d and "keeps connecting" in d)) and fleet and not re.search(r"\.exe\b", blob.lower()):
+            ips = re.findall(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b", str(item or ""))
+            ip = ips[0] if ips else ""
+            if ip:
+                net = ip.rsplit(".", 1)[0]
+                by_ip = int((fleet.get("ip") or {}).get(ip, 0))
+                by_net = int((fleet.get("net") or {}).get(net, 0))
+                if by_ip >= 3 or by_net >= 4:
+                    many = by_ip if by_ip >= 3 else by_net
+                    where = "this address" if by_ip >= 3 else "this network block (%s.x)" % net
+                    return {"verdict": "likely_false", "reason": "%d office PCs call %s on the same rhythm. A "
+                            "real phone-home targets one victim, not the whole office - this is a shared service "
+                            "everyone's PC talks to (the ERP/Tally cloud, an antivirus/Windows update server, or a "
+                            "business app's back-end), not malware." % (many, where)}
         # A bare "steady phone-home to <IP>" BEACON to a HOSTING/cloud range, with no bad program behind it, is
         # normal background traffic (app back-ends, SaaS APIs, update mirrors) - not a covert phone-home, which goes
         # to a truly obscure address. 113 of these fired fleet-wide for ordinary hosted IPs (Rakesh, 11 Dec). Mark a

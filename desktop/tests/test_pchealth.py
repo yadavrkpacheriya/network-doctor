@@ -96,6 +96,27 @@ class JudgeAlert(unittest.TestCase):
     def test_beaconing_program_is_genuine(self):
         self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "calling out to the internet")["verdict"], "genuine")
 
+    def test_fleet_shared_beacon_is_a_false_alarm(self):
+        # Rakesh, 14 Dec: 9 PCs phoning home to 72.154.7.x sat open for days. Many PCs -> shared office service.
+        fleet = {"ip": {"72.154.7.100": 7}, "net": {"72.154.7": 9}}
+        j = PH.judge_alert("beacon", "72.154.7.100", "keeps connecting to the same outside address", fleet=fleet)
+        self.assertEqual(j["verdict"], "likely_false")
+        # one lone PC on an obscure address (not in any cloud/hosting list) is still a lead, not auto-cleared
+        lone = {"ip": {"198.51.100.7": 1}, "net": {"198.51.100": 1}}
+        self.assertNotEqual(PH.judge_alert("beacon", "198.51.100.7", "keeps connecting", fleet=lone)["verdict"], "likely_false")
+        # a program with proof behind it stays genuine even across the fleet
+        g = PH.judge_alert("beacon", "72.154.7.100", "find.exe calling out to the internet", fleet=fleet)
+        self.assertEqual(g["verdict"], "genuine")
+
+    def test_rows_to_issues_builds_the_fleet_map(self):
+        import time
+        now = time.time()
+        rows = [{"t": now - 60, "pc": p, "kind": "beacon", "severity": "warning",
+                 "item": "72.154.7.%d" % (100 + i), "detail": "keeps connecting to the same outside address"}
+                for i, p in enumerate(["SUMIT", "GOVIND", "PPC", "FANAIR", "PLANT-HEAD"])]
+        for g in PH.rows_to_issues(rows, now=now):
+            self.assertEqual(g["verdict"], "likely_false")   # 5 PCs on the 72.154.7 block -> environmental
+
     def test_issues_carry_the_verdict(self):
         import time
         now = time.time()

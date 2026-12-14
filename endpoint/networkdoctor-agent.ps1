@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.17"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.18"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3688,18 +3688,38 @@ function Http-Get-NoKey($url) {
         $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close(); return $txt
     } catch { return $null }
 }
-function Relearn-ReportConfig {
-    # SELF-HEAL a wrong report key/URL (Rakesh, 12 Dec: PCs are ON and the agent is RUNNING, but they show STALE -
-    # their reports are being refused). If the IT PC's app reset its report key (or the agent kept an old one), every
-    # POST 403s silently and the PC looks dead forever. When reports keep failing, re-fetch the one-file setup from
-    # the IT PC's LAN bootstrap endpoint (LAN-only, needs no key) and rewrite report.txt with the CURRENT url+key.
-    # Safe + idempotent: if the key is already right, nothing changes. Tries the known report URLs, then the hosts
-    # from the share path, so it works even if $RepUrls itself drifted.
+function Lan-ItHostCandidates {
+    # Hosts that might be the IT PC, best-first: the ones we already target, the share host, this subnet's gateway,
+    # then a short scan of our own /24 (Rakesh, 14 Dec: a running agent that cannot RESOLVE the IT PC's name - a
+    # workgroup with no DNS/WINS - stays stale forever; give it IPs to try, not just a name). The scan is bounded so
+    # it never hammers the LAN: only the low host range, one quick setup-cmd probe each, stop at the first that answers.
     $hosts = @()
     foreach ($u in $RepUrls) { if ($u -match '^https?://([^/:]+)') { $hosts += $Matches[1] } }
     try { if ($Central -match '\\\\([^\\]+)\\') { $hosts += $Matches[1] } } catch {}
-    $hosts = @($hosts | Where-Object { $_ } | Select-Object -Unique)
-    foreach ($hostname in $hosts) {
+    try {
+        $cfgip = (Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1)
+        if ($cfgip) {
+            $gw = [string]$cfgip.IPv4DefaultGateway.NextHop
+            if ($gw) { $hosts += $gw }
+            $me = ($cfgip.IPv4Address | Select-Object -First 1).IPAddress
+            if ($me -match '^(\d+\.\d+\.\d+)\.(\d+)$') {
+                $net = $Matches[1]
+                # the IT PC is a fixed low-numbered host on this network in this office; probe a small set, not all 254
+                foreach ($h in @(1,2,10,70,100,101,200,254)) { $hosts += ("$net.$h") }
+            }
+        }
+    } catch {}
+    return @($hosts | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Relearn-ReportConfig {
+    # SELF-HEAL a wrong report key OR a wrong/unreachable IT-PC address (Rakesh, 12-14 Dec: PCs are ON and the agent
+    # is RUNNING, but they show STALE - their reports go nowhere). Two failure modes are healed: (1) the IT PC reset
+    # its report key, so every POST 403s; (2) the agent's report URL points at a host it can no longer reach/resolve
+    # (name with no DNS, or the IT PC's IP moved). Re-fetch the one-file setup from the IT PC's LAN bootstrap endpoint
+    # (LAN-only, needs no key) over a best-first host list that now includes a bounded /24 scan, and adopt the live
+    # url+key whenever EITHER the key or the URL differs from what we have. Safe + idempotent.
+    foreach ($hostname in (Lan-ItHostCandidates)) {
         $body = Http-Get-NoKey ("http://" + $hostname + ":8787/api/setup-cmd")
         if (-not $body) { continue }
         # the enabler writes report.txt as: echo <urls> / echo <key>. Pull both back out.
@@ -3708,10 +3728,19 @@ function Relearn-ReportConfig {
             if ($ln -match 'report\.txt"\s+echo\s+(http://\S.*)$') { if (-not $urls) { $urls = $Matches[1].Trim() } }
             elseif ($ln -match 'report\.txt"\s+echo\s+([A-Za-z0-9_\-]{16,})\s*$') { if (-not $key) { $key = $Matches[1].Trim() } }
         }
-        if ($urls -and $key -and $key -ne $RepKey) {
+        if (-not ($urls -and $key)) { continue }
+        # If the IT PC answered by IP but its report.txt still names itself by HOSTNAME, add the IP form too so a PC
+        # that cannot resolve that name still has a reachable target (the whole reason it was stale).
+        $urlList = @(($urls -split '\s*,\s*') | Where-Object { $_ -match '^http://[A-Za-z0-9_.\-]+(:\d+)?$' })
+        if ($hostname -match '^\d+\.\d+\.\d+\.\d+$') {
+            $ipUrl = "http://${hostname}:8787"
+            if ($urlList -notcontains $ipUrl) { $urlList = @($ipUrl) + $urlList }
+        }
+        $urlsJoined = ($urlList -join ",")
+        if ($key -ne $RepKey -or $urlsJoined -ne ($RepUrls -join ",")) {
             try {
-                Set-Content -LiteralPath (Join-Path $DST "report.txt") -Value @($urls, $key) -Encoding ASCII
-                $script:RepUrls = @(($urls -split '\s*,\s*') | Where-Object { $_ -match '^http://[A-Za-z0-9_.\-]+(:\d+)?$' })
+                Set-Content -LiteralPath (Join-Path $DST "report.txt") -Value @($urlsJoined, $key) -Encoding ASCII
+                $script:RepUrls = $urlList
                 $script:RepKey = $key
                 $script:RepWait = 0; $script:RepGood = ""
                 return $true

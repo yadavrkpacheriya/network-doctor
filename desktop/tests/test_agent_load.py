@@ -511,11 +511,20 @@ class RelearnReportConfig(unittest.TestCase):
         self.assertIn("RepFails", sync)                         # counts consecutive failures
         self.assertIn("Relearn-ReportConfig", sync)             # and heals after a few
 
-    def test_relearn_rewrites_report_txt_only_when_key_differs(self):
+    def test_relearn_rewrites_report_txt_when_key_or_url_changed(self):
         fn = self.a[self.a.index("function Relearn-ReportConfig"):self.a.index("function Update-Over-Http")]
         self.assertIn('report.txt', fn)
-        self.assertIn("-ne $RepKey", fn)                        # idempotent: no-op when the key is already right
+        self.assertIn("-ne $RepKey", fn)                        # still heals a changed key
+        self.assertIn("-ne ($RepUrls -join", fn)                # AND a changed/unreachable IT-PC address (14 Dec)
         self.assertIn("Http-Get-NoKey", fn)                     # the bootstrap endpoint needs no key
+
+    def test_relearn_scans_the_lan_for_the_it_pc(self):
+        # Rakesh, 14 Dec: a workgroup PC that cannot RESOLVE the IT PC's name stayed stale forever. Relearn must try
+        # IP candidates on this subnet, not only the (unresolvable) hostname.
+        self.assertIn("function Lan-ItHostCandidates", self.a)
+        fn = self.a[self.a.index("function Lan-ItHostCandidates"):self.a.index("function Relearn-ReportConfig")]
+        self.assertIn("IPv4DefaultGateway", fn)                 # probes the gateway + this /24
+        self.assertIn('"$net.$h"', fn)                          # builds subnet IP candidates
 
 
 class OverloadWatch(unittest.TestCase):
