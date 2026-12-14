@@ -1,3 +1,19 @@
+## Network Doctor 8.66
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Loops and IP conflicts fix themselves - instantly, over the LAN, no internet
+
+A network loop now applies **permanent** protection the moment it's detected: the router turns on loop-protect on every port **and** switches the bridge to RSTP, so a looping port is shut down on sight and stays contained even across managed switches. An IP conflict binds the right device's address on the router so the clash can't come back.
+
+All of this is done **by talking to the router directly over the local network** - it never uses the internet, so the fixer still works even when the internet is down. The one thing it needs is the **router login saved** (Setup > Router login). When it isn't saved, the alert now says so plainly, instead of the problem quietly returning each day.
+
+### Why an "IP conflict" shows even though the IP is reserved
+
+A reservation only controls devices set to get their address **automatically**. A device with a **hand-typed static IP** ignores the reservation and sits on that address anyway - that's the conflict. The permanent fix (above) binds the correct device on the router and moves the other; the alert explains which device to switch back to automatic.
+
+---
+
 ## Network Doctor 8.65
 
 #### agent version 2.9.19   ·   mobile 1.84.3

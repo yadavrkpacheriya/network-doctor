@@ -43,6 +43,17 @@ class Recipes(unittest.TestCase):
         self.assertEqual(r["prio"], 1)
         self.assertEqual(r["app"][1], "rca")
 
+    def test_loop_auto_fix_is_permanent_and_lan_only(self):
+        # Rakesh, 14 Dec: fix loops permanently and without internet. The router auto-fix turns on loop-protect AND
+        # RSTP, and it is a 'router' action (applied over the LAN, no internet).
+        r = AL.explain("Network loop detected on ether2", "critical", "192.168.0.70", "192.168.0.1")
+        self.assertEqual(r["kind"], "loop")
+        auto = r["auto"][0]
+        self.assertEqual(auto["where"], "router")
+        self.assertIn("loop-protect=on", auto["cmd"])
+        self.assertIn("protocol-mode=rstp", auto["cmd"])     # permanent spanning-tree protection
+        self.assertIn("loop", AL.AUTO_SAFE)                   # so it auto-applies on sight
+
 
 class Log(unittest.TestCase):
     def test_dedupe_resolve_save_export(self):

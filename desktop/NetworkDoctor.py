@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.65"
+VERSION = "8.66"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8981,6 +8981,14 @@ class App(tk.Tk):
         pmac = T.priority_mac_for(T.tags_of(self.db), umacs)
         c = self.router_client(ask=False)
         if not c:
+            # The permanent fix (binding the IP on the router) is done over the LAN - no internet needed - but it
+            # needs the router login saved. Say so ON the alert so the user knows the one thing to set, instead of
+            # the clash returning every day with no explanation (Rakesh, 14 Dec: fix loops/conflicts immediately).
+            if not e.get("auto_note"):
+                e["auto_note"] = ("Ready to fix this on the router by itself (binds the IP so it can't clash again) - "
+                                  "add the router login in Setup > Router login and this fixes itself, no internet "
+                                  "needed.")
+                self._alerts_touched()
             return
         if not pmac:
             # No device tagged 'Default': instead of doing nothing (which let the clash return every day),

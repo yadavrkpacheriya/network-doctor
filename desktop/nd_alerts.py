@@ -542,7 +542,12 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "Check under desks for an extra small switch with two cables back to the wall.",
                      "Plug back in one cable at a time; managed switches: enable loop detection / BPDU guard "
                      "(Commands tab > your switch brand)."],
-                    auto=[("Turn on loop protection", "router", "/interface ethernet set [find] loop-protect=on",
+                    # PERMANENT loop protection, applied by the router itself over the LAN (no internet): turn on
+                    # loop-protect on every port AND switch the bridge to RSTP, so a looping port is shut down on
+                    # sight and stays contained even across managed switches (Rakesh, 14 Dec). Undo restores both.
+                    auto=[("Turn on loop protection (permanent)", "router",
+                           "/interface ethernet set [find] loop-protect=on; "
+                           ":do {/interface bridge set [find] protocol-mode=rstp} on-error={}",
                            "/interface ethernet set [find] loop-protect=off")])
 
     if "multicast" in low or "broadcast" in low:
