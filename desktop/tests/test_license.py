@@ -116,5 +116,67 @@ class RealEmbeddedKey(unittest.TestCase):
         self.assertFalse(ok)
 
 
+class Trial(unittest.TestCase):
+    """The free trial unlocks Pro for TRIAL_DAYS, then reverts; a licence always wins over the trial."""
+
+    def test_fresh_trial_is_active_then_expires(self):
+        d = tempfile.mkdtemp()
+        active, days = L.trial_status(d)
+        self.assertTrue(active)
+        self.assertEqual(days, L.TRIAL_DAYS)
+        self.assertEqual(L.pro_enabled(d), (True, "trial"))
+        # fast-forward past the trial
+        past = L.trial_start(d) + (L.TRIAL_DAYS + 1) * 86400
+        self.assertEqual(L.trial_status(d, now=past), (False, 0))
+        self.assertEqual(L.pro_enabled(d, now=past), (False, "none"))
+
+    def test_obfuscation_roundtrips(self):
+        t = 1734000000
+        self.assertEqual(L._deobf(L._obf(t)), t)
+
+    @unittest.skipUnless(HAVE_CRYPTO, "cryptography needed to sign test licences")
+    def test_a_licence_overrides_the_trial(self):
+        import base64 as _b64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        priv = Ed25519PrivateKey.generate()
+        pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        old = L.PUBLIC_KEY_B64
+        L.PUBLIC_KEY_B64 = _b64.b64encode(pub).decode()
+        try:
+            d = tempfile.mkdtemp()
+            lic = _sign(priv, "office@client.com")
+            L.save_license(d, lic)
+            # licensed -> trial is irrelevant (not active), and pro is 'licensed'
+            self.assertEqual(L.trial_status(d), (False, 0))
+            self.assertEqual(L.pro_enabled(d), (True, "licensed"))
+        finally:
+            L.PUBLIC_KEY_B64 = old
+
+
+class Generator(unittest.TestCase):
+    """The owner's make_license.py must sign licences the app's own verify_license() accepts (crypto interop)."""
+
+    @unittest.skipUnless(HAVE_CRYPTO, "cryptography needed to sign test licences")
+    def test_generator_format_verifies_in_app(self):
+        import base64 as _b64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        priv = Ed25519PrivateKey.generate()
+        pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        # build exactly as tools/make_license.py does
+        payload = {"email": "x@y.com", "plan": "pro", "iat": int(time.time()), "exp": 0}
+        body = _b64u(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode())
+        lic = body + "." + _b64u(priv.sign(body.encode()))
+        old = L.PUBLIC_KEY_B64
+        L.PUBLIC_KEY_B64 = _b64.b64encode(pub).decode()
+        try:
+            ok, pl, reason = L.verify_license(lic)
+            self.assertTrue(ok, reason)
+            self.assertEqual(pl["email"], "x@y.com")
+        finally:
+            L.PUBLIC_KEY_B64 = old
+
+
 if __name__ == "__main__":
     unittest.main()

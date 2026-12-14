@@ -204,3 +204,81 @@ def clear_license(data_dir: str):
         os.remove(license_path(data_dir))
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Free trial: Pro features work for TRIAL_DAYS from first run, then revert to
+# free unless a licence is pasted. So a buyer can evaluate the full app before
+# paying. The trial start is recorded once; a licence always wins over it.
+# ---------------------------------------------------------------------------
+TRIAL_DAYS = 14
+
+
+def _trial_path(data_dir: str) -> str:
+    return os.path.join(data_dir, "pro", "trial.txt")
+
+
+def _obf(ts: int) -> str:
+    # Light obfuscation so the trial file is not a plain editable date (a determined user can still reset it;
+    # the trial is a convenience, not a hard lock - the real gate is the signed licence). XOR + base64url.
+    raw = str(int(ts)).encode("ascii")
+    key = b"ND-trial-v1"
+    out = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))
+    return base64.urlsafe_b64encode(out).decode("ascii").rstrip("=")
+
+
+def _deobf(s: str):
+    try:
+        pad = "=" * (-len(s) % 4)
+        out = base64.urlsafe_b64decode(s + pad)
+        key = b"ND-trial-v1"
+        raw = bytes(b ^ key[i % len(key)] for i, b in enumerate(out))
+        return int(raw.decode("ascii"))
+    except Exception:
+        return 0
+
+
+def trial_start(data_dir: str) -> int:
+    """The trial's start epoch, creating it on first call. Never raises; returns 0 only if it can't be stored."""
+    p = _trial_path(data_dir)
+    try:
+        if os.path.exists(p):
+            with open(p, "r", encoding="ascii") as f:
+                ts = _deobf(f.read().strip())
+            if ts > 0:
+                return ts
+        now = int(time.time())
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="ascii") as f:
+            f.write(_obf(now))
+        os.replace(tmp, p)
+        return now
+    except Exception:
+        return 0
+
+
+def trial_status(data_dir: str, now: float = None):
+    """(active, days_left). active True while the trial still has time AND no licence is present. days_left is a
+    whole number, 0 when the trial has run out. A licence makes the trial irrelevant (active False, days_left 0)."""
+    now = time.time() if now is None else now
+    ok, _ = is_licensed(data_dir)
+    if ok:
+        return False, 0           # licensed: no trial needed
+    start = trial_start(data_dir)
+    if not start:
+        return False, 0
+    end = start + TRIAL_DAYS * 86400
+    if now >= end:
+        return False, 0
+    return True, max(0, int((end - now) / 86400) + 1)
+
+
+def pro_enabled(data_dir: str, now: float = None):
+    """Is Pro available right now - either licensed OR inside the free trial? (reason: 'licensed' / 'trial' /
+    'none'). This is the single gate the app checks instead of is_licensed, so the trial unlocks Pro too."""
+    ok, _ = is_licensed(data_dir)
+    if ok:
+        return True, "licensed"
+    active, _days = trial_status(data_dir, now)
+    return (True, "trial") if active else (False, "none")

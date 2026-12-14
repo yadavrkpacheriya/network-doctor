@@ -21,3 +21,6 @@ data/
 *.7z
 *.dmg
 *.deb
+
+# owner's licence signing key - NEVER commit
+tools/.license_key

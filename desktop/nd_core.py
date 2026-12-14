@@ -128,6 +128,11 @@ def _pro_enabled():
         ok, _info = nd_license.is_licensed(DATA_DIR)
         if ok:
             return True
+        # Free trial: Pro features work for the first TRIAL_DAYS so a buyer can evaluate the full app before
+        # paying, then it reverts to free until they paste a licence (Rakesh, 14 Dec: sell Pro).
+        active, _days = nd_license.trial_status(DATA_DIR)
+        if active:
+            return True
     except Exception:
         pass
     try:   # owner activation: the app owner unlocked Pro on his own build by signing in with his email

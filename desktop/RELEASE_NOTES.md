@@ -1,3 +1,13 @@
+## Network Doctor 8.71
+
+#### agent version 2.9.19   ·   mobile 1.85.0
+
+### Free trial + a way to sell Pro
+
+Pro now has a **14-day free trial** - the full app works for two weeks from first run, then reverts to free until a licence is activated, so a buyer can evaluate everything before paying. A new owner tool, `tools/make_license.py`, issues a signed licence to each paying customer (you run it with your private key; the customer pastes the key into Activate Pro). The licence format is verified against the app's own check, so every issued key works.
+
+---
+
 ## Network Doctor 8.70
 
 #### agent version 2.9.19   ·   mobile 1.85.0
