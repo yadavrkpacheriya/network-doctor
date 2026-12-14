@@ -194,8 +194,17 @@ class DesktopTroubleshoot(unittest.TestCase):
         self.log = AL.AlertLog(os.path.join(d, "alerts.json"))
         self.queued = []
         test = self
+        # The window is a real Toplevel, so on a machine with real Tk (the Windows CI) its parent must be a real
+        # widget; a plain object only works with the headless tkinter stub.
+        import tkinter as tk
+        real = "tkstub" not in (getattr(tk, "__file__", "") or "")
+        self.root = None
+        if real:
+            self.root = tk.Tk()
+            self.root.withdraw()
+        base = tk.Frame if real else object
 
-        class App:
+        class App(base):
             lip, gw, net, devices = "192.168.0.2", "192.168.0.1", "192.168.0.0/24", []
             alert_log = self.log
 
@@ -207,11 +216,18 @@ class DesktopTroubleshoot(unittest.TestCase):
                 return True
 
             def __getattr__(self, n):
+                if n.startswith("__"):
+                    raise AttributeError(n)
                 return lambda *a, **k: None
-        self.app = App()
+        self.app = App(self.root) if real else App()
 
     def tearDown(self):
         self.T.messagebox.showinfo, self.T.messagebox.showerror = self._orig
+        if self.root is not None:
+            try:
+                self.root.destroy()
+            except Exception:  # noqa: BLE001
+                pass
 
     def test_window_offers_and_runs_the_pc_repair(self):
         x = self.log.add("warning", _pc_alert("disk_space", "C:", "8% free"), "PC health")
