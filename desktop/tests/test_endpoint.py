@@ -414,3 +414,25 @@ def test_last_scan_empty_when_no_scan(tmp_path):
         f"time,pc,kind,severity,item,detail\n{ts},HR,disk_space,warning,C:,low\n", "utf-8")
     assert EP.last_scan(str(tmp_path), "HR", now=now) == {}
     assert EP.last_scan(str(tmp_path), "NOBODY", now=now) == {}
+
+
+def test_scan_actions_is_pc_wise_and_compact(tmp_path):
+    # Rakesh, 14 Dec: show a PC-wise list of every file the deep scan deleted / quarantined.
+    import nd_endpoint as EP, time
+    now = time.time()
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    (tmp_path / "health-RAHUL-ACCOUNTS.csv").write_text(
+        "time,pc,kind,severity,item,detail\n"
+        f'{ts},RAHUL-ACCOUNTS,deleted,critical,"find.exe  (C:\\ProgramData\\BoltDownloader\\find.exe)",'
+        '"deleted - known malware family (a copy is in quarantine so it can be undone)"\n', "utf-8")
+    (tmp_path / "health-STORE.csv").write_text(
+        "time,pc,kind,severity,item,detail\n"
+        f'{ts},STORE,quarantined,warning,"weird.exe  (C:\\Users\\x\\AppData\\weird.exe)",'
+        '"quarantined (not deleted, recoverable) - an unsigned program. Keep or remove it from the list."\n', "utf-8")
+    res = EP.scan_actions(str(tmp_path), now=now)
+    by_pc = {g["pc"]: g for g in res}
+    assert by_pc["RAHUL-ACCOUNTS"]["deleted"][0]["name"] == "find.exe"
+    assert "BoltDownloader" in by_pc["RAHUL-ACCOUNTS"]["deleted"][0]["path"]
+    assert by_pc["STORE"]["quarantined"][0]["name"] == "weird.exe"
+    # the reason is trimmed of the parenthetical tail so the row stays short
+    assert "a copy is in quarantine" not in by_pc["RAHUL-ACCOUNTS"]["deleted"][0]["reason"]

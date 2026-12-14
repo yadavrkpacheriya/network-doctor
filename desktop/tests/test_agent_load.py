@@ -527,6 +527,39 @@ class RelearnReportConfig(unittest.TestCase):
         self.assertIn('"$net.$h"', fn)                          # builds subnet IP candidates
 
 
+class DeepScanDrives(unittest.TestCase):
+    """Rakesh, 14 Dec: deep scan should walk every drive, DELETE confirmed malware, QUARANTINE the suspicious and
+    the corrupted, and report PC-wise. Delete is confirmed-malware only; everything else is recoverable."""
+    def setUp(self):
+        self.a = read(AGENT)
+
+    def test_drive_scan_exists_and_runs_in_fullscan(self):
+        self.assertIn("function Deep-Scan-Drives", self.a)
+        full = self.a[self.a.index("function Run-FullScan"):]
+        self.assertIn("Deep-Scan-Drives", full[:full.index("\nfunction ", 1)] if "\nfunction " in full[1:] else full)
+
+    def test_confirmed_malware_is_deleted_suspicious_is_quarantined(self):
+        fn = self.a[self.a.index("function Scan-File-Verdict"):self.a.index("function Deep-Scan-Drives")]
+        self.assertIn('action = "delete"', fn)                  # confirmed family / brain-bad -> delete
+        self.assertIn('action = "quarantine"', fn)              # unsigned-in-hide-folder / double-ext / corrupted
+        self.assertIn("double extension", fn)                   # invoice.pdf.exe trick
+        # corrupted DATA files are quarantined, NEVER deleted (user's choice, 14 Dec)
+        drv = self.a[self.a.index("function Deep-Scan-Drives"):self.a.index("function Lower-Priority")]
+        self.assertIn("Quarantine-File", drv)
+        self.assertIn('Health-Row "deleted"', drv)
+        self.assertIn('Health-Row "quarantined"', drv)
+
+    def test_delete_keeps_an_undoable_backup(self):
+        drv = self.a[self.a.index("function Deep-Scan-Drives"):self.a.index("function Lower-Priority")]
+        # even a delete goes through Quarantine-File first, so it can be undone
+        self.assertIn("Quarantine-File $f.FullName", drv)
+
+    def test_depth_switch_smart_vs_every_file(self):
+        self.assertIn('Want "fullscan-deep"', self.a)
+        self.assertIn('$script:ScanDepth = "deep"', self.a)
+        self.assertIn('$script:ScanDepth = "smart"', self.a)
+
+
 class OverloadWatch(unittest.TestCase):
     """Rakesh, 12 Dec: PCs hang at 100% CPU/RAM/disk but it never reaches the list. A fast 60s watch raises a
     sustained-high-load alert that delivers even while the PC is busy."""

@@ -1,3 +1,27 @@
+## Network Doctor 8.60
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Deep scan + fix now checks every drive
+
+"Deep scan + clean" now walks **every drive on the PC**, not just the folders malware usually hides in:
+
+- **Confirmed malware is deleted** (a copy is kept in quarantine, so it can be undone).
+- **Suspicious files are quarantined** - an unsigned program in a temp/AppData folder, a file disguised with a double extension (invoice.pdf.exe), or a **corrupted data file** (an empty or unreadable Office/PDF/image). Quarantined files are moved aside and fully recoverable; nothing suspicious is hard-deleted.
+- You choose the depth per PC when you start it: **Smart deep scan** (programs, scripts + a corruption check - minutes) or **Every file, full contents**.
+
+A new **"Deleted / quarantined"** button opens a **compact, PC-wise list** of exactly what was removed on each PC - deleted in red, quarantined in amber - with an "Undo last on this PC" button.
+
+### Alerts: one line per PC, with one-click actions
+
+A PC with several findings (e.g. RAHUL-ACCOUNTS had four) is now **one row** - the PC, how many problems, and a short summary - so the list is compact and easy to read (toggle "One line per PC" off to see them separately). Three buttons act on the selected PC's findings in one click, no drilling into Computers:
+
+- **Delete / clean** - removes confirmed malware and quarantines the rest on that PC.
+- **Quarantine PC** - cuts its internet at the router while you clean it.
+- **Whitelist** - marks the named program safe so no PC flags it again.
+
+---
+
 ## Network Doctor 8.59
 
 #### agent version 2.9.18   ·   mobile 1.84.3

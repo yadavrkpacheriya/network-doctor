@@ -2328,6 +2328,11 @@ class AlertsTab:
         e = ttk.Entry(top, textvariable=self.var_q, width=18)
         e.pack(side="left", padx=4)
         e.bind("<KeyRelease>", lambda ev: self.refresh())
+        # One line per PC (Rakesh, 14 Dec: RAHUL-ACCOUNTS had 4 separate findings - merge them into one row so a
+        # PC's problems are seen and fixed at a glance). Default ON so the list is compact.
+        self.var_group = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="One line per PC", variable=self.var_group,
+                        command=self.refresh).pack(side="left", padx=(10, 0))
         ttk.Button(top, text="Export to Excel (CSV)", command=lambda: self.export("csv")).pack(side="right")
         self.var_auto = tk.BooleanVar(value=app._settings().get("auto_fix", True))
 
@@ -2343,6 +2348,11 @@ class AlertsTab:
         act = ttk.Frame(parent, padding=(0, 6, 0, 0))
         act.pack(fill="x", side="bottom")
         ttk.Button(act, text="Troubleshoot", style="Big.TButton", command=self.troubleshoot).pack(side="left")
+        # Fast one-click actions on the selected row(s) (Rakesh, 14 Dec: delete / quarantine / whitelist right here
+        # so fixing is quick - no drilling into Computers). Each works on every alert behind a grouped row.
+        ttk.Button(act, text="Delete / clean", command=lambda: self.act_selected("delete")).pack(side="left", padx=(10, 0))
+        ttk.Button(act, text="Quarantine PC", command=lambda: self.act_selected("quarantine")).pack(side="left", padx=6)
+        ttk.Button(act, text="Whitelist", command=lambda: self.act_selected("whitelist")).pack(side="left")
         ttk.Button(act, text="Mark fixed", command=lambda: self.mark("fixed")).pack(side="left", padx=6)
         ttk.Button(act, text="Re-open", command=lambda: self.mark("open")).pack(side="left")
         ttk.Button(act, text="Copy", command=self.copy).pack(side="left", padx=6)
@@ -2424,9 +2434,15 @@ class AlertsTab:
         # real freeze as the alert log grew; the newest open alerts are first after the sort, so cap the render
         # and show a note if more exist (Rakesh, 24 Nov: PC app stops responding).
         CAP = 300
+        self.groups = {}        # iid -> [member alerts] for a grouped row (empty/absent = a plain single row)
+        if self.var_group.get():
+            xs = self._group_by_pc(xs)
         total = len(xs)
         for x in xs[:CAP]:
+            members = x.get("_members")                      # a grouped row carries its member alerts
             dev = (names.get(x.get("ip")) or "-") + (f"  {x['ip']}" if x.get("ip") else "")
+            if members:
+                dev = x.get("_pc") or dev
             # a tree row id must be unique; older logs can hold two alerts with the same id (both created in
             # the same millisecond), so suffix any repeat here. x["id"] itself is untouched, so set_status works.
             iid = x["id"]
@@ -2440,6 +2456,8 @@ class AlertsTab:
                               x.get("status", "")),
                       tags=("fixed",) if x.get("status") == "fixed" else (f"p{x['prio']}",))
             self.rows[iid] = x
+            if members:
+                self.groups[iid] = members
         for i in sel:
             if tv.exists(i):
                 tv.selection_add(i)
@@ -2453,8 +2471,77 @@ class AlertsTab:
                          f"P2 today: {sum(x['prio'] == 2 for x in real)}{more}  |  "
                          "the same alert within an hour is counted, not repeated")
 
+    def _group_by_pc(self, xs):
+        """Collapse the OPEN alerts that belong to one PC into a single row (Rakesh, 14 Dec: RAHUL-ACCOUNTS showed 4
+        separate findings). The row shows the PC, how many problems, and a short combined summary; its member alerts
+        ride along in '_members' so the action buttons and troubleshoot can act on every one of them. Alerts with no
+        PC name (network-wide, router, etc.) and already-fixed ones are left as their own rows."""
+        groups, singles = {}, []
+        for x in xs:
+            pc = ""
+            try:
+                pc = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
+            except Exception:  # noqa: BLE001
+                pc = ""
+            if not pc or x.get("status") != "open":
+                singles.append(x)
+                continue
+            groups.setdefault(pc.upper(), []).append(x)
+        out = []
+        for pc, members in groups.items():
+            if len(members) == 1:
+                out.append(members[0])
+                continue
+            members.sort(key=lambda m: (m["prio"], -m["last"]))
+            head = members[0]
+            # a compact one-line summary: the short problem phrase of each member, de-duplicated
+            phrases = []
+            for m in members:
+                t = (m.get("text") or "")
+                t = t.split(":", 1)[1].strip() if ":" in t else t
+                t = t.split(" - ")[0].split("  (")[0].strip()
+                if t and t not in phrases:
+                    phrases.append(t)
+            summary = "%s: %d problems - %s" % (pc, len(members), "; ".join(phrases[:4]) + ("; ..." if len(phrases) > 4 else ""))
+            row = dict(head)
+            row["text"] = summary
+            row["fix"] = "Use Delete / Quarantine / Whitelist below, or Troubleshoot - it acts on all %d." % len(members)
+            row["count"] = sum(m.get("count", 1) for m in members)
+            row["prio"] = min(m["prio"] for m in members)
+            row["last"] = max(m["last"] for m in members)
+            row["_members"] = members
+            row["_pc"] = pc
+            out.append(row)
+        out.extend(singles)
+        out.sort(key=lambda x: (x.get("status") != "open", -x["last"], x["prio"]))
+        return out
+
     def selected(self):
         return [self.rows[i] for i in self.tv.selection() if i in self.rows]
+
+    def _selected_alerts(self):
+        """The real alerts behind the selected rows - a grouped row expands to all its members."""
+        out, seen = [], set()
+        for i in self.tv.selection():
+            x = self.rows.get(i)
+            if not x:
+                continue
+            members = self.groups.get(i) or [x]
+            for m in members:
+                if id(m) not in seen:
+                    seen.add(id(m))
+                    out.append(m)
+        return out
+
+    def act_selected(self, action):
+        """Delete/clean, Quarantine, or Whitelist the selected alert(s) in one click, per PC (Rakesh, 14 Dec)."""
+        alerts = self._selected_alerts()
+        if not alerts:
+            from tkinter import messagebox
+            messagebox.showinfo("Network Doctor", "Pick one or more alerts first.")
+            return
+        self.app.alerts_quick_action(action, alerts)
+        self.refresh()
 
     def mark(self, status):
         sel = self.selected()
@@ -2497,6 +2584,10 @@ class AlertsTab:
         if not x:
             messagebox.showinfo(APP, "Select an alert first.")
             return
+        # A grouped (one-line-per-PC) row is a synthetic summary - troubleshoot the first real member instead, so the
+        # flow reads a genuine alert, not the "N problems - ..." summary text (Rakesh, 14 Dec).
+        if x.get("_members"):
+            x = x["_members"][0]
         # If the fixer brain ALREADY solved this, show the FIX RESULT, not a fresh troubleshoot flow that looks
         # like another alert (Rakesh, 10 Dec: clicking Fix on a solved issue should open the fix result).
         af = str(x.get("autofix") or "")

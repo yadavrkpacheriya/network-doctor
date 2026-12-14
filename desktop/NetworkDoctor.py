@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.59"
+VERSION = "8.60"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1638,6 +1638,8 @@ class App(tk.Tk):
                    command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(12, 4))
         ttk.Button(top, text="Deep scan + clean",
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Deleted / quarantined",
+                   command=self._scan_actions_window).pack(side="left", padx=(0, 4))
         # group: view
         ttk.Button(top, text="Disk health",
                    command=self._disk_health_window).pack(side="left", padx=(8, 4))
@@ -2090,6 +2092,75 @@ class App(tk.Tk):
             return AL.pc_repair(x.get("text", ""), kind, self._ISSUE_FIX, x.get("pc", ""), known or None)
         except Exception:  # noqa: BLE001 - an odd alert just gets no button
             return None
+
+    def alerts_quick_action(self, action, alerts):
+        """One-click Delete / Quarantine / Whitelist from the Alerts list, per PC (Rakesh, 14 Dec: merge a PC's
+        findings and act on all of them fast). 'alerts' is the real alerts behind the selected rows (a grouped PC
+        row expands to all its members). Groups by PC, confirms, queues the right agent job once per PC, and
+        resolves the handled alerts so the list clears."""
+        from tkinter import messagebox
+        import re as _re
+        by_pc = {}
+        for x in alerts:
+            try:
+                pc = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
+            except Exception:  # noqa: BLE001
+                pc = ""
+            by_pc.setdefault(pc or "", []).append(x)
+        pcs = [p for p in by_pc if p]
+        if not pcs:
+            messagebox.showinfo(APP, "These alerts aren't tied to a specific PC, so Delete/Quarantine/Whitelist "
+                                "don't apply. Use Troubleshoot instead.")
+            return
+        share = self._settings().get("endpoint_dir") or ""
+        done = 0
+        if action == "delete":
+            if not messagebox.askyesno(APP, "Clean %d PC(s) now?\n\n%s\n\nThe agent removes confirmed malware "
+                                       "(deleted, with a quarantine backup so it's undoable) and quarantines anything "
+                                       "suspicious. Safe business programs are left alone." % (len(pcs), ", ".join(pcs))):
+                return
+            for pc in pcs:
+                if self._livepcs_fix_one(pc, "fix-security", "Security clean"):
+                    done += 1
+                    self.alert_log.set_status({a["id"] for a in by_pc[pc]}, "acknowledged")
+            self.alert_log.save()
+            self._alerts_touched()
+            messagebox.showinfo(APP, "Security clean queued on %d PC(s). It runs within ~1 min; the findings will "
+                                "clear as the agent reports what it removed." % done)
+        elif action == "quarantine":
+            if not messagebox.askyesno(APP, "Quarantine %d PC(s) at the router now?\n\n%s\n\nThis cuts their internet "
+                                       "(local network still works so you can clean them). Undo any time from "
+                                       "Security. Continue?" % (len(pcs), ", ".join(pcs))):
+                return
+            for pc in pcs:
+                self._livepcs_quarantine(pc)
+                done += 1
+            # quarantine is a containment action, not a fix - leave the alerts open until the PC is cleaned
+        elif action == "whitelist":
+            # Whitelist the specific program(s) named in the selected alerts, so no PC flags them again.
+            import nd_threatbrain as TBRAIN
+            sigs = set()
+            for x in alerts:
+                m = _re.search(r"([A-Za-z0-9_.\-]+\.exe)", x.get("text") or "")
+                if m:
+                    sigs.add(m.group(1).lower())
+            if not sigs:
+                messagebox.showinfo(APP, "Could not tell which program to whitelist from these alerts (no program "
+                                    "name in them). Open one in Troubleshoot to mark it safe.")
+                return
+            if not messagebox.askyesno(APP, "Whitelist %d program(s) so they're never flagged again?\n\n%s\n\nOnly do "
+                                       "this for programs you know are safe." % (len(sigs), ", ".join(sorted(sigs)))):
+                return
+            for sig in sigs:
+                if TBRAIN.mark_safe(share, sig):
+                    done += 1
+            # clear every selected alert that names a whitelisted program
+            ids = {a["id"] for a in alerts if any(s in (a.get("text") or "").lower() for s in sigs)}
+            self.alert_log.set_status(ids, "acknowledged")
+            self.alert_log.save()
+            self._alerts_touched()
+            messagebox.showinfo(APP, "Whitelisted %d program(s). The office brain is updated and every agent picks "
+                                "it up, so they won't be flagged again." % done)
 
     def _troubleshoot_pc_repair(self, rep):
         """Troubleshoot's 'Fix on <PC>' button: queue that agent repair for that one PC (same path, warnings and
@@ -2693,6 +2764,74 @@ class App(tk.Tk):
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
 
+    def _scan_actions_window(self):
+        """A compact, PC-wise list of everything the deep scan deleted or quarantined across the fleet (Rakesh,
+        14 Dec: "show me all PCs and their files deleted/quarantined, pc wise, compact"). One top row per PC, its
+        files underneath. Quarantined files can be restored; deleted ones kept a quarantine backup, so 'Undo on PC'
+        restores the most recent on that PC. Read-only list + a per-PC undo button."""
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+        try:
+            data = EP.scan_actions(folder)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read the scan results: %s" % e)
+            return
+        w = tk.Toplevel(self)
+        w.title("%s - Deleted & quarantined files (by PC)" % APP)
+        w.geometry("980x620")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="What the deep scan removed on each PC. Deleted = confirmed malware (a backup is kept, so it "
+                       "can be undone). Quarantined = suspicious or corrupted, moved aside and recoverable.").pack(anchor="w")
+        if not data:
+            ttk.Label(w, padding=(10, 20), text="Nothing has been deleted or quarantined yet. Run 'Deep scan + "
+                      "clean' on a PC (or all PCs) and the results will appear here.").pack(anchor="w")
+            return
+        cols = ("what", "file", "path", "reason", "when")
+        tv = ttk.Treeview(w, columns=cols, show="tree headings", height=22)
+        tv.heading("#0", text="PC")
+        tv.column("#0", width=170)
+        for c, h, wd in (("what", "Action", 90), ("file", "File", 160), ("path", "Location", 300),
+                         ("reason", "Why", 240), ("when", "When", 90)):
+            tv.heading(c, text=h)
+            tv.column(c, width=wd)
+        tv.tag_configure("del", foreground="#b91c1c")
+        tv.tag_configure("quar", foreground="#b45309")
+        tv.tag_configure("pc", background="#f1f5f9")
+        for g in data:
+            nd = len(g["deleted"])
+            nq = len(g["quarantined"])
+            parent = tv.insert("", "end", text=g["pc"], open=True,
+                               values=("%d deleted, %d quarantined" % (nd, nq), "", "", "", ""), tags=("pc",))
+            for r in g["deleted"]:
+                tv.insert(parent, "end", text="", tags=("del",),
+                          values=("Deleted", r["name"], r["path"], r["reason"], r["when"]))
+            for r in g["quarantined"]:
+                tv.insert(parent, "end", text="", tags=("quar",),
+                          values=("Quarantined", r["name"], r["path"], r["reason"], r["when"]))
+        tv.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+        bar = ttk.Frame(w, padding=(10, 0, 10, 10))
+        bar.pack(fill="x")
+
+        def undo_pc():
+            sel = tv.selection()
+            if not sel:
+                messagebox.showinfo(APP, "Select a PC row first.")
+                return
+            node = sel[0]
+            pc = tv.item(node, "text") or tv.item(tv.parent(node), "text")
+            if not pc:
+                return
+            if not messagebox.askyesno(APP, "Restore the most recent removed file on %s?\n\nThis puts the last "
+                                       "quarantined/deleted file back where it was. Run it again to restore the "
+                                       "one before that." % pc):
+                return
+            if self._livepcs_fix_one(pc, "undo-clean", "Undo last clean"):
+                messagebox.showinfo(APP, "Undo queued on %s - it restores the last removed file within ~1 min." % pc)
+        ttk.Button(bar, text="Undo last on this PC", command=undo_pc).pack(side="left")
+        ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self._scan_actions_window())).pack(side="left", padx=6)
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+
     def _disk_health_window(self):
         """Every PC's disk health in one table, worst first, so worn disks can be replaced in one batch
         (Rakesh, 11 Dec). SSD health % = 100 - life used; physical wear is NOT software-fixable - a Replace row
@@ -2761,16 +2900,44 @@ class App(tk.Tk):
     def _livepcs_scan_one(self, pc, what):
         from tkinter import messagebox
         label = "Quick scan" if what == "quickscan" else "Full scan"
-        if what == "fullscan" and not messagebox.askyesno(
-                APP, "Run a FULL deep scan on %s?\n\nIt can take several minutes but runs at lowest "
-                "priority. Use Quick scan for a fast check." % pc):
-            return
+        if what == "fullscan":
+            what = self._ask_scan_depth(pc)
+            if not what:
+                return
         try:
             self.queue_agent_want(pc, what, True)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not queue the scan: %s" % e)
             return
         messagebox.showinfo(APP, "%s queued for %s. It runs within ~5 minutes; results appear here." % (label, pc))
+
+    def _ask_scan_depth(self, who):
+        """Ask Smart vs Every-file for a deep scan (Rakesh, 14 Dec: let me pick depth per PC). Returns the agent job
+        name ('fullscan' = smart, 'fullscan-deep' = every file) or '' if cancelled."""
+        import tkinter as tk
+        from tkinter import ttk
+        dlg = tk.Toplevel(self)
+        dlg.title("%s - Deep scan + clean" % APP)
+        dlg.transient(self)
+        dlg.grab_set()
+        ttk.Label(dlg, padding=(14, 12), justify="left",
+                  text="Deep scan + clean on %s\n\nIt deletes confirmed malware (with an undoable backup) and "
+                       "quarantines anything suspicious or corrupted. Runs at lowest priority so the user isn't "
+                       "slowed.\n\nChoose how deep to scan:" % who).pack(anchor="w")
+        choice = {"v": ""}
+
+        def pick(v):
+            choice["v"] = v
+            dlg.destroy()
+        bf = ttk.Frame(dlg, padding=(14, 0, 14, 12))
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Smart deep scan (recommended)\nprograms, scripts + corruption check - minutes",
+                   command=lambda: pick("fullscan")).pack(fill="x", pady=3)
+        ttk.Button(bf, text="Every file, full contents\nreads every file on every drive - can take long",
+                   command=lambda: pick("fullscan-deep")).pack(fill="x", pady=3)
+        ttk.Button(bf, text="Cancel", command=dlg.destroy).pack(fill="x", pady=(8, 0))
+        self.wait_window(dlg)
+        return choice["v"]
 
     # The fix buttons (2.4.0). Each queues a safe repair job the agent runs as SYSTEM, per PC or for ALL.
     _FIX_WARN = {
@@ -3042,10 +3209,8 @@ class App(tk.Tk):
         from tkinter import messagebox
         label = "Quick scan" if what == "quickscan" else "Full scan"
         if what == "fullscan":
-            if not messagebox.askyesno(APP, "Run a FULL deep scan on every PC?\n\n"
-                                       "It checks every file and folder and can take several minutes per PC. "
-                                       "It runs at lowest priority so it will not slow anyone down, but use "
-                                       "Quick scan for day-to-day checks.\n\nStart the full scan on all PCs?"):
+            what = self._ask_scan_depth("every PC")
+            if not what:
                 return
         n = 0
         try:

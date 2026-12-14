@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.18"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.19"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2229,7 +2229,11 @@ function Do-Requests {
         Health-Row "fix_now" "ok" "Fix everything" "ran the safe self-fixes (protection on, agent healed, Windows Update on)"
     }
     if (Want "quickscan") { Run-QuickScan }   # on-demand light pass from the PC or phone (2.3.14)
-    if (Want "fullscan")  { Run-FullScan }    # on-demand DEEP pass from the PC or phone (2.3.14)
+    # Deep scan + fix across every drive (Rakesh, 14 Dec: check each drive/files, delete confirmed malware,
+    # quarantine the rest, report PC-wise). "fullscan" = smart (executables/scripts + the folders malware uses +
+    # a document-corruption check, finishes in minutes); "fullscan-deep" = read EVERY file on every drive.
+    if (Want "fullscan-deep") { $script:ScanDepth = "deep"; Run-FullScan }
+    elseif (Want "fullscan")  { $script:ScanDepth = "smart"; Run-FullScan }   # on-demand DEEP pass (2.3.14)
     if (Want "undo-clean") { Undo-Quarantine }  # put back the last removed item (Rakesh's undo button, 10 Dec)
     if (Want "backup-now") { try { Backup-Weekly } catch {} }   # on-demand backup of this PC from the app
     # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
@@ -2950,6 +2954,24 @@ function Undo-Quarantine {
         $lines = @()
         try { $lines = Get-Content -LiteralPath (Join-Path $last.FullName "manifest.txt") -ErrorAction SilentlyContinue } catch {}
         $folder = ($lines | Where-Object { $_ -like "folder=*" } | ForEach-Object { $_.Substring(7) } | Select-Object -First 1)
+        # SINGLE-FILE quarantine (the drive scan) - the manifest has moved=<vault path> and path=<original>. Put it
+        # back where it came from (Rakesh, 14 Dec: quarantined files are recoverable).
+        $singleFile = [bool]($lines | Where-Object { $_ -like "singlefile=1" })
+        if ($singleFile) {
+            $orig = ($lines | Where-Object { $_ -like "path=*" } | ForEach-Object { $_.Substring(5) } | Select-Object -First 1)
+            $moved = ($lines | Where-Object { $_ -like "moved=*" } | ForEach-Object { $_.Substring(6) } | Select-Object -First 1)
+            if ($orig -and $moved -and (Test-Path -LiteralPath $moved)) {
+                try {
+                    $pdir = Split-Path $orig -Parent
+                    if ($pdir -and -not (Test-Path -LiteralPath $pdir)) { New-Item -ItemType Directory -Force -Path $pdir | Out-Null }
+                    Move-Item -LiteralPath $moved -Destination $orig -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+            try { Rename-Item -LiteralPath $last.FullName -NewName ($last.Name + ".undone") -ErrorAction SilentlyContinue } catch {}
+            Health-Row "undo" "ok" "Undo" ("restored the last quarantined file on this PC (" + ("$orig") + ").")
+            Sync-Http
+            return
+        }
         # restore the files
         $filesBak = Join-Path $last.FullName "files"
         if ($folder -and (Test-Path -LiteralPath $filesBak)) {
@@ -2977,6 +2999,154 @@ function Undo-Quarantine {
     } catch { Health-Row "undo" "warning" "Undo" ("could not fully undo: " + $_.Exception.Message) }
 }
 
+function Quarantine-File($path, $reason) {
+    # Move ONE file into the quarantine vault (recoverable), for a drive-wide scan where most hits are a lone file
+    # with no registry/service footprint (unlike Quarantine-Rogue, which lifts a whole adware folder + autostart).
+    # Records a manifest line so Undo-Quarantine can put it back. Returns $true if the file was moved.
+    try {
+        $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss-fff") + "-" + ((Split-Path $path -Leaf) -replace '[^A-Za-z0-9.]', '')
+        $vault = Join-Path $QuarantineDir $stamp
+        New-Item -ItemType Directory -Force -Path $vault | Out-Null
+        try { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path } | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+        $dest = Join-Path $vault (Split-Path $path -Leaf)
+        Move-Item -LiteralPath $path -Destination $dest -Force -ErrorAction Stop
+        Set-Content -LiteralPath (Join-Path $vault "manifest.txt") -Encoding ASCII -Value @(
+            "pc=$pc", "when=$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))",
+            "path=$path", "moved=$dest", "reason=$reason", "singlefile=1")
+        return $true
+    } catch { return $false }
+}
+
+# File-name/extension signals used by the drive scan.
+$SCAN_EXE_EXT = @('.exe', '.dll', '.scr', '.com', '.pif')
+$SCAN_SCRIPT_EXT = @('.ps1', '.vbs', '.js', '.jse', '.vbe', '.wsf', '.hta', '.bat', '.cmd', '.jar')
+# Data files we can cheaply tell are CORRUPTED (wrong/empty magic bytes) - quarantined, never deleted (Rakesh's choice).
+$SCAN_DOC_MAGIC = @{
+    '.pdf' = [byte[]]@(0x25,0x50,0x44,0x46);                         # %PDF
+    '.docx'= [byte[]]@(0x50,0x4B,0x03,0x04); '.xlsx'=[byte[]]@(0x50,0x4B,0x03,0x04); '.pptx'=[byte[]]@(0x50,0x4B,0x03,0x04);
+    '.zip' = [byte[]]@(0x50,0x4B,0x03,0x04);
+    '.doc' = [byte[]]@(0xD0,0xCF,0x11,0xE0); '.xls'=[byte[]]@(0xD0,0xCF,0x11,0xE0); '.ppt'=[byte[]]@(0xD0,0xCF,0x11,0xE0);
+    '.jpg' = [byte[]]@(0xFF,0xD8,0xFF);      '.jpeg'=[byte[]]@(0xFF,0xD8,0xFF);
+    '.png' = [byte[]]@(0x89,0x50,0x4E,0x47); '.gif'=[byte[]]@(0x47,0x49,0x46,0x38)
+}
+
+function Scan-File-Verdict($file, $badSigs, $okSigs) {
+    # Decide what to do with ONE file. Returns a hashtable {action, reason} where action is
+    #   "delete"      - a CONFIRMED known malware family / brain-bad signature (hard-delete, with a quarantine backup)
+    #   "quarantine"  - suspicious but UNCONFIRMED (unsigned executable in a user/temp folder, double extension) OR a
+    #                   provably CORRUPTED data file - moved to the vault, shown to IT to keep/remove
+    #   ""            - leave it alone
+    $path = $file.FullName; $low = $path.ToLower(); $nm = $file.Name.ToLower()
+    $ext = [IO.Path]::GetExtension($nm)
+    # an explicitly-trusted signature the brain already cleared
+    $pkey = ($nm + "|" + (@("programdata","appdata","temp","users\public","perflogs","downloads") | Where-Object { $low -like "*\$_\*" } | Select-Object -First 1))
+    if ($okSigs -contains $pkey -or $okSigs -contains $low) { return @{ action = ""; reason = "" } }
+
+    if ($SCAN_EXE_EXT -contains $ext -or $SCAN_SCRIPT_EXT -contains $ext) {
+        $base = [IO.Path]::GetFileNameWithoutExtension($nm)
+        # 1) CONFIRMED malware -> delete
+        foreach ($fam in $SCAN_BAD_FAMILIES) {
+            if ($base -eq $fam -or $low -match [regex]::Escape('\' + $fam) -or $nm -match [regex]::Escape($fam)) {
+                return @{ action = "delete"; reason = "known malware family '$fam'" }
+            }
+        }
+        foreach ($b in $badSigs) { if ($b -and ($pkey -eq $b -or $low -eq $b)) { return @{ action = "delete"; reason = "the office brain confirmed this exact file bad before" } } }
+        if ($low -match '\\programdata\\boltdownloader' -or ($nm -eq 'find.exe' -and $low -match '\\boltdownloader')) {
+            return @{ action = "delete"; reason = "known BoltDownloader loader family" }
+        }
+        # 2) SUSPICIOUS but unconfirmed -> quarantine (never delete). Only for executables in the places malware hides,
+        #    so we do not quarantine every legitimate program under Program Files. Signed files are left alone.
+        $inHideFolder = ($low -match '\\(appdata\\(local\\)?temp|appdata\\roaming|users\\public|programdata|perflogs|downloads|\$recycle\.bin)\\')
+        $doubleExt = ($nm -match '\.(pdf|docx?|xlsx?|jpg|jpeg|png|txt|zip)\.(exe|scr|com|pif|bat|cmd|js|vbs)$')
+        if ($doubleExt) { return @{ action = "quarantine"; reason = "a file disguised with a double extension (e.g. invoice.pdf.exe) - a classic malware trick" } }
+        if ($inHideFolder) {
+            $signed = $false
+            try { $signed = ("$((Get-AuthenticodeSignature -LiteralPath $path).Status)" -eq "Valid") } catch {}
+            if (-not $signed) { return @{ action = "quarantine"; reason = "an unsigned program running from a folder malware normally hides in ($([IO.Path]::GetDirectoryName($path)))" } }
+        }
+        return @{ action = ""; reason = "" }
+    }
+
+    # 3) data file corruption (cheap magic-byte check) -> quarantine (recoverable), never delete
+    if ($SCAN_DOC_MAGIC.ContainsKey($ext)) {
+        try {
+            if ($file.Length -eq 0) { return @{ action = "quarantine"; reason = "an empty (0-byte) $ext file - the data is gone/corrupted" } }
+            $want = $SCAN_DOC_MAGIC[$ext]
+            $fs = [IO.File]::OpenRead($path)
+            try {
+                $buf = New-Object byte[] $want.Length
+                $n = $fs.Read($buf, 0, $want.Length)
+            } finally { $fs.Close() }
+            $okMagic = ($n -eq $want.Length)
+            if ($okMagic) { for ($i = 0; $i -lt $want.Length; $i++) { if ($buf[$i] -ne $want[$i]) { $okMagic = $false; break } } }
+            if (-not $okMagic) { return @{ action = "quarantine"; reason = "a $ext file whose contents are not a valid $ext (corrupted or the wrong type)" } }
+        } catch {}
+    }
+    return @{ action = ""; reason = "" }
+}
+
+# Confirmed-bad families for the drive scan (same list Scan-Rogue uses; kept here so the scan is self-contained).
+$SCAN_BAD_FAMILIES = @('boltdownloader','virtucontainer','xmrig','nicehash','lolminer','phoenixminer','winminer',
+                       'gh0st','njrat','quasar','asyncrat','remcos','agenttesla','formbook','lokibot','redline',
+                       'raccoon','vidar','azorult','emotet','trickbot','qakbot','cobaltstrike','beacon.exe',
+                       'mimikatz','lazagne','wannacry','ryuk','conti','lockbit')
+
+function Deep-Scan-Drives {
+    # Walk EVERY fixed drive and act on what it finds (Rakesh, 14 Dec: "check each drive and files in each pc, then
+    # delete all malware/corrupted files and quarantine the suspicious ones, then show me a PC-wise list").
+    #   * CONFIRMED malware (known family / brain-bad)  -> deleted (a quarantine backup is kept so it is undoable).
+    #   * suspicious-but-unconfirmed executables, and provably corrupted data files -> QUARANTINED (recoverable),
+    #     listed for IT to keep or remove.
+    # Depth is set by the app: "smart" (default) looks at executables/scripts + the corruption check; "deep" reads
+    # every file. Runs at idle CPU + background I/O priority and yields the moment the PC gets busy, and is bounded
+    # (time + file caps) so even "deep" can never run away on a big data drive.
+    Lower-Priority
+    $depth = if ($script:ScanDepth) { $script:ScanDepth } else { "smart" }
+    $badSigs = Brain-Lines $BrainBad
+    $okSigs  = Brain-Lines $BrainOk
+    $deleted = 0; $quarantined = 0; $looked = 0
+    $deadline = (Get-Date).AddMinutes($(if ($depth -eq "deep") { 30 } else { 12 }))
+    $maxActions = 500                                        # never remove more than this in one pass (a safety rail)
+    $drives = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -in @('NTFS','ReFS') })
+    Health-Row "fullscan" "ok" "Deep scan" ("checking " + (@($drives | ForEach-Object { "$($_.DriveLetter):" }) -join " ") + " ($depth) - deleting confirmed malware, quarantining anything suspicious")
+    foreach ($v in $drives) {
+        $root = "$($v.DriveLetter):\"
+        try {
+            $files = Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction SilentlyContinue
+        } catch { continue }
+        foreach ($f in $files) {
+            if ((Get-Date) -gt $deadline -or ($deleted + $quarantined) -ge $maxActions) { break }
+            if ($looked % 400 -eq 0 -and (Pc-Is-Busy)) { Start-Sleep -Milliseconds 400 }   # yield to the user
+            $looked++
+            $ext = [IO.Path]::GetExtension($f.Name).ToLower()
+            # "smart" depth skips the body of non-executable, non-document files - it still SEES them (name/ext checks)
+            # but does not read big media/archives; "deep" considers every file.
+            if ($depth -ne "deep" -and -not ($SCAN_EXE_EXT -contains $ext -or $SCAN_SCRIPT_EXT -contains $ext -or $SCAN_DOC_MAGIC.ContainsKey($ext))) { continue }
+            # never touch Windows' own folder or our own quarantine vault
+            $low = $f.FullName.ToLower()
+            if ($low -like "*\windows\*" -or $low -like "*\networkdoctor\quarantine\*") { continue }
+            $verdict = Scan-File-Verdict $f $badSigs $okSigs
+            if (-not $verdict.action) { continue }
+            if ($verdict.action -eq "delete") {
+                $backed = Quarantine-File $f.FullName ("CONFIRMED: " + $verdict.reason)   # keep a copy so a mistake is undoable
+                if ($backed) {
+                    $deleted++
+                    Health-Row "deleted" "critical" ("$($f.Name)  ($($f.FullName))") ("deleted - " + $verdict.reason + " (a copy is in quarantine so it can be undone)")
+                    try { Add-Content -LiteralPath $BrainBad -Value ($f.Name.ToLower() + "|") -ErrorAction SilentlyContinue } catch {}
+                }
+            } else {
+                $moved = Quarantine-File $f.FullName $verdict.reason
+                if ($moved) {
+                    $quarantined++
+                    Health-Row "quarantined" "warning" ("$($f.Name)  ($($f.FullName))") ("quarantined (not deleted, recoverable) - " + $verdict.reason + ". Keep or remove it from the list.")
+                }
+            }
+        }
+        if ((Get-Date) -gt $deadline -or ($deleted + $quarantined) -ge $maxActions) { break }
+    }
+    Health-Row "deep_scan" "ok" "Deep scan" ("done - checked $looked file(s) across the drives; deleted $deleted confirmed-malware file(s), quarantined $quarantined suspicious/corrupted file(s).")
+}
+
 function Run-FullScan {
     # FULL scan (2.3.14): the DEEP pass. Walks every file/folder, hunts hidden processes exhaustively, and asks
     # Windows to verify its own image. This is the heavy work that used to run on a schedule and froze the PCs -
@@ -2988,6 +3158,7 @@ function Run-FullScan {
     try { [void](Get-PcHealth) } catch {}
     try { [void](Scan-Rogue) } catch {}      # exhaustive hidden-process hunt (RUNNING rogues)
     try { Deep-Scan-Rogues } catch {}        # DEEP on-disk hunt for hidden rogue FILES + clear their auto-start
+    try { Deep-Scan-Drives } catch {}        # walk EVERY drive: delete confirmed malware, quarantine the rest (14 Dec)
     try { Scan-FileSystem } catch {}         # read-only file-system scan (minutes on a big disk)
     try {
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {

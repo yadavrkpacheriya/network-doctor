@@ -1374,7 +1374,7 @@ def last_scan(folder, pc, now=None):
     kind = latest.get("kind")
     label = {"quickscan": "Quick scan", "fullscan": "Deep scan", "deep_scan": "Deep scan"}.get(kind, kind)
     # things the scan removed/flagged within ~15 min around this scan (auto_removed = cleaned, rogue = found)
-    fixed, found = [], []
+    fixed, found, deleted, quarantined = [], [], [], []
     for r in rows:
         if abs(r["t"] - t0) > 15 * 60:
             continue
@@ -1382,12 +1382,52 @@ def last_scan(folder, pc, now=None):
         d = (r.get("item") or "") + (" - " + r.get("detail", "") if r.get("detail") else "")
         if k == "auto_removed":
             fixed.append(d.strip(" -"))
+        elif k == "deleted":                                # drive scan hard-deleted a confirmed-malware file
+            deleted.append(d.strip(" -"))
+        elif k == "quarantined":                            # drive scan quarantined a suspicious / corrupted file
+            quarantined.append(d.strip(" -"))
         elif k in ("rogue_program", "ransomware", "fileless", "bad_parent", "beacon"):
             found.append(d.strip(" -"))
     # the scan's own closing line (…"done - deep scan complete" / "no hidden rogue…found")
     status = latest.get("detail", "") or latest.get("item", "")
     return {"when": latest.get("when", ""), "kind": label, "status": status,
-            "found": found[:12], "fixed": fixed[:12]}
+            "found": found[:12], "fixed": fixed[:12],
+            "deleted": deleted[:20], "quarantined": quarantined[:20]}
+
+
+def scan_actions(folder, since_days=14, now=None):
+    """A COMPACT, PC-wise list of everything the deep scan deleted or quarantined across the whole fleet (Rakesh,
+    14 Dec: "show me a list of all PCs and their files that were deleted and quarantined - pc wise, compact and
+    easy to understand"). Returns [{pc, deleted:[{name, path, reason, when}], quarantined:[...]}], PCs with the
+    most actions first, only PCs that had any. Read-only; never raises."""
+    import re as _re
+    rows = []
+    try:
+        rows = read_health(folder, since_days=since_days, now=now)
+    except Exception:  # noqa: BLE001
+        return []
+    by_pc = {}
+    for r in rows:
+        k = r.get("kind") or ""
+        if k not in ("deleted", "quarantined"):
+            continue
+        pc = (r.get("pc") or "").strip().upper()
+        if not pc:
+            continue
+        item = (r.get("item") or "").strip()
+        detail = (r.get("detail") or "").strip()
+        # item is "<name>  (<full path>)"; split the two so the list can show a short name + a tidy path
+        name, path = item, ""
+        m = _re.match(r"^(.*?)\s*\((.+)\)\s*$", item)
+        if m:
+            name, path = m.group(1).strip(), m.group(2).strip()
+        # trim the agent's parenthetical tail from the reason so the row stays short
+        reason = _re.split(r"\s*\(a copy is in quarantine|\.\s*Keep or remove", detail)[0].strip(" -.")
+        rec = {"name": name, "path": path, "reason": reason, "when": r.get("when", "")}
+        g = by_pc.setdefault(pc, {"pc": pc, "deleted": [], "quarantined": []})
+        g[k].append(rec)
+    out = sorted(by_pc.values(), key=lambda g: -(len(g["deleted"]) + len(g["quarantined"])))
+    return out
 
 
 def contained_pcs(folder, since_days=3, now=None, rows=None):
