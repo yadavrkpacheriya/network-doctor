@@ -541,6 +541,29 @@ class DeviceWindow(tk.Toplevel):
 # ==========================================================================
 # main window
 # ==========================================================================
+PAUSED_REASON = "monitoring paused by IT (open the PC and press Resume monitoring)"
+
+
+def stale_reasons(down_rows, ping_reasons, is_paused):
+    """WHY each stale PC is silent, for the "not reporting" line. A PC whose monitoring IT paused stops reporting
+    on purpose, so it says so instead of "agent isn't reporting (restart it)" / "off"; every other PC keeps the
+    off-thread ping verdict (agent stopped vs PC off). Pure: is_paused(pc) -> bool. Never raises."""
+    out = {}
+    for r in down_rows or []:
+        pc = r.get("pc")
+        if not pc:
+            continue
+        try:
+            paused = bool(is_paused(pc))
+        except Exception:  # noqa: BLE001
+            paused = False
+        if paused:
+            out[pc] = PAUSED_REASON
+        elif (ping_reasons or {}).get(pc):
+            out[pc] = ping_reasons[pc]
+    return out
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1780,12 +1803,19 @@ class App(tk.Tk):
             agent = r.get("agent", "") or "?"
             if r.get("agent_old"):
                 agent += " (old)"
+            fresh = r.get("fresh", "?")
+            if r.get("stale"):
+                try:
+                    if self._agent_paused(r["pc"]):
+                        fresh += " (paused by IT)"   # silent on purpose - not a dead agent or a PC that's off
+                except Exception:  # noqa: BLE001
+                    pass
             na, nc = r.get("nalerts", 0), r.get("ncrit", 0)
             alerts = ("%d (%d crit)" % (na, nc)) if nc else (str(na) if na else "-")
             tv.insert("", "end", iid=r["pc"], text=r["pc"],
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), r.get("disk_status") or "-",
-                              r.get("eth") or "-", agent, r.get("fresh", "?"), alerts, state),
+                              r.get("eth") or "-", agent, fresh, alerts, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
@@ -1851,13 +1881,15 @@ class App(tk.Tk):
             # stopped/blocked (needs a restart/firewall check); not reachable -> it's off or asleep.
             down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
             if down_pcs:
-                reasons = getattr(self, "_stale_reason", {}) or {}
+                reasons = stale_reasons(down_pcs, getattr(self, "_stale_reason", {}) or {}, self._agent_paused)
                 pnames = ", ".join(("%s%s" % (r.get("pc") or "?",
                                               (" - " + reasons[r.get("pc")]) if reasons.get(r.get("pc")) else ""))
                                    for r in down_pcs[:10])
                 parts.append("%d PC(s) not reporting: %s" % (len(down_pcs), pnames))
-                # refresh the reachability classification in the background for next time (never on the UI thread)
-                self._queue_stale_classify([(r.get("pc"), r.get("ip")) for r in down_pcs if r.get("ip")])
+                # refresh the reachability classification in the background for next time (never on the UI thread).
+                # A PC IT paused is not pinged: its silence is expected and its reason is already known.
+                self._queue_stale_classify([(r.get("pc"), r.get("ip")) for r in down_pcs
+                                            if r.get("ip") and reasons.get(r.get("pc")) != PAUSED_REASON])
             lbl = getattr(self, "_disc_lbl", None)
             if not lbl:
                 return

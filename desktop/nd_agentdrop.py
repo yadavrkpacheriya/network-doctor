@@ -8,7 +8,7 @@ so instead the agent now ALSO posts the same files to the port the phone app alr
 
 What is accepted - and nothing else:
   * only from the LAN, only with the report key written into the setup file;
-  * only the report files the agent writes: pc-<PC>.json and conn-/leak-/auth-/key-/health-<PC>-<yyyymm>.csv;
+  * only the report files the agent writes: pc-/usage-/prog-<PC>.json and conn-/leak-/auth-/key-/health-<PC>-<yyyymm>.csv;
   * a .json must be a JSON object and is replaced whole; a .csv only ever grows, in order (the sender states
     the offset it is continuing from - a repeated or out-of-order piece is refused and the sender is told the
     real size, so an interrupted upload resumes exactly where it stopped and never duplicates a line);
@@ -28,9 +28,10 @@ NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|prog|conn|leak|auth|
 # this office. They are monitoring records, so they are stored straight in the owner-only private subfolder.
 SHOT = re.compile(r"^shot-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.jpg$")
 PRIVATE = ("histlog", "activity", "screennames")
+JSON_KINDS = ("pc", "usage", "prog")   # replaced whole; every other report kind only grows
 MAX_SHOTS = 4000                    # a rolling store: the oldest screenshots go first beyond this
 MAX_PIECE = 512 * 1024              # one request
-MAX_JSON = 256 * 1024
+MAX_JSON = 512 * 1024               # = one piece: usage-<PC>.json carries up to 500 history rows (agent 2.9.14+)
 MAX_CSV = 64 * 1024 * 1024          # one month of one PC is a few MB; 64 MB is a runaway sender
 MAX_FILES = 1500
 _LOCK = threading.Lock()
@@ -44,8 +45,12 @@ def valid_name(name):
         return False
     if m.group(1) in ("activity", "screennames") and m.group(2) != "csv":
         return False
-    # The .json names are pc-*.json and usage-*.json (full replace); everything else is a .csv (append-only).
-    return (m.group(1) in ("pc", "usage")) == (m.group(2) == "json")
+    # The .json names are pc-*.json, usage-*.json and prog-*.json (full replace); everything else is a .csv/.txt
+    # (append-only). prog-*.json (Fix my PC progress) was REFUSED here since 7.43 while the agent kept sending it:
+    # the refusal carries no "size", so the agent's Sync-Http counted it as "the app is unreachable", abandoned the
+    # whole pass at that file (report-/usage- after it were never sent) and backed off ~5 min every time - on every
+    # PC that had run Fix my PC in the last 35 days (Rakesh, 14 Dec: "still many devices are showing stale").
+    return (m.group(1) in JSON_KINDS) == (m.group(2) == "json")
 
 
 def is_private(name):
@@ -116,7 +121,10 @@ def accept(folder, name, offset, replace, body):
                     data = json.loads(body.decode("utf-8-sig"))
                 except (ValueError, UnicodeDecodeError):
                     return 400, {"error": "not a report", "size": size}
-                if not isinstance(data, dict) or not data.get("hostname"):
+                # pc-*.json names its PC as "hostname"; usage-/prog-*.json as "pc" (the agent has always written
+                # them so) - requiring "hostname" of those silently threw every usage file away.
+                kind = name.split("-", 1)[0]
+                if not isinstance(data, dict) or not (data.get("hostname") or (kind != "pc" and data.get("pc"))):
                     return 400, {"error": "not a report", "size": size}
                 tmp = path + ".tmp"
                 with open(tmp, "wb") as f:

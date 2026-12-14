@@ -761,6 +761,51 @@ def _uptime_days(last_boot):
         return ""
 
 
+# Every file an agent delivers that proves it is ALIVE, for the Live PCs freshness. Rakesh, 14 Dec: "still many
+# devices are showing stale". Since agent 2.9.0 the details file (pc-*.json) is rewritten only every ~600 loop
+# ticks - nominally 30 min, but each tick also does real work, so in practice it drifts past the 1 h STALE line;
+# conn-*.csv grows only while the PC has an internet connection open (a contained / LAN-only PC writes none) and
+# health-*.csv only when there is a problem. The one file every running agent sends EVERY MINUTE, straight to the
+# IT PC over HTTP, is its day timeline (activity-<PC>-<yyyymmdd>.csv, stored in private/) - it was not in this
+# list, so a perfectly healthy reporting PC went STALE. It is now, together with the screenshots' sibling logs
+# and the text reports. The file times are the IT PC's own receive times, so a wrong clock on a PC never matters.
+FRESHNESS_PATTERNS = ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
+                      "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv", "activity-*.csv",
+                      "screennames-*.csv", "report-*.txt", "NetworkDoctor-*.txt")
+
+
+def newest_report_times(folder, names):
+    """{PC NAME: newest mtime} over EVERY copy of every report file of each known PC name, in every reports folder
+    (and its private/ subfolder). Unlike _files (one copy per name, the LARGEST .csv), this takes the newest copy:
+    a big old copy in the shared folder must not hide the fresh one delivered over HTTP. Report file names are
+    <kind>-<PCNAME>[-...].ext and PC names can contain '-', so each file is matched against the known names,
+    longest first (RAHUL-ACCOUNTS wins over RAHUL). Never raises."""
+    names_by_len = sorted({str(n).upper() for n in names if n}, key=len, reverse=True)
+    newest = {}
+    if not names_by_len:
+        return newest
+    for d in _dirs(folder):
+        for pat in FRESHNESS_PATTERNS:
+            try:
+                paths = glob.glob(os.path.join(d, pat))
+            except Exception:  # noqa: BLE001
+                continue
+            for path in paths:
+                base = os.path.basename(path)
+                after = base.split("-", 1)[1].upper() if "-" in base else base.upper()
+                pc = next((nm for nm in names_by_len if after.startswith(nm + "-") or after.startswith(nm + ".")),
+                          None)
+                if not pc:
+                    continue
+                try:
+                    m = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if pc not in newest or m > newest[pc]:
+                    newest[pc] = m
+    return newest
+
+
 def live_pcs(folder, now=None):
     """One row per agent PC for the Live PCs menu: everything the agents reported, merged. Pulls the pc-*.json
     (version, OS, CPU/RAM, uptime), the freshest health severity, whether it is currently contained, and how
@@ -830,21 +875,7 @@ def live_pcs(folder, now=None):
     # (Rakesh, 10 Dec: "many PCs are live but showing stalled"). Use the most recent file so "live" means live.
     # Match each report file to a known PC name (names can contain hyphens, e.g. RAHUL-ACCOUNTS, so parsing the
     # filename is unreliable - test the known names instead, longest first so RAHUL-ACCOUNTS wins over RAHUL).
-    names_by_len = sorted(rows.keys(), key=len, reverse=True)
-    newest = {}
-    for pat in ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
-                "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv"):
-        for path in _files(folder, pat):
-            base = os.path.basename(path)
-            after = base.split("-", 1)[1].upper() if "-" in base else base.upper()
-            pc = next((nm for nm in names_by_len if after.startswith(nm + "-") or after.startswith(nm + ".")), None)
-            if pc:
-                try:
-                    m = os.path.getmtime(path)
-                    if pc not in newest or m > newest[pc]:
-                        newest[pc] = m
-                except OSError:
-                    pass
+    newest = newest_report_times(folder, rows.keys())
     for pc, m in newest.items():
         rows[pc]["age_s"] = int(now - m)
         # Show the DATE too when the last report is not from today, so a report from yesterday 14:38 doesn't look
