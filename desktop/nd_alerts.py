@@ -1053,6 +1053,77 @@ def explain(text, sev="warning", lip="", gw="", net=""):
     return r
 
 
+# ---- the one-press PC repair for an alert (Troubleshoot on the PC app and the phone)
+# A PC agent's finding arrives as "PCNAME: <title> at 12 Dec 10:00" (nd_pchealth.alerts_for), and explain() files
+# most of those under the generic kind "pc_health" / "slow_pc". The repair table (the app's _ISSUE_FIX) is keyed by
+# the agent's OWN kinds (disk_space, slow_cpu, filesystem, driver...), so the lookup by explain()'s kind found
+# nothing and Troubleshoot offered no fix at all for a full disk, a slow PC, file-system errors or a missing
+# driver - only a dead-end "Open Root cause" on the phone (Rakesh, 14 Dec: "troubleshoot is also not working").
+# These phrases are the titles nd_pchealth._advice writes, so the alert maps back to the agent's kind.
+_PC_KIND_TEXT = (
+    ("slow_startup", ("pc is slow after login",)),
+    ("slow_cpu", ("is using the cpu", "high cpu")),
+    ("slow_ram", ("not enough free memory", "high memory")),
+    ("slow_disk", ("the disk is overloaded",)),
+    ("disk_space", ("is nearly full",)),
+    ("filesystem", ("the file system on",)),
+    ("disk_errors", ("retrying reads and writes", "unreadable sector", "disk reports trouble")),
+    ("disk_health", ("reports a fault",)),
+    ("driver", ("no driver installed", "cannot start (code", "code 43", "code 31")),
+    ("windows_update", ("windows update is switched off",)),
+    ("bad_parent", ("suspicious program launch",)),
+    ("fileless", ("hidden-code attack",)),
+    ("crashes", ("keeps restarting by itself", "this pc is crashing")),
+    ("slow_startup", (" is slow", "running slow")),          # a plain "PC is slow" -> the general slow/hang fix
+)
+_IP_HEAD = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def pc_issue_kind(text):
+    """The PC agent's own issue kind named by an alert's text ('disk_space', 'slow_cpu', ...), or ''."""
+    low = (text or "").lower()
+    for kind, phrases in _PC_KIND_TEXT:
+        if any(p in low for p in phrases):
+            return kind
+    return ""
+
+
+def alert_pc(text, pc=""):
+    """The office PC an alert is about: its own 'pc' field, else the 'PCNAME: ...' head of its text. An IP or a
+    phrase ('Possible breach: ...') is not a PC name."""
+    pc = (pc or "").strip()
+    if pc:
+        return pc
+    t = text or ""
+    if ":" not in t:
+        return ""
+    head = t.split(":", 1)[0].strip()
+    if not head or len(head) > 40 or " " in head.strip("- ") or _IP_HEAD.match(head):
+        return ""
+    return head
+
+
+def pc_repair(text, kind, issue_fix, pc="", known_pcs=None):
+    """The one-press repair Troubleshoot offers for an alert: {'pc', 'job', 'label'} or None.
+    kind: explain()'s kind; issue_fix: the app's {agent kind: (job, label)}; known_pcs: names of the PCs that
+    report (any case) - when given, a 'PC' that is not one of them gets no button, so a repair is never queued
+    for a name that no agent answers to. Never answers 'ALL': one alert's fix runs on that one PC only."""
+    job, label = (issue_fix.get(kind) or (None, None))
+    if not job:
+        job, label = (issue_fix.get(pc_issue_kind(text)) or (None, None))
+    if not job:
+        return None
+    who = alert_pc(text, pc)
+    if not who or who.upper() == "ALL":
+        return None
+    if known_pcs:
+        match = next((k for k in known_pcs if str(k).upper() == who.upper()), None)
+        if not match:
+            return None
+        who = match
+    return {"pc": who, "job": job, "label": label}
+
+
 class AlertLog:
     """alerts.json: time, level, priority, device, alert, fix, status (open / fixed)."""
 

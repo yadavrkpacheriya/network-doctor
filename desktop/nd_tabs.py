@@ -2455,7 +2455,7 @@ class AlertsTab:
         if already_fixed:
             self._show_fix_result(x)
             return
-        TroubleshootWindow(self.app, x)
+        open_troubleshoot(self.app, x)
 
     def _show_fix_result(self, x):
         """A small window showing WHAT the fixer did for an already-solved alert, instead of re-troubleshooting."""
@@ -2484,13 +2484,25 @@ class AlertsTab:
         bb = ttk.Frame(frm); bb.pack(fill="x", pady=(8, 0))
         ttk.Button(bb, text="See full auto-fix history", command=lambda: (w.destroy(), self.open_autofixes())).pack(side="left")
         ttk.Button(bb, text="Troubleshoot again anyway",
-                   command=lambda: (w.destroy(), TroubleshootWindow(self.app, x))).pack(side="left", padx=6)
+                   command=lambda: (w.destroy(), open_troubleshoot(self.app, x))).pack(side="left", padx=6)
         ttk.Button(bb, text="Close", command=w.destroy).pack(side="right")
 
-    def open_latest(self):
-        xs = self.app.alert_log.recent(1, only_open=True)
-        if xs:
-            self.troubleshoot(xs[0])
+    def open_latest(self, text=None, sev="warning"):
+        """The alert pop-up's Troubleshoot. Opens the alert the pop-up showed (found in the log by its text, open or
+        already fixed); else the newest open alert; else the pop-up's own line explained on the spot. It used to
+        take only the newest OPEN alert and silently do nothing when there was none (Rakesh, 14 Dec)."""
+        x = find_alert(self.app.alert_log, text) if text else None
+        if x is None:
+            xs = self.app.alert_log.recent(1, only_open=True)
+            x = xs[0] if xs else None
+        if x is None and text:
+            now = time.time()
+            x = {"id": "popup-%d" % int(now * 1000), "text": text, "sev": sev or "warning", "t": now, "last": now,
+                 "count": 1, "prio": 3, "ip": "", "fix": "", "status": "open"}
+        if x is None:
+            messagebox.showinfo(APP, "No open alerts right now - nothing to troubleshoot.")
+            return
+        self.troubleshoot(x)
 
     def open_autofixes(self):
         AutoFixWindow(self.app)
@@ -2759,27 +2771,47 @@ class TroubleshootWindow(tk.Toplevel):
 
     def __init__(self, app, alert):
         super().__init__(app)
+        # Build inside a guard: a failure half-way used to leave a BLANK window on screen with the error lost in
+        # the background (Rakesh, 12 + 14 Dec: "a blank Troubleshoot window", "troubleshoot is not working").
+        # Now the half-built window goes away and open_troubleshoot() says what failed.
+        try:
+            self._build(app, alert)
+        except Exception:
+            try:
+                self.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    def _build(self, app, alert):
         self.app, self.alert = app, alert
         self.undo_script = ""
-        r = self.r = AL.explain(alert["text"], alert["sev"], app.lip, app.gw, getattr(app, "net", ""))
+        text = str(alert.get("text") or "")
+        r = self.r = AL.explain(text, alert.get("sev") or "warning", app.lip, app.gw, getattr(app, "net", ""))
         self.title("Troubleshoot - " + r["title"][:60])
         self.geometry("820x640")
         self.minsize(700, 500)
         self.transient(app)
         f = ttk.Frame(self, padding=14)
         f.pack(fill="both", expand=True)
+        # The Close / Mark fixed / Re-check bar is packed FIRST, at the bottom, so a long alert (named devices +
+        # auto-diagnosis + several fixes + many steps) can never push it out of the window.
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", side="bottom", pady=(8, 0))
         head = ttk.Frame(f)
         head.pack(fill="x")
-        tk.Label(head, text=f" {r['prio_text']} ", bg=PRIO_COLORS[r["prio"]], fg="white",
+        tk.Label(head, text=f" {r['prio_text']} ", bg=PRIO_COLORS.get(r["prio"], PRIO_COLORS[3]), fg="white",
                  font=("Segoe UI", 10, "bold")).pack(side="left")
-        ttk.Label(head, text="  " + time.strftime("%d-%b-%Y %H:%M:%S", time.localtime(alert["t"]))
+        t0 = alert.get("t") or time.time()
+        ttk.Label(head, text="  " + time.strftime("%d-%b-%Y %H:%M:%S", time.localtime(t0))
                   + (f"   ({alert.get('count', 1)} times, last "
-                     f"{time.strftime('%H:%M', time.localtime(alert['last']))})" if alert.get("count", 1) > 1 else ""),
+                     f"{time.strftime('%H:%M', time.localtime(alert.get('last') or t0))})"
+                     if (alert.get("count") or 1) > 1 else ""),
                   foreground="#667085").pack(side="left")
         ttk.Label(f, text=r["title"], font=("Segoe UI", 13, "bold"), wraplength=780, justify="left").pack(
             anchor="w", pady=(8, 2))
-        ttk.Label(f, text=alert["text"], foreground="#667085", wraplength=780, justify="left").pack(anchor="w")
-        self._build_mentioned(f, alert["text"])
+        ttk.Label(f, text=text, foreground="#667085", wraplength=780, justify="left").pack(anchor="w")
+        self._build_mentioned(f, text)
         ttk.Label(f, text=r["why"], wraplength=780, justify="left").pack(anchor="w", pady=(8, 0))
         diag = alert.get("auto_diag")
         if diag and diag != "running":
@@ -2788,9 +2820,16 @@ class TroubleshootWindow(tk.Toplevel):
             ttk.Label(box, text=diag, font=("Consolas", 9), wraplength=760, justify="left").pack(anchor="w")
         ttk.Label(f, text="Fix: " + r["fix"], font=("Segoe UI", 10, "bold"), wraplength=780, justify="left").pack(
             anchor="w", pady=(6, 6))
-        if r["auto"] or r.get("app"):
+        # The one-press repair on the PC the alert is about (Free & check disk, Free CPU/RAM, Security clean...),
+        # the same one Computers > 'Fix this now' and the phone send. Before, a PC alert only had "Open this PC".
+        finder = getattr(app, "_alert_pc_repair", None)
+        self.pc_rep = finder(alert, r["kind"]) if callable(finder) else None
+        if r["auto"] or r.get("app") or self.pc_rep:
             box = ttk.LabelFrame(f, text="Fix it automatically", padding=8)
             box.pack(fill="x", pady=(0, 6))
+            if self.pc_rep:
+                ttk.Button(box, text=f"{self.pc_rep['label']} on {self.pc_rep['pc']}  (the PC agent runs it)",
+                           style="Big.TButton", command=self.run_pc_repair).pack(anchor="w", pady=2)
             for a in r["auto"]:
                 where = {"router": "on the router", "router_read": "reads the router", "pc": "on this PC"}.get(
                     a["where"], "")
@@ -2798,9 +2837,10 @@ class TroubleshootWindow(tk.Toplevel):
                            command=lambda a=a: self.run(a)).pack(anchor="w", pady=2)
             if r.get("app"):
                 ttk.Button(box, text=r["app"][0], command=lambda: self.go(r["app"][1])).pack(anchor="w", pady=2)
-            ttk.Label(box, text="Router fixes need the router login (Setup) and ask before changing anything. "
-                                "Without a login, 'Show commands' gives them to paste in WinBox > New Terminal.",
-                      foreground="#667085", wraplength=760, justify="left").pack(anchor="w")
+            if any(a["where"] in ("router", "router_read") for a in r["auto"]):
+                ttk.Label(box, text="Router fixes need the router login (Setup) and ask before changing anything. "
+                                    "Without a login, 'Show commands' gives them to paste in WinBox > New Terminal.",
+                          foreground="#667085", wraplength=760, justify="left").pack(anchor="w")
             self.undo_script = "\n".join(
                 s for s in (T.undo_for(self.script(a)) for a in r["auto"] if a["where"] == "router") if s)
             if any(a["where"] == "router" for a in r["auto"]):
@@ -2821,8 +2861,6 @@ class TroubleshootWindow(tk.Toplevel):
             v = tk.BooleanVar(value=False)
             ttk.Checkbutton(sb, text=f"{i}.  {s}", variable=v).pack(anchor="w", pady=2)
             self.ticks.append(v)
-        bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(8, 0))
         self.var_res = tk.StringVar(value="")
         ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
         ttk.Button(bar, text="Mark fixed", command=self.fixed).pack(side="right", padx=6)
@@ -2890,6 +2928,19 @@ class TroubleshootWindow(tk.Toplevel):
             cmd = T.guard_commands({key: True}, [], self.app.lip, "bridge")[0]
         return cmd
 
+    def run_pc_repair(self):
+        rep = self.pc_rep
+        if not rep:
+            return
+        try:
+            ok = self.app._troubleshoot_pc_repair(rep)
+        except Exception as e:  # noqa: BLE001 - say it, never fail silently
+            messagebox.showerror(APP, f"Could not queue {rep['label']} on {rep['pc']}:\n\n{type(e).__name__}: {e}")
+            return
+        if ok:
+            self.var_res.set(f"{rep['label']} queued for {rep['pc']} - its agent runs it within a few minutes, then "
+                             "the alert clears by itself if the problem is gone.")
+
     def run(self, a):
         if a["where"] == "pc":
             if not core.IS_WIN:
@@ -2911,8 +2962,11 @@ class TroubleshootWindow(tk.Toplevel):
                 self.app.alert_log.save()
                 self.app.alerts_tab.refresh()
                 self.auto_recheck(f"Done: {a['label']}.")
-        if not self.app.router_apply(self.script(a), a["label"], done):
-            self.show_cmds()
+        has_login = bool(self.app.router_client(ask=False))
+        if self.app.router_apply(self.script(a), a["label"], done):
+            self.var_res.set(f"Sending '{a['label']}' to the router...")
+        elif not has_login:
+            self.show_cmds()          # no router login: give the commands to paste (not after a plain "No")
 
     def undo(self):
         if not self.undo_script:
@@ -2978,8 +3032,25 @@ class TroubleshootWindow(tk.Toplevel):
         if where == "rca":
             self.app.show_tab("rca")
             self.app.run_rca()
-        else:
-            self.app.show_tab(where)
+            return
+        self.app.show_tab(where)
+        if where == "livepcs":
+            self._open_pc()
+
+    def _open_pc(self):
+        """'Open this PC' opens THAT PC's window, not just the Computers list to search by hand."""
+        pc = AL.alert_pc(self.alert.get("text") or "", self.alert.get("pc") or "")
+        tv = getattr(self.app, "livepcs_tv", None)
+        rows = getattr(self.app, "_livepcs_rows", None) or {}
+        iid = next((k for k in rows if str(k).upper() == pc.upper()), None) if pc else None
+        if not iid or tv is None:
+            return
+        try:
+            tv.selection_set(iid)
+            tv.see(iid)
+            self.app._livepcs_open_window()
+        except Exception:  # noqa: BLE001 - the list is still shown
+            pass
 
     def recheck(self):
         self.var_res.set("Checking the network again... (results in Problems and here)")
@@ -3008,11 +3079,41 @@ class TroubleshootWindow(tk.Toplevel):
 
     def copy(self):
         r = self.r
-        txt = (f"{r['prio_text']}: {r['title']}\n{self.alert['text']}\n\n{r['why']}\n\nFix: {r['fix']}\n"
+        txt = (f"{r['prio_text']}: {r['title']}\n{self.alert.get('text', '')}\n\n{r['why']}\n\nFix: {r['fix']}\n"
                + "\n".join(f"{i}. {s}" for i, s in enumerate(r["steps"], 1)))
         self.app.clipboard_clear()
         self.app.clipboard_append(txt)
         self.var_res.set("Copied.")
+
+
+def find_alert(log, text):
+    """The newest alert in the log for this text (same text, or the same problem by its normalised key), any
+    status - or None."""
+    if not text:
+        return None
+    key = AL.dedup_key(text)
+    for x in log.recent(3000):
+        t = x.get("text") or ""
+        if t == text or AL.dedup_key(t) == key:
+            return x
+    return None
+
+
+def open_troubleshoot(app, alert):
+    """Open the Troubleshoot window; if it cannot be built, SAY so (and log it) instead of a blank window or
+    nothing at all. Returns the window or None."""
+    try:
+        return TroubleshootWindow(app, alert)
+    except Exception as e:  # noqa: BLE001
+        msg = f"{type(e).__name__}: {e}"
+        try:
+            app._health_log("Troubleshoot", "warning", "Troubleshoot window failed: " + msg)
+        except Exception:  # noqa: BLE001
+            pass
+        messagebox.showerror(APP, "Troubleshoot could not open for this alert:\n\n"
+                                  f"{str(alert.get('text') or '')[:300]}\n\n{msg}\n\n"
+                                  "Its fix is still in the Alerts list (Fix column); please report this message.")
+        return None
 
 
 # ---------------------------------------------------------------- navigation: coloured sections with sub-tabs
@@ -3199,7 +3300,7 @@ class AssistantTab:
         now = time.time()
         alert = {"id": str(int(now * 1000)), "text": text, "sev": "warning", "t": now, "last": now,
                  "count": 1, "prio": 2, "ip": "", "fix": "", "status": "open"}
-        TroubleshootWindow(self.app, alert)
+        open_troubleshoot(self.app, alert)
 
 
 SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]

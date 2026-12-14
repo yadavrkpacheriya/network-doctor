@@ -2030,6 +2030,31 @@ class App(tk.Tk):
     # disk): repair at next restart, and rescue the files off it now. Shown as their own buttons.
     _DISK_KINDS = {"disk_smart", "disk_errors", "filesystem", "disk_space", "disk_health"}
 
+    def _alert_pc_repair(self, x, kind=None):
+        """The one-press PC repair Troubleshoot offers for an alert, on the PC app and the phone: {'pc', 'job',
+        'label'} or None. Looked up by explain()'s kind AND by the agent's own kind the text names (a full disk, a
+        slow PC, file-system errors were filed as "pc_health" and got no fix - Rakesh, 14 Dec), only for a PC that
+        reports when that list is known, and never 'ALL' - one alert's fix runs on that one PC."""
+        try:
+            if kind is None:
+                kind = AL.explain(x.get("text", ""), x.get("sev", "warning"), self.lip, self.gw,
+                                  self.net).get("kind", "")
+            known = list((getattr(self, "_livepcs_rows", None) or {}).keys())
+            return AL.pc_repair(x.get("text", ""), kind, self._ISSUE_FIX, x.get("pc", ""), known or None)
+        except Exception:  # noqa: BLE001 - an odd alert just gets no button
+            return None
+
+    def _troubleshoot_pc_repair(self, rep):
+        """Troubleshoot's 'Fix on <PC>' button: queue that agent repair for that one PC (same path, warnings and
+        feedback as Computers > 'Fix this now') and write it to the activity log."""
+        if not self._livepcs_fix_one(rep["pc"], rep["job"], rep["label"]):
+            return False
+        try:
+            self._log_event("info", "Troubleshoot: %s queued for %s" % (rep["label"], rep["pc"]), "Troubleshoot")
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
     def _livepcs_open_window(self, _=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
         with its own single-fix button, all-at-once fix buttons, scans and history (Rakesh, 10 Dec)."""
@@ -2940,17 +2965,21 @@ class App(tk.Tk):
         from tkinter import messagebox
         warn = self._FIX_WARN.get(job)
         if warn and not messagebox.askyesno(APP, "%s on %s?\n\n%s\n\nContinue?" % (label, pc, warn)):
-            return
+            return False
         try:
             self.queue_agent_want(pc, job, True)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not queue the fix: %s" % e)
-            return
-        self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+            return False
+        try:
+            self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+        except Exception:  # noqa: BLE001 - the Computers page may not be built (Troubleshoot calls this too)
+            pass
         messagebox.showinfo(APP, "%s queued for %s. The agent applies it within about a minute, then re-checks the "
                             "PC and refreshes its findings here - so a fixed problem drops off the list on its own. "
                             "If the problem is still shown after that, it could not be fully fixed (for example a "
                             "disk that is still full, or hardware wear) and needs a closer look." % (label, pc))
+        return True
 
     def _livepcs_scan_all(self, what):
         """Queue a Quick or Full scan for every reporting PC (Rakesh, 3 Dec). Quick = light event-viewer /
@@ -9133,8 +9162,12 @@ class App(tk.Tk):
                 self._set_mute(hours, level)
                 w.destroy()
             def trouble():
+                # Troubleshoot the alert this window is showing (the newest line), not just "the newest open alert
+                # in the log" - that one may be unrelated, or there may be none (already auto-fixed, a pop-up-only
+                # warning), and then the button did nothing at all (Rakesh, 14 Dec).
+                latest = self.alert_lines[-1] if self.alert_lines else None
                 show("alerts")
-                self.alerts_tab.open_latest()
+                self.alerts_tab.open_latest(latest[2] if latest else None, latest[1] if latest else "warning")
             ttk.Button(bar, text="Troubleshoot", style="Big.TButton", command=trouble).pack(side="left")
             ttk.Button(bar, text="All alerts / export", command=lambda: show("alerts")).pack(side="left", padx=6)
             ttk.Button(bar, text="Root cause", command=lambda: show("rca")).pack(side="left")
@@ -9980,6 +10013,11 @@ class App(tk.Tk):
                            "done" if res.get("ok", True) else str(res.get("message", "")), ip)
         return res
 
+    # An alert the phone holds can be gone on the PC (merged into a newer row, cleared, or the PC forgotten): say so
+    # instead of a silent "Alert updated" that changed nothing.
+    _ALERT_GONE = ("This alert is no longer on the PC (it was cleared or merged into a newer one). Pull down to "
+                   "refresh the list and open it again.")
+
     PRO_ACTIONS = {"vuln", "capture", "exposure", "hardening", "isolate", "unisolate", "router_reboot", "poweroff",
                    "defense", "defense_config", "defense_arm", "defense_release", "audit"}
 
@@ -10188,6 +10226,8 @@ class App(tk.Tk):
                 return {"ok": False, "message": str(e)}
         if name == "ack_alert":
             # Acknowledge a real but software-unfixable alert (a worn disk being replaced) so it stops re-nagging.
+            if not self.alert_log.get(str(a.get("id"))):
+                return {"ok": False, "message": self._ALERT_GONE}
             self.alert_log.set_status({str(a.get("id"))}, "acknowledged", "acknowledged on the phone")
             self.alert_log.save()
             self._refresh_alerts()
@@ -10296,6 +10336,8 @@ class App(tk.Tk):
             # re-detecting it (Rakesh, 11 Dec: the disk-wear alert kept coming back after chkdsk/DISM, which cannot
             # cure physical wear).
             new = "acknowledged" if st == "acknowledged" else ("fixed" if st == "fixed" else "open")
+            if not self.alert_log.get(str(a.get("id"))):
+                return {"ok": False, "message": self._ALERT_GONE}
             self.alert_log.set_status({str(a.get("id"))}, new, "marked on the phone")
             self.alert_log.save()
             self._refresh_alerts()
@@ -10307,12 +10349,13 @@ class App(tk.Tk):
         if name == "alert_fix":
             x = self.alert_log.get(str(a.get("id")))
             if not x:
-                return {"ok": False, "message": "alert not found"}
+                return {"ok": False, "message": self._ALERT_GONE}
             r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
             fixes = [f for f in r["auto"] if f["where"] in ("router", "router_read")]
             n = int(a.get("n", 0))
             if not 0 <= n < len(fixes):
-                return {"ok": False, "message": "no automatic fix for this alert"}
+                return {"ok": False, "message": "This alert has no automatic router fix - use the steps on this "
+                                            "screen (or the PC repair button, when there is one)."}
             f = fixes[n]
             cmd = f["cmd"]
             if cmd in ("@torrent_guard", "@dhcp_guard"):
@@ -11119,12 +11162,14 @@ class App(tk.Tk):
                 verdict = "check"
             # the PC the alert is about (its text is "PCNAME: ...") and the one-press PC repair for its kind, so the
             # phone's Troubleshoot can show a real "Fix on the PC" button instead of a dead-end (Rakesh, 11 Dec).
-            pc_name = x.get("pc") or ""
-            if not pc_name and ":" in (x.get("text") or ""):
-                head = x["text"].split(":", 1)[0].strip()
-                if head and len(head) <= 40 and " " not in head.strip("- "):
-                    pc_name = head
-            pc_job, pc_job_label = self._ISSUE_FIX.get(r["kind"], (None, None))
+            # The repair is looked up by explain()'s kind AND the agent's own kind the text names (a full disk / slow
+            # PC / file-system error was "pc_health" and got no button - Rakesh, 14 Dec), and only for a PC that
+            # reports: with no PC name the phone used to send no 'pc', which queued the repair on EVERY PC.
+            pc_name = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
+            rep = self._alert_pc_repair(x, r["kind"]) or {}
+            if rep:
+                pc_name = rep["pc"]
+            pc_job, pc_job_label = rep.get("job"), rep.get("label")
             # a flagged risky download isn't a one-press "fix" - it's a keep-or-remove decision, so give the phone
             # both choices for that PC (Rakesh, 12 Dec: chat with the user, then keep or remove).
             pc_choices = []
