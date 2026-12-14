@@ -21,7 +21,7 @@ import time
 
 # Owner's public verification key (base64, 32 raw bytes). The matching private
 # key is held only by the owner and never ships in the app.
-PUBLIC_KEY_B64 = "yFo8F0mMge775xQv/61TzDpCdup3+IsXVRyg+4vyN+w="
+PUBLIC_KEY_B64 = "J1QGWFa0Ewz4B2fJXa/ThOjkLUSA+SCAE4yMtvZTpG8="
 
 # ---------------------------------------------------------------------------
 # Ed25519 verify - RFC 8032 reference arithmetic (verify only).

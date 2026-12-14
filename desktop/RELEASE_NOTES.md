@@ -1,3 +1,13 @@
+## Network Doctor 8.73
+
+#### agent version 2.9.19   ·   mobile 1.85.0
+
+### Pro activation uses the owner's real key
+
+The app now trusts licences signed by the owner's own key, so a licence made with the phone licence maker unlocks Pro. (The old placeholder key is replaced.)
+
+---
+
 ## Network Doctor 8.72
 
 #### agent version 2.9.19   ·   mobile 1.85.0
