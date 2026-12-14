@@ -5655,7 +5655,11 @@ class App(tk.Tk):
                 self._auto_daily_report()
             if time.time() - getattr(self, "_usage_insight_t", 0) > 86400:
                 self._usage_insight_t = time.time()
-                self._usage_spike_check()
+                self._usage_spike_check()          # reads the history in a worker thread
+            if getattr(self, "usage", None) and time.time() - getattr(self, "_usage_compact_t", 0) > 3600:
+                # keeps usage.db bounded now that every PC reports: old hourly detail -> one row a day (logged)
+                self._usage_compact_t = time.time()
+                threading.Thread(target=self._usage_compact, daemon=True).start()
             if time.time() - getattr(self, "_endpoint_t", 0) > 300:   # USB copies seen by the LeakWatch agent
                 self._endpoint_t = time.time()
                 threading.Thread(target=self._endpoint_check, daemon=True).start()
@@ -7701,19 +7705,36 @@ class App(tk.Tk):
     def _usage_spike_check(self):
         """Once a day: a device using several times its own normal daily amount (nd_usage.insights()'s
         "device_spike" entries) becomes a real alert, not just a line on the Usage tab nobody necessarily
-        visits - the same "far above its own normal" check, just surfaced where problems already get noticed."""
-        if not getattr(self, "usage", None):
+        visits - the same "far above its own normal" check, just surfaced where problems already get noticed.
+        insights() reads weeks of history, so it runs in a worker thread; only the alerts go back to the UI."""
+        store = getattr(self, "usage", None)
+        if not store:
             return
+
+        def work():
+            try:
+                found = [i for i in store.insights() if i.get("kind") == "device_spike"]
+            except Exception:  # noqa: BLE001
+                return
+            if found:
+                self.q.put(("call", lambda: self._usage_spikes_raise(found)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _usage_spikes_raise(self, found):
         now = time.time()
-        for i in self.usage.insights():
-            if i.get("kind") != "device_spike":
-                continue
+        for i in found:
             key = f"usage_spike:{i['dev']}:{i['day']}"
             if key in self.alerts_active:
                 continue
             self.alerts_active[key] = {"title": i["title"], "sev": i["sev"], "first": now, "last": now,
                                        "source": "Usage insights"}
             self._raise_alert(i["sev"], i["title"], [i["text"], i["action"]], "Usage insights")
+
+    def _usage_compact(self):
+        try:
+            self.usage.compact()
+        except Exception:  # noqa: BLE001 - the history stays as it was; tried again in an hour
+            pass
 
     def _endpoint_check(self):
         """New USB-drive copies reported by the LeakWatch agent on the office PCs (nd_endpoint) become alerts -

@@ -1479,19 +1479,58 @@ class UsageTab:
         self.last = None
 
     def refresh(self):
+        """Reads the usage history in a worker thread and fills the tab when it is ready. Opening the tab
+        used to run ~15 history queries + the advisor on the UI thread, which froze the whole app for many
+        seconds once every PC reported its usage (Rakesh, 14 Dec: "whenever i try to open usage tab
+        application got hang"). Clicks while a read runs are merged into one more read afterwards."""
         store = self.app.usage
         if not store:
             self.var_kpi.set("Usage history is not available on this PC (the usage database could not be opened).")
             return
-        days = self.PERIODS.get(self.var_period.get(), 1)
-        names = store.names()
-        self.devkeys = {"All devices": None}
-        for k, v in sorted(names.items(), key=lambda kv: (kv[1].get("name") or kv[0]).lower()):
-            self.devkeys[f"{v.get('name') or k}  {v.get('ip', '')}"] = k
+        req = (self.PERIODS.get(self.var_period.get(), 1), self.var_dev.get())
+        if getattr(self, "_busy", False):
+            self._again = req                  # one more read with the latest choice when this one ends
+            return
+        self._busy, self._again = True, None
+        if not self.last:
+            self.var_kpi.set("Loading usage...")
+        else:
+            self.var_kpi.set(self.var_kpi.get().split("  (updating")[0] + "  (updating...)")
+        q = self.app.q
+        threading.Thread(target=self._load, args=(store, q, req), daemon=True).start()
+
+    def _load(self, store, q, req):
+        """Worker thread: everything that touches the history database. Only the result goes back to Tk."""
+        days, dev_text = req
+        try:
+            names = store.names()
+            devkeys = {"All devices": None}
+            for k, v in sorted(names.items(), key=lambda kv: (kv[1].get("name") or kv[0]).lower()):
+                devkeys[f"{v.get('name') or k}  {v.get('ip', '')}"] = k
+            dev = devkeys.get(dev_text)
+            s = store.cached(("summary", days, dev, time.strftime("%Y-%m-%d")), lambda: store.summary(days, dev),
+                             max_age=30)
+            ins = store.cached(("insights", time.strftime("%Y-%m-%d")), store.insights, max_age=120)
+            res = (names, devkeys, s, ins, None)
+        except Exception as e:  # noqa: BLE001 - a bad read must never leave the tab stuck on "Loading"
+            res = (None, None, None, None, e)
+        q.put(("call", lambda: self._loaded(*res)))
+
+    def _loaded(self, names, devkeys, s, ins, err):
+        self._busy = False
+        again, self._again = getattr(self, "_again", None), None
+        if err is not None:
+            self.var_kpi.set(f"Could not read the usage history: {type(err).__name__}: {err}")
+        else:
+            self._apply(names, devkeys, s, ins)
+        if again:
+            self.refresh()
+
+    def _apply(self, names, devkeys, s, ins):
+        self._names = names
+        self.devkeys = devkeys
         self.cb_dev.configure(values=list(self.devkeys))
         self.cb_for.configure(values=["Everyone"] + self.departments())
-        dev = self.devkeys.get(self.var_dev.get())
-        s = store.summary(days, dev)
         self.last = s
         fb = self.US.fmt_bytes
         tot = sum(s["cats"].values())
@@ -1504,7 +1543,7 @@ class UsageTab:
         self.cb_dept.configure(values=["All"] + sorted({x["dept"] for x in s["devices"] if x.get("dept")}))
         self.fill()
         self._overview(s, tot, work, pers, score)
-        self._advisor(store, tot)
+        self._advisor(ins, tot)
 
     def _overview(self, s, tot, work, pers, score):
         """Overview sub-tab: headline tiles + bar charts (top apps, top websites, busiest devices, productive vs
@@ -1599,12 +1638,12 @@ class UsageTab:
         except Exception:
             pass
 
-    def _advisor(self, store, tot):
+    def _advisor(self, insights, tot):
         t = self.txt
         t.configure(state="normal")
         t.delete("1.0", "end")
         t.insert("end", "What the advisor learned\n", "h")
-        for i in store.insights():
+        for i in insights or []:
             t.insert("end", f"\n{i['title']}\n", "warn" if i["sev"] == "warning" else "h")
             t.insert("end", i["text"] + "\n")
             if i["action"]:
@@ -1630,8 +1669,8 @@ class UsageTab:
 
     def departments(self):
         depts = {t.get("dept") for t in T.tags_of(self.app.db).values() if t.get("dept")}
-        if self.app.usage:
-            depts |= {v.get("dept") for v in self.app.usage.names().values() if v.get("dept")}
+        # the device names the last background read brought (no history query on the UI thread)
+        depts |= {v.get("dept") for v in (getattr(self, "_names", None) or {}).values() if v.get("dept")}
         return sorted(depts)
 
     def dept_choice(self):
@@ -1645,11 +1684,19 @@ class UsageTab:
             messagebox.showinfo(APP, "Select an app or a website in the lists first.")
             return
         dept = self.dept_choice()
-        for x in sa:
-            self.app.usage.set_category("app", x["app"], cat, dept)
-        for x in ss:  # a website's choice is for everyone; per department, choose its app
-            self.app.usage.set_category("site", x["site"], cat)
-        self.refresh()
+        store, q = self.app.usage, self.app.q
+        self.var_kpi.set("Saving the choice and applying it to the history...")
+
+        def work():  # rewrites the stored history too: off the UI thread, like the reads
+            try:
+                for x in sa:
+                    store.set_category("app", x["app"], cat, dept)
+                for x in ss:  # a website's choice is for everyone; per department, choose its app
+                    store.set_category("site", x["site"], cat)
+            except Exception:  # noqa: BLE001 - the refresh below shows what was saved
+                pass
+            q.put(("call", self.refresh))
+        threading.Thread(target=work, daemon=True).start()
 
     def dashboard(self):
         if not self.app.usage:
@@ -1688,6 +1735,8 @@ class UsageTab:
     def export(self):
         if not self.last:
             self.refresh()
+            messagebox.showinfo(APP, "The usage history is still loading - try Export again in a moment.")
+            return
         s = self.last
         os.makedirs(core.REPORT_DIR, exist_ok=True)
         p = filedialog.asksaveasfilename(initialdir=core.REPORT_DIR, initialfile=time.strftime("usage-%Y%m%d.csv"),
