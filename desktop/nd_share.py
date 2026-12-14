@@ -157,6 +157,21 @@ class ShareServer:
                     pass
 
     # ---- request handling
+    @staticmethod
+    def _drain(h, limit=1024 * 1024):
+        """Read (and drop) an unread request body before refusing it. Closing a socket that still holds unread
+        data makes Windows reset the connection, so the sender sees a connection error instead of the refusal
+        (WinError 10053 in CI, 12 + 14 Dec). Bodies over `limit` are not read; those senders get the reset."""
+        try:
+            n = int(h.headers.get("Content-Length", "0") or 0)
+        except (TypeError, ValueError):
+            return
+        if 0 < n <= limit:
+            try:
+                h.rfile.read(n)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _send(self, h, code, obj):
         body = json.dumps(obj, default=str).encode("utf-8")
         h.send_response(code)
@@ -363,10 +378,12 @@ class ShareServer:
     def _report(self, h, client):
         key = h.headers.get("X-ND-Report", "")
         if not self.report_fn or not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
             return self._send(h, 403, {"error": "not accepted"})
         try:
             n = int(h.headers.get("Content-Length", "0"))
             if n > 65536:
+                self._drain(h)
                 return self._send(h, 413, {"error": "too large"})
             body = h.rfile.read(n).decode("utf-8-sig", "replace")
             data = json.loads(body or "{}")
@@ -382,12 +399,14 @@ class ShareServer:
         key = h.headers.get("X-ND-Report", "")
         if not self.agent_fn or not _lan_only(client) or not key \
                 or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
             return self._send(h, 403, {"error": "not accepted"})
         try:
             n = int(h.headers.get("Content-Length", "0"))
         except ValueError:
             return self._send(h, 400, {"error": "bad request"})
         if n < 0 or n > 512 * 1024:
+            self._drain(h, 2 * 1024 * 1024)
             return self._send(h, 413, {"error": "piece too large"})
         from urllib.parse import parse_qs, urlsplit
         q = parse_qs(urlsplit(h.path).query)
@@ -457,11 +476,7 @@ class ShareServer:
             if n > 16384:
                 # Read (and drop) a moderately oversized body before answering: closing the socket with unread
                 # data makes Windows reset the connection, so the sender never sees the 413 (CI, 12 Dec).
-                if n <= 1024 * 1024:
-                    try:
-                        h.rfile.read(n)
-                    except Exception:  # noqa: BLE001
-                        pass
+                self._drain(h)
                 return self._send(h, 413, {"error": "too large"})
             body = h.rfile.read(n).decode("utf-8-sig", "replace")
             data = json.loads(body or "{}")
