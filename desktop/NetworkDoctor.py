@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.58"
+VERSION = "8.59"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2984,9 +2984,15 @@ class App(tk.Tk):
                 if days:
                     daysel.current(0)
             tv.delete(*tv.get_children())
+            shots_now = rep.get("shots", [])
             if rep.get("error") or not rep.get("samples"):
-                summ.set("No day timeline for %s yet. The agent records it once a minute while someone is at the "
-                         "PC (needs agent 2.8.0+). Try again later today." % pc)
+                # There may be NO activity timeline yet (needs someone at the keyboard + agent 2.8.0+) but STILL
+                # have screenshots - show them instead of a blank panel (Rakesh, 14 Dec: screenshots not showing).
+                summ.set("No activity timeline for %s yet (it records while someone is at the PC). "
+                         "%d screenshot(s) on file for this day." % (pc, len(shots_now)))
+                self._daytl_shots = shots_now
+                refresh_shot_list()
+                shots_var.set("%d screenshot(s) that day. Double-click one to open it (★ = kept)." % len(shots_now))
                 return
             p = rep.get("productivity", {})
             summ.set("%s on %s:  working %d min, idle %d min, off %d min  (working %d%% of the time it was on; "

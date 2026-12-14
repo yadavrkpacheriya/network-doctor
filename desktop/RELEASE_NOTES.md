@@ -1,3 +1,13 @@
+## Network Doctor 8.59
+
+#### agent version 2.9.18   ·   mobile 1.84.3
+
+### Screenshots now show on the PC app
+
+Screenshots were arriving on the IT PC but the Day-timeline window showed none. The window only listed a day (and its screenshots) when that PC also had an **activity** file - which needs someone actively at the keyboard and agent 2.8.0+. A PC that delivered screenshots but no activity file showed a blank day list and not one shot. Now the day list is built from screenshots as well as activity, and the screenshot panel fills from the shots on file even when there's no activity timeline yet. Each shot is still timed from its own file name and named by what was on screen (e.g. "Google Sheets").
+
+---
+
 ## Network Doctor 8.58
 
 #### agent version 2.9.18   ·   mobile 1.84.3

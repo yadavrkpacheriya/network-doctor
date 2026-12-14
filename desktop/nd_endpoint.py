@@ -637,14 +637,27 @@ def read_usage(folder, days=30):
 
 
 def list_activity_days(folder, pc):
-    """The dates (YYYYMMDD) for which this PC has a day-timeline file, newest first (Rakesh, 11 Dec)."""
+    """The dates (YYYYMMDD) for which this PC has ANYTHING to show on the Day timeline - an activity file, OR
+    screenshots (Rakesh, 14 Dec: screenshots were not showing in the app). Screenshots can arrive with no
+    activity file (activity needs agent 2.8.0+ and someone at the keyboard), and the viewer was keyed ONLY off
+    activity files, so a PC that delivered shot-*.jpg but no activity-*.csv showed an empty day list and not one
+    screenshot. Days now come from both, newest first, so a screenshot always has a day to appear under."""
     import re as _re
-    days = []
+    days = set()
     for p in _files(folder, "activity-%s-*.csv" % pc):
         m = _re.search(r"activity-.+-(\d{8})\.csv$", os.path.basename(p))
         if m:
-            days.append(m.group(1))
-    return sorted(set(days), reverse=True)
+            days.add(m.group(1))
+    # the days the agent actually captured screenshots - read from the shot file names in screennames-<PC>.csv
+    # (shot-<PC>-<YYYYMMDD>-<HHMMSS>...jpg), so a day with shots but no activity file still lists.
+    for p in _files(folder, "screennames-%s.csv" % pc):
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                for sm in _re.finditer(r"shot-.+?-(\d{8})-\d{6}", fh.read()):
+                    days.add(sm.group(1))
+        except Exception:  # noqa: BLE001
+            continue
+    return sorted(days, reverse=True)
 
 
 def read_day_timeline(folder, pc, date=None):

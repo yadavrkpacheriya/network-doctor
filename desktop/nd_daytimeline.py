@@ -113,13 +113,38 @@ def _category(app, site):
         return "neutral"
 
 
+def _build_shots(screenshots, history):
+    """Turn the screennames rows into display shots (time from the file name, name from the site/app/title). Pulled
+    out of build() so screenshots STILL show when there is no activity file yet (Rakesh, 14 Dec: screenshots were
+    not showing - build() returned early with no shots whenever the activity CSV was empty)."""
+    shots = []
+    for s in sorted(screenshots or [], key=lambda x: _num(x.get("epoch"))):
+        ep = _num(s.get("epoch"))
+        if ep <= 0:
+            continue
+        label, site = _app_label(s.get("app", ""), s.get("title", ""), history, ep)
+        at = time.strftime("%H:%M", time.localtime(ep))
+        shot = s.get("shot", "")
+        mt = re.search(r"-(\d{8})-(\d{6})", shot or "")
+        if mt:
+            hh, mm = mt.group(2)[0:2], mt.group(2)[2:4]
+            at = "%s:%s" % (hh, mm)
+        shot_name = site or label or s.get("app", "") or (s.get("title") or "").strip()
+        shots.append({"at": at, "app": label or s.get("app", ""),
+                      "site": site, "title": (s.get("title") or "").strip(),
+                      "label": shot_name, "shot": shot})
+    return shots
+
+
 def build(csv_text, history=None, screenshots=None, now=None):
     """The full-day report dict. screenshots: optional list of {epoch, app, title, shot}."""
     rows = parse_rows(csv_text)
     now = now or time.time()
     if not rows:
+        # No activity file yet, but screenshots can still exist - show them anyway (Rakesh, 14 Dec).
         return {"samples": 0, "active_min": 0, "idle_min": 0, "off_min": 0, "working_pct": 0,
-                "first": "", "last": "", "apps": [], "productivity": {}, "timeline": [], "shots": []}
+                "first": "", "last": "", "apps": [], "productivity": {}, "timeline": [],
+                "shots": _build_shots(screenshots, history)}
 
     active = idle = off = 0
     apps = {}            # label -> {"active":min,"idle":min,"site":s,"sessions":int,"last_gap":bool}
@@ -193,28 +218,8 @@ def build(csv_text, history=None, screenshots=None, now=None):
         hb = hourly.get(hr, {"active": 0, "idle": 0})
         timeline.append({"hour": hr, "active_min": int(hb["active"]), "idle_min": int(hb["idle"])})
 
-    shots = []
-    for s in sorted(screenshots or [], key=lambda x: _num(x.get("epoch"))):
-        ep = _num(s.get("epoch"))
-        if ep <= 0:
-            continue
-        label, site = _app_label(s.get("app", ""), s.get("title", ""), history, ep)
-        # Show the time FROM THE FILE NAME (shot-<PC>-YYYYMMDD-HHMMSS[-full].jpg), which is the PC's own local clock
-        # at capture. The epoch column was written with Get-Date -UFormat %s, which is UTC on some PowerShell builds,
-        # so the epoch-derived time was hours off the actual shot (Rakesh, 12 Dec: list said 11:41 but the file was
-        # 06:23). The file name never lies, so prefer it; fall back to the epoch only if the name has no timestamp.
-        at = time.strftime("%H:%M", time.localtime(ep))
-        shot = s.get("shot", "")
-        mt = re.search(r"-(\d{8})-(\d{6})", shot or "")
-        if mt:
-            hh, mm = mt.group(2)[0:2], mt.group(2)[2:4]
-            at = "%s:%s" % (hh, mm)
-        # Name the shot by what was on screen: the resolved site (e.g. docs.google.com -> Google Sheets) first, else
-        # the app, else the window title - so a screenshot is findable later by the site/app it captured (Rakesh, 12 Dec).
-        shot_name = site or label or s.get("app", "") or (s.get("title") or "").strip()
-        shots.append({"at": at, "app": label or s.get("app", ""),
-                      "site": site, "title": (s.get("title") or "").strip(),
-                      "label": shot_name, "shot": shot})
+    # Time FROM THE FILE NAME (the PC's own local clock), name from site/app/title - see _build_shots.
+    shots = _build_shots(screenshots, history)
 
     pw = round(100 * prod["work"] / active) if active else 0
     pp = round(100 * prod["personal"] / active) if active else 0

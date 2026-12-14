@@ -85,6 +85,17 @@ class DayTimeline(unittest.TestCase):
         self.assertEqual(rep["samples"], 0)
         self.assertEqual(rep["apps"], [])
 
+    def test_screenshots_show_even_with_no_activity_file(self):
+        # Rakesh, 14 Dec: screenshots were not showing because build() returned early (no activity rows) and
+        # dropped the shots. With no activity CSV but screenshots present, the shots must still come through.
+        shots = [{"epoch": 1797228000, "app": "Chrome", "title": "Google Sheets",
+                  "shot": "shot-GOVIND-20261214-101500.jpg"}]
+        rep = DT.build("", screenshots=shots)
+        self.assertEqual(rep["samples"], 0)
+        self.assertEqual(len(rep["shots"]), 1)
+        self.assertEqual(rep["shots"][0]["at"], "10:15")        # time from the file name, not the epoch
+        self.assertEqual(rep["shots"][0]["label"], "Google Sheets")
+
 
 class AgentActivityAndScreen(unittest.TestCase):
     @classmethod
@@ -200,6 +211,15 @@ class PrivateRecordsStayOnItPc(unittest.TestCase):
         with open(os.path.join(d, EP.PRIVATE_SUBDIR, "activity-HR-20261211.csv"), "w") as fh:
             fh.write("epoch,state,idle_s,app,title\n1,active,0,tally,Tally\n")
         self.assertIn("20261211", EP.list_activity_days(d, "HR"))
+
+    def test_days_come_from_screenshots_too(self):
+        # Rakesh, 14 Dec: a PC that delivered screenshots but no activity file listed no days, so no shots showed.
+        import tempfile, os
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, EP.PRIVATE_SUBDIR))
+        with open(os.path.join(d, EP.PRIVATE_SUBDIR, "screennames-STORE.csv"), "w") as fh:
+            fh.write("epoch,app,title,shot\n1797228000,Chrome,Sheet,shot-STORE-20261214-101500.jpg\n")
+        self.assertIn("20261214", EP.list_activity_days(d, "STORE"))   # day derived from the shot file name
 
     def test_is_private_record(self):
         self.assertTrue(EP.is_private_record("shot-PC1-x.jpg"))
