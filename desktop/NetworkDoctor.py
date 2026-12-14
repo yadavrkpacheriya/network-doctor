@@ -8604,7 +8604,9 @@ class App(tk.Tk):
             # traffic snapshot used to raise a critical alert AND let auto-defense cut the device (Rakesh, 11 Dec).
             threat = CF.scan_step(self._portscan_seen.setdefault(ip, {}), n, time.time())
             if threat:
-                self._record_alert("critical", f"{d.get('name') or ip} has been contacting {n} other devices on the "
+                # "NAME (ip)" when named, so the alert log can tell it is the same device as an earlier IP-only one
+                who = f"{d['name']} ({ip})" if d.get("name") and d.get("name") != ip else ip
+                self._record_alert("critical", f"{who} has been contacting {n} other devices on the "
                                                "LAN for over a minute - possible network scan or an intruder spreading",
                                    "Intrusion watch")
                 self._defense_act(threat, ip, d.get("mac", ""), d.get("name") or ip, f"{n} internal hosts",
