@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.63"
+VERSION = "8.64"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1525,6 +1525,9 @@ class App(tk.Tk):
                 self.home.refresh()
             elif cur == "slow":
                 self.slow.refresh()
+            elif cur == "rca":
+                # Auto-run so the page is never blank when opened (Rakesh, 14 Dec: "root cause still showing blank").
+                self.run_rca()
             elif cur == "bwplan":
                 self.bwplan.refresh()
             elif cur == "sweep":
@@ -1831,9 +1834,13 @@ class App(tk.Tk):
                     pass
             na, nc = r.get("nalerts", 0), r.get("ncrit", 0)
             alerts = ("%d (%d crit)" % (na, nc)) if nc else (str(na) if na else "-")
+            # Disk health is only reported by the current agent. A blank one on an OLD-agent PC isn't a bug - that
+            # PC just hasn't the newer agent yet; say so instead of a bare "-" (Rakesh, 14 Dec: "many PCs have no
+            # disk health"). A current agent that still shows blank means the disk genuinely didn't report SMART.
+            dh = r.get("disk_status") or ("update agent" if r.get("agent_old") else "-")
             tv.insert("", "end", iid=r["pc"], text=r["pc"],
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
-                              pct(r.get("disk")), gb(r.get("disk_gb")), r.get("disk_status") or "-",
+                              pct(r.get("disk")), gb(r.get("disk_gb")), dh,
                               r.get("eth") or "-", agent, fresh, alerts, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
@@ -3194,7 +3201,7 @@ class App(tk.Tk):
 
         def _shot_base(i):
             fn = self._daytl_shots[i].get("shot", "") if 0 <= i < len(self._daytl_shots) else ""
-            return _os.path.basename(fn) if fn else ""
+            return os.path.basename(fn) if fn else ""   # module-level os - _os was never in scope here (crash fix)
 
         def toggle_keep():
             import os as _os  # noqa: F811
@@ -3367,8 +3374,7 @@ class App(tk.Tk):
                     sc = EP.last_scan(folder, pc)
                 except Exception:  # noqa: BLE001
                     sc = {}
-                # a scan counts as done when its latest scan row is newer than when we queued it
-                when = (sc or {}).get("when", "")
+                # a scan counts as done when its latest scan row says 'done'
                 if sc and "done" in (sc.get("status", "") or "").lower():
                     done += 1
             pbar["value"] = done
@@ -7228,30 +7234,80 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- RCA
     def run_rca(self):
-        finds, missing = M.rca_network(self.mon, self.devices, self.issues, self.db)
-        self.rca_cache = (finds, missing)
-        t = self.trca
+        """Root cause: the network problem patterns PLUS the fleet's top sites and heaviest usage, so this one page
+        answers 'what's wrong AND what are people doing' (Rakesh, 14 Dec: root cause should show full sites + usage
+        history). Wrapped so a failure writes a message instead of leaving the page blank."""
+        t = getattr(self, "trca", None)
+        if t is None:
+            return
         t.configure(state="normal")
         t.delete("1.0", "end")
         t.insert("end", f"Root cause analysis - {time.strftime('%d-%b-%Y %H:%M')}\n", "h1")
-        if not self.raw:
-            t.insert("end", "Tip: run a Scan too, so devices have names in the findings.\n", "mute")
-        if not finds:
-            t.insert("end", "\nNo problem pattern found in the data collected so far.\n", "ok")
-        for n, f in enumerate(finds, 1):
-            t.insert("end", f"\n{n}. {f['title']}\n", "h")
-            t.insert("end", f"   Confidence: {f['conf']}\n", "crit" if f["conf"] == "High" else "warn")
-            t.insert("end", "   Evidence:\n", "mute")
-            for e in f["evidence"]:
-                t.insert("end", f"     - {e}\n", "mono")
-            t.insert("end", "   What to do:\n", "mute")
-            for a in f["actions"]:
-                t.insert("end", f"     > {a}\n", "ok")
-        if missing:
-            t.insert("end", "\nTo make this analysis more complete\n", "h")
-            for m in missing:
-                t.insert("end", f"  - {m}\n", "warn")
+        try:
+            finds, missing = M.rca_network(self.mon, self.devices, self.issues, self.db)
+            self.rca_cache = (finds, missing)
+            if not self.raw:
+                t.insert("end", "Tip: run a Scan too, so devices have names in the findings.\n", "mute")
+            if not finds:
+                t.insert("end", "\nNo network problem pattern found in the data collected so far.\n", "ok")
+            for n, f in enumerate(finds, 1):
+                t.insert("end", f"\n{n}. {f['title']}\n", "h")
+                t.insert("end", f"   Confidence: {f['conf']}\n", "crit" if f["conf"] == "High" else "warn")
+                t.insert("end", "   Evidence:\n", "mute")
+                for e in f["evidence"]:
+                    t.insert("end", f"     - {e}\n", "mono")
+                t.insert("end", "   What to do:\n", "mute")
+                for a in f["actions"]:
+                    t.insert("end", f"     > {a}\n", "ok")
+            if missing:
+                t.insert("end", "\nTo make this analysis more complete\n", "h")
+                for m in missing:
+                    t.insert("end", f"  - {m}\n", "warn")
+        except Exception as e:  # noqa: BLE001
+            t.insert("end", "\nCould not complete the network pattern analysis: %s\n" % e, "warn")
+        # ---- Top sites & heaviest usage across the fleet (from the agents' usage history) ----
+        try:
+            self._rca_usage_section(t)
+        except Exception as e:  # noqa: BLE001
+            t.insert("end", "\nUsage history could not be read: %s\n" % e, "mute")
         t.configure(state="disabled")
+
+    def _rca_usage_section(self, t):
+        """Append a fleet-wide 'top sites + heaviest PCs' section to the Root cause page from the agents' usage
+        history (the same data the Usage tab shows), so Root cause carries the full picture (Rakesh, 14 Dec)."""
+        folder = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+        usage = EP.read_usage(folder, days=14) or []
+        if not usage:
+            t.insert("end", "\nTop sites & usage\n", "h")
+            t.insert("end", "  No usage history yet - it builds as the agents report (needs website-name learning "
+                            "on for site names). See the Internet & Usage tab.\n", "mute")
+            return
+        from collections import Counter
+        sites = Counter()
+        heaviest = []
+        for d in usage:
+            pc = d.get("pc") or d.get("user") or "?"
+            visits = 0
+            for h in (d.get("history") or []):
+                dom = h.get("domain") or h.get("url") or ""
+                v = int(h.get("visits") or 1)
+                if dom:
+                    sites[dom] += v
+                visits += v
+            if visits:
+                heaviest.append((pc, visits))
+        t.insert("end", "\nTop sites across the office (last 14 days)\n", "h")
+        if sites:
+            for dom, v in sites.most_common(15):
+                t.insert("end", "   %-34s %d visits\n" % (dom[:34], v), "mono")
+        else:
+            t.insert("end", "   No browsing history recorded yet.\n", "mute")
+        heaviest.sort(key=lambda x: -x[1])
+        if heaviest:
+            t.insert("end", "\nBusiest PCs by browsing (last 14 days)\n", "h")
+            for pc, v in heaviest[:10]:
+                t.insert("end", "   %-22s %d visits\n" % (pc[:22], v), "mono")
+        t.insert("end", "\n(Full per-person apps, sites and productivity are in the Internet & Usage tab.)\n", "mute")
 
     def _fix_summary_data(self, now=None):
         """Gather the fixer+pattern summary from the shared folder's health history and the app's fix history.
@@ -9740,7 +9796,12 @@ class App(tk.Tk):
             ttk.Button(bar, text="Troubleshoot", style="Big.TButton", command=trouble).pack(side="left")
             ttk.Button(bar, text="All alerts / export", command=lambda: show("alerts")).pack(side="left", padx=6)
             ttk.Button(bar, text="Root cause", command=lambda: show("rca")).pack(side="left")
-            if "torrent" in text.lower():
+            # `text` is NOT in scope here (this is _popup_show, not _popup) - referencing it raised NameError, which
+            # aborted the build AFTER the button bar was packed but BEFORE the text area was created, leaving the
+            # blank pop-up with only the three buttons (Rakesh, 14 Dec: "blank alert pop up is still showing"). Use
+            # the newest queued alert line instead.
+            _latest_text = (self.alert_lines[-1][2] if self.alert_lines else "") or ""
+            if "torrent" in _latest_text.lower():
                 def torrent():
                     w.destroy()
                     self.show_tab("tools")

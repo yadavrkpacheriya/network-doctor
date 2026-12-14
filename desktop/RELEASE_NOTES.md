@@ -1,3 +1,21 @@
+## Network Doctor 8.64
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Fixed the blank pop-up (the real cause) and a crash in the screenshot list
+
+The blank alert pop-up was a bug in the app: the window referred to a value that doesn't exist where it was used, which stopped the window building right after its buttons - leaving the three buttons with an empty body. Fixed. A second crash in the screenshot list (it used a name that was never defined there) is fixed too - this also helped the screenshot list fail silently.
+
+### Root cause opens filled, with sites and usage
+
+Root cause was blank until you pressed the button, and it only showed network patterns. Now it **runs automatically when you open the tab**, never leaves a blank page even if one part fails, and includes a **"Top sites across the office" and "Busiest PCs by browsing"** section from the usage history - so one page shows what's wrong and what people are doing.
+
+### Disk health says why it's blank
+
+A PC on an older agent doesn't report disk health, so the column showed a bare "-". It now shows **"update agent"** for those PCs, so a blank reads as "this PC needs the newer agent", not a fault.
+
+---
+
 ## Network Doctor 8.63
 
 #### agent version 2.9.19   ·   mobile 1.84.3
