@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.62"
+VERSION = "8.63"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2117,18 +2117,45 @@ class App(tk.Tk):
         share = self._settings().get("endpoint_dir") or ""
         done = 0
         if action == "delete":
-            if not messagebox.askyesno(APP, "Clean %d PC(s) now?\n\n%s\n\nThe agent removes confirmed malware "
-                                       "(deleted, with a quarantine backup so it's undoable) and quarantines anything "
-                                       "suspicious. Safe business programs are left alone." % (len(pcs), ", ".join(pcs))):
-                return
+            # Split the selection: a signed business app (Office/OneDrive/WPS...) that the app judges a FALSE match
+            # has nothing to remove - Security clean would do nothing and it would come straight back (Rakesh, 14 Dec:
+            # "I cleaned all four but they're still here"). Clear those as false alarms; only queue a real clean for
+            # findings the app judges genuine.
+            import nd_pchealth as _PH
+            false_ids, real_pcs = set(), {}
             for pc in pcs:
+                for a in by_pc[pc]:
+                    try:
+                        r = AL.explain(a.get("text", ""), a.get("sev", "warning"), self.lip, self.gw, self.net)
+                        v = _PH.judge_alert(r.get("kind", ""), a.get("ip", ""), a.get("text", ""),
+                                            fleet=getattr(self, "_beacon_fleet", None)).get("verdict")
+                    except Exception:  # noqa: BLE001
+                        v = "check"
+                    if v == "likely_false":
+                        false_ids.add(a["id"])
+                    else:
+                        real_pcs.setdefault(pc, []).append(a)
+            real = sorted(real_pcs)
+            prompt = []
+            if real:
+                prompt.append("Clean %d PC(s): %s - the agent removes confirmed malware (undoable) and quarantines "
+                              "anything suspicious." % (len(real), ", ".join(real)))
+            if false_ids:
+                prompt.append("%d finding(s) are signed business programs (Office, OneDrive, WPS and the like) that "
+                              "only look suspicious - there's nothing to remove, so they'll just be cleared. Use "
+                              "'Whitelist' if you don't want them flagged again." % len(false_ids))
+            if not messagebox.askyesno(APP, "\n\n".join(prompt) + "\n\nGo ahead?"):
+                return
+            for pc in real:
                 if self._livepcs_fix_one(pc, "fix-security", "Security clean"):
                     done += 1
-                    self.alert_log.set_status({a["id"] for a in by_pc[pc]}, "acknowledged")
+                    self.alert_log.set_status({a["id"] for a in real_pcs[pc]}, "acknowledged")
+            if false_ids:
+                self.alert_log.set_status(false_ids, "acknowledged")
             self.alert_log.save()
             self._alerts_touched()
-            messagebox.showinfo(APP, "Security clean queued on %d PC(s). It runs within ~1 min; the findings will "
-                                "clear as the agent reports what it removed." % done)
+            messagebox.showinfo(APP, "Done. Cleaned %d PC(s); cleared %d false match(es). Real removals will show "
+                                "in 'Deleted / quarantined' as the agents report." % (done, len(false_ids)))
         elif action == "quarantine":
             if not messagebox.askyesno(APP, "Quarantine %d PC(s) at the router now?\n\n%s\n\nThis cuts their internet "
                                        "(local network still works so you can clean them). Undo any time from "

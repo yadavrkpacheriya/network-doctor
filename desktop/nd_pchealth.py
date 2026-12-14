@@ -617,6 +617,20 @@ def judge_alert(kind, item, detail, fleet=None):
                     "OneDrive, WPS, Tally, Chrome, Acronis and the like) in its normal install folder, not calling "
                     "out - a false match, not a hidden threat. A real threat runs from a temp/appdata folder and "
                     "calls an outside address."}
+        # A known business/Windows program that IS calling out, but only on a LOW score with no real proof, is a
+        # FALSE match - these apps phone home all day by design (Office/OneDrive updates & sync, WPS, Chrome,
+        # Tally's cloud). Without this, OfficeClickToRun.exe (score 7), OneDrive.exe (score 6) and wpp.exe (score 6)
+        # stayed as open 'Possible breach' alerts that Security clean could never remove - they are not malware, so
+        # nothing was removed and they never cleared (Rakesh, 14 Dec: "I cleaned all four but they're still here").
+        # A real threat here is already held above: confirmed-bad, a named malware family, or a high score (8+) each
+        # returned 'genuine' before this point, and hidden/encoded/downloaded code is proof too.
+        if calling and not confirmed and _is_safe_program(blob) \
+                and not any(s in d for s in ("hidden", "encoded", "download", "unsigned", "no name behind", "nameless")):
+            return {"verdict": "likely_false", "reason": "This is a known business / Windows program (Office, "
+                    "OneDrive, WPS, Tally, Chrome and the like) that normally talks to the internet - updates, sync "
+                    "and licence checks. On a low score with nothing hidden behind it, this is a false match, not a "
+                    "breach. (A real threat would score high, be unsigned, or run hidden/downloaded code.) Use "
+                    "'Whitelist' to stop it being flagged again."}
         # A bare "beacon" row names only an outside ADDRESS seen on a few passes - no program, no score. The words
         # "beacon"/"outside" in its own text used to make it count as "calling out" and so GENUINE, which turned
         # every unlisted Indian CDN / bank / Tally address into a breach push (Rakesh, 11 Dec). On its own it is

@@ -96,6 +96,18 @@ class JudgeAlert(unittest.TestCase):
     def test_beaconing_program_is_genuine(self):
         self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "calling out to the internet")["verdict"], "genuine")
 
+    def test_signed_business_app_calling_out_on_low_score_is_false(self):
+        # Rakesh, 14 Dec: OfficeClickToRun/OneDrive/wpp (score 6-7) sat as open 'breach' alerts that Security clean
+        # could never remove - they're signed business apps that phone home by design, not malware.
+        for exe, score in (("OfficeClickToRun.exe", 7), ("OneDrive.exe", 6), ("wpp.exe", 6)):
+            txt = "X: Possible breach: %s (score %d) is calling out to the internet" % (exe, score)
+            self.assertEqual(PH.judge_alert("rogue_program", exe, txt)["verdict"], "likely_false", exe)
+        # but a HIGH score, or hidden/unsigned proof, is still a real threat even for a business-looking name
+        self.assertEqual(PH.judge_alert("rogue_program", "OneDrive.exe",
+                         "Possible breach: OneDrive.exe (score 9) is calling out")["verdict"], "genuine")
+        self.assertEqual(PH.judge_alert("rogue_program", "svchost.exe",
+                         "svchost.exe calling out and running hidden downloaded code")["verdict"], "genuine")
+
     def test_fleet_shared_beacon_is_a_false_alarm(self):
         # Rakesh, 14 Dec: 9 PCs phoning home to 72.154.7.x sat open for days. Many PCs -> shared office service.
         fleet = {"ip": {"72.154.7.100": 7}, "net": {"72.154.7": 9}}

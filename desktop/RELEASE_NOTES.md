@@ -1,3 +1,17 @@
+## Network Doctor 8.63
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### Office / OneDrive / WPS "breach" alerts clear themselves
+
+Alerts like "OfficeClickToRun.exe (score 7) is calling out", "OneDrive.exe (score 6)" and "wpp.exe (score 6)" kept coming back no matter how many times you pressed Security clean - because there was nothing to remove. These are **signed Microsoft / WPS business programs** that talk to the internet by design (updates, sync, licence checks), so the clean (correctly) left them alone, and the alert never cleared.
+
+Now the app recognises a **known business program calling out on a low score, with nothing hidden behind it, as a false match** - it's cleared automatically and won't be raised again. A real threat still stays: a high score (8+), an unsigned or hidden/downloaded program, or a named malware family is held for you as before.
+
+"Delete / clean" is also smarter: it clears these false matches instead of queuing a clean that can't remove them, and tells you to use **Whitelist** if you don't want them flagged again. (A real hardware fault like the HR disk's unreadable sectors still stays - that needs the disk replaced, not a clean.)
+
+---
+
 ## Network Doctor 8.62
 
 #### agent version 2.9.19   ·   mobile 1.84.3
