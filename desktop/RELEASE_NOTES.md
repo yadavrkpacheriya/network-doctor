@@ -1,3 +1,21 @@
+## Network Doctor 8.62
+
+#### agent version 2.9.19   ·   mobile 1.84.3
+
+### No more blank alert pop-up
+
+The alert pop-up could come up blank if one alert in the batch couldn't be read. Each line is now handled on its own, so one odd alert can never blank the whole window - and if nothing can be shown, the window says so and points to the Alerts list instead of sitting empty.
+
+### Diagnose all agents - one view
+
+A new **"Diagnose all agents"** button (Computers tab) shows every PC's agent in one list, problems first: agent version, whether it's reporting, its worst finding, last scan result, and whether screenshots are arriving - each with a plain "what's wrong" line. Fix or deep-scan a PC straight from the list.
+
+### Progress bar for scans
+
+Running "Deep scan + clean" on all PCs now shows a **progress bar with an approximate time** ("4 of 24 finished · about 3 min left"), so you can see it working instead of wondering. You can send it to the background any time.
+
+---
+
 ## Network Doctor 8.61
 
 #### agent version 2.9.19   ·   mobile 1.84.3

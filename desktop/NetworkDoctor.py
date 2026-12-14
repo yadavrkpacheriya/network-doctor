@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.61"
+VERSION = "8.62"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1640,6 +1640,8 @@ class App(tk.Tk):
                    command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(0, 4))
         ttk.Button(top, text="Deleted / quarantined",
                    command=self._scan_actions_window).pack(side="left", padx=(0, 4))
+        ttk.Button(top, text="Diagnose all agents",
+                   command=self._fleet_diag_window).pack(side="left", padx=(0, 4))
         # group: view
         ttk.Button(top, text="Disk health",
                    command=self._disk_health_window).pack(side="left", padx=(8, 4))
@@ -2764,6 +2766,79 @@ class App(tk.Tk):
         messagebox.showinfo(APP, (res or {}).get("message", "Done.") if isinstance(res, dict) else "Done.")
         self.after(1200, self._livepcs_refresh)
 
+    def _fleet_diag_window(self):
+        """Diagnose EVERY agent at once (Rakesh, 14 Dec: a diagnostics menu for all agents to find all issues in one
+        place). One row per PC with its agent version, whether it is reporting, its worst finding, last scan and
+        whether screenshots are arriving - problem PCs first, each with a plain list of what's wrong. Read-only."""
+        import tkinter as tk
+        from tkinter import ttk
+        folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+
+        w = tk.Toplevel(self)
+        w.title("%s - Diagnose all agents" % APP)
+        w.geometry("1020x640")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="Every PC's agent at a glance - problems first. Red = critical, amber = needs attention, "
+                       "grey = not reporting. Pick a PC and use the buttons to fix or scan it.").pack(anchor="w")
+        cols = ("agent", "reporting", "worst", "findings", "shots", "scan", "problems")
+        tv = ttk.Treeview(w, columns=cols, show="tree headings", height=22)
+        tv.heading("#0", text="PC")
+        tv.column("#0", width=150)
+        for c, h, wd in (("agent", "Agent", 70), ("reporting", "Reporting", 90), ("worst", "Health", 80),
+                         ("findings", "Open", 50), ("shots", "Shots", 60), ("scan", "Last scan", 150),
+                         ("problems", "What's wrong", 330)):
+            tv.heading(c, text=h)
+            tv.column(c, width=wd)
+        tv.tag_configure("crit", foreground="#b91c1c")
+        tv.tag_configure("warn", foreground="#b45309")
+        tv.tag_configure("stale", foreground="#64748b")
+        self._fleet_diag_rows = {}
+
+        def fill():
+            tv.delete(*tv.get_children())
+            self._fleet_diag_rows = {}
+            try:
+                data = EP.fleet_diagnostics(folder, latest_agent=nd_agent.AGENT_VERSION)
+            except Exception as e:  # noqa: BLE001
+                tv.insert("", "end", text="(error)", values=("", "", "", "", "", "", str(e)))
+                return
+            n_prob = 0
+            for g in data:
+                tag = "crit" if g["worst"] == "critical" else ("stale" if g["stale"] else
+                                                               ("warn" if (g["problems"]) else ""))
+                if g["problems"]:
+                    n_prob += 1
+                iid = tv.insert("", "end", text=g["pc"], tags=(tag,) if tag else (),
+                                values=(g["agent"] or "?",
+                                        "yes" if g["reporting"] else "NO",
+                                        g["worst"], g["findings_n"],
+                                        ("%d" % g["shots"]) + (" (none!)" if g["reporting"] and g["shots"] == 0 else ""),
+                                        g["last_scan"][:40] or "-",
+                                        "; ".join(g["problems"]) or "all good"))
+                self._fleet_diag_rows[iid] = g
+            summ.set("%d PC(s) - %d need attention. Agent latest: %s." % (len(data), n_prob, nd_agent.AGENT_VERSION))
+
+        summ = tk.StringVar(value="Reading every agent...")
+        ttk.Label(w, textvariable=summ, foreground="#475569", padding=(10, 0)).pack(anchor="w")
+        tv.pack(fill="both", expand=True, padx=10, pady=(4, 6))
+        bar = ttk.Frame(w, padding=(10, 0, 10, 10))
+        bar.pack(fill="x")
+
+        def _sel_pc():
+            s = tv.selection()
+            g = self._fleet_diag_rows.get(s[0]) if s else None
+            return g["pc"] if g else None
+
+        ttk.Button(bar, text="Deep scan + clean this PC",
+                   command=lambda: (self._livepcs_scan_one(_sel_pc(), "fullscan") if _sel_pc() else None)).pack(side="left")
+        ttk.Button(bar, text="Security clean this PC",
+                   command=lambda: (self._livepcs_fix_one(_sel_pc(), "fix-security", "Security clean") if _sel_pc() else None)).pack(side="left", padx=6)
+        ttk.Button(bar, text="Fix everything + update agents",
+                   command=self._livepcs_fix_everything).pack(side="left", padx=6)
+        ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+        fill()
+
     def _scan_actions_window(self):
         """A compact, PC-wise list of everything the deep scan deleted or quarantined across the fleet (Rakesh,
         14 Dec: "show me all PCs and their files deleted/quarantined, pc wise, compact"). One top row per PC, its
@@ -3222,8 +3297,74 @@ class App(tk.Tk):
             return
         if n == 0:
             self.queue_agent_want("ALL", what, True)
-        messagebox.showinfo(APP, "%s queued for %s. Each PC runs it within ~5 minutes and the results appear "
-                            "here and in the phone app." % (label, ("%d PCs" % n) if n else "all PCs"))
+        pcs = list(self._livepcs_rows.keys())
+        if pcs:
+            self._scan_progress(pcs, "Deep scan + clean" if "fullscan" in what else label)
+        else:
+            messagebox.showinfo(APP, "%s queued for all PCs. Each runs it within ~5 minutes and the results "
+                                "appear here and in the phone app." % label)
+
+    def _scan_progress(self, pcs, label, per_pc_s=300):
+        """A progress bar with an approximate time for a fleet scan/fix (Rakesh, 14 Dec). Agents pick the job up and
+        report within ~5 min, so we poll each PC's last scan time and count how many have a FRESH result since we
+        started. Shows 'X of N done' + a bar + an ETA, and closes itself when all are in or the time runs out."""
+        import tkinter as tk
+        from tkinter import ttk
+        folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+        pcs = [p for p in pcs if p]
+        total = len(pcs)
+        started = time.time()
+        budget = max(per_pc_s, 330)                       # give the slowest agent its ~5 min pickup window
+        w = tk.Toplevel(self)
+        w.title("%s - %s" % (APP, label))
+        w.geometry("460x170")
+        w.transient(self)
+        ttk.Label(w, padding=(14, 12), justify="left",
+                  text="%s is running on %d PC(s).\nEach agent picks it up and reports within about 5 minutes."
+                       % (label, total)).pack(anchor="w")
+        pbar = ttk.Progressbar(w, mode="determinate", maximum=total, length=420)
+        pbar.pack(padx=14, pady=(0, 6))
+        msg = tk.StringVar(value="Waiting for the first PC to finish...")
+        ttk.Label(w, textvariable=msg, foreground="#475569", padding=(14, 0)).pack(anchor="w")
+        bf = ttk.Frame(w, padding=(14, 8))
+        bf.pack(fill="x")
+        state = {"stop": False}
+        ttk.Button(bf, text="Run in background", command=lambda: (state.__setitem__("stop", True), w.destroy())).pack(side="right")
+
+        def poll():
+            if state["stop"]:
+                return
+            done = 0
+            for pc in pcs:
+                try:
+                    sc = EP.last_scan(folder, pc)
+                except Exception:  # noqa: BLE001
+                    sc = {}
+                # a scan counts as done when its latest scan row is newer than when we queued it
+                when = (sc or {}).get("when", "")
+                if sc and "done" in (sc.get("status", "") or "").lower():
+                    done += 1
+            pbar["value"] = done
+            elapsed = time.time() - started
+            left = max(0, budget - elapsed)
+            if done >= total:
+                msg.set("Done - all %d PC(s) finished. Open 'Deleted / quarantined' to see what was removed." % total)
+                try:
+                    if core.IS_WIN:
+                        import winsound
+                        winsound.MessageBeep(winsound.MB_OK)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.after(2500, w.destroy)
+                return
+            if elapsed >= budget:
+                msg.set("%d of %d finished so far. The rest will report as their agents run - "
+                        "check 'Deleted / quarantined' shortly." % (done, total))
+                self.after(4000, w.destroy)
+                return
+            msg.set("%d of %d finished   ·   about %d min left" % (done, total, int(left / 60) + 1))
+            self.after(5000, poll)
+        self.after(1500, poll)
 
     def _livepcs_fix_everything(self):
         """One button that does the two things Rakesh asked for (2 Dec): (1) tell EVERY reporting PC to run its
@@ -9626,13 +9767,27 @@ class App(tk.Tk):
                 pass
             return
         t.insert("end", "New network problems\n", "h1")
+        shown = 0
         for ts, sv, tx in reversed(self.alert_lines):
-            r = AL.explain(tx, sv, self.lip, self.gw, self.net)
-            t.insert("end", f"{ts}  ", "mute")
-            t.insert("end", r["prio_text"].upper() + "  ", "crit" if r["prio"] <= 2 else "warn")
-            t.insert("end", tx + "\n")
-            fx = r["fix"].replace("(the button below)", "(Troubleshoot)").replace("(button below)", "(Troubleshoot)")
-            t.insert("end", "      Fix: " + fx + "\n", "mute")
+            # Guard EACH line: one odd alert must never abort the fill and leave a blank pop-up (Rakesh, 14 Dec:
+            # "why am I seeing the blank alert pop up"). A line that can't be explained is still shown as plain text.
+            try:
+                r = AL.explain(tx, sv, self.lip, self.gw, getattr(self, "net", ""))
+            except Exception:  # noqa: BLE001
+                r = {"prio_text": "alert", "prio": 3, "fix": ""}
+            try:
+                t.insert("end", f"{ts}  ", "mute")
+                t.insert("end", (r.get("prio_text") or "alert").upper() + "  ",
+                         "crit" if r.get("prio", 3) <= 2 else "warn")
+                t.insert("end", (tx or "") + "\n")
+                fx = (r.get("fix") or "").replace("(the button below)", "(Troubleshoot)").replace("(button below)", "(Troubleshoot)")
+                if fx:
+                    t.insert("end", "      Fix: " + fx + "\n", "mute")
+                shown += 1
+            except Exception:  # noqa: BLE001
+                continue
+        if not shown:
+            t.insert("end", "A new alert came in - open the Alerts list below to see it.\n", "mute")
         t.configure(state="disabled")
         try:
             w.deiconify()

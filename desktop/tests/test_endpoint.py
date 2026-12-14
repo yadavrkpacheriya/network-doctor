@@ -436,3 +436,36 @@ def test_scan_actions_is_pc_wise_and_compact(tmp_path):
     assert by_pc["STORE"]["quarantined"][0]["name"] == "weird.exe"
     # the reason is trimmed of the parenthetical tail so the row stays short
     assert "a copy is in quarantine" not in by_pc["RAHUL-ACCOUNTS"]["deleted"][0]["reason"]
+
+
+def test_shot_status_tells_pictures_from_the_log(tmp_path):
+    # Rakesh, 14 Dec: 'I can't see screenshots' -> know per PC whether shots and their log arrived.
+    import nd_endpoint as EP, os
+    pv = tmp_path / EP.PRIVATE_SUBDIR
+    pv.mkdir()
+    (pv / "shot-GOVIND-20261214-101500.jpg").write_bytes(b"\xff\xd8xx\xff\xd9")
+    (pv / "screennames-GOVIND.csv").write_text("epoch,app,title,shot\n1,Chrome,Sheet,shot-GOVIND-20261214-101500.jpg\n", "utf-8")
+    # a PC whose log arrived but NO pictures did
+    (pv / "screennames-STORE.csv").write_text("epoch,app,title,shot\n1,Chrome,Sheet,shot-STORE-20261214-101500.jpg\n", "utf-8")
+    st = {g["pc"]: g for g in EP.shot_status(str(tmp_path))}
+    assert st["GOVIND"]["shots"] == 1 and st["GOVIND"]["rows"] == 1
+    assert st["STORE"]["shots"] == 0 and st["STORE"]["rows"] == 1   # log but no pictures
+
+
+def test_fleet_diagnostics_flags_each_pc(tmp_path):
+    # Rakesh, 14 Dec: one diagnostics view for every agent. A stale PC and an old-agent PC each get a problem noted.
+    import nd_endpoint as EP, time, json
+    now = time.time()
+    # a fresh, healthy PC on the latest agent
+    (tmp_path / "pc-GOVIND.json").write_text(json.dumps({"hostname": "GOVIND", "ip": "192.168.0.5", "agent": "2.9.19"}), "utf-8")
+    # an old-agent PC
+    (tmp_path / "pc-STORE.json").write_text(json.dumps({"hostname": "STORE", "ip": "192.168.0.6", "agent": "2.9.10"}), "utf-8")
+    import os
+    # make GOVIND's file fresh, STORE's old (stale)
+    os.utime(tmp_path / "pc-GOVIND.json", (now, now))
+    os.utime(tmp_path / "pc-STORE.json", (now - 7200, now - 7200))
+    diag = {g["pc"].upper(): g for g in EP.fleet_diagnostics(str(tmp_path), now=now, latest_agent="2.9.19")}
+    assert diag["STORE"]["agent_old"] is True
+    assert any("old" in p.lower() for p in diag["STORE"]["problems"])
+    assert diag["STORE"]["stale"] is True
+    assert diag["GOVIND"]["reporting"] is True and diag["GOVIND"]["agent_old"] is False

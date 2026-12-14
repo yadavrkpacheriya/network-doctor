@@ -62,6 +62,109 @@ def is_private_record(name):
     return any(n.startswith(p) for p in _PRIVATE_PREFIXES)
 
 
+def shot_status(folder, now=None):
+    """Per-PC screenshot delivery status, so 'I can't see screenshots' becomes a concrete cause (Rakesh, 14 Dec).
+    For each PC that has EITHER a screenshot file or a screennames log on the IT PC, returns
+        {pc, shots: <#shot files>, rows: <#screennames rows>, newest: <epoch of newest shot>, newest_when: '<HH:MM>'}
+    newest-first. A PC with rows but 0 shots means the log arrived but the pictures didn't; a PC absent entirely
+    means its agent delivered nothing. Read-only; never raises."""
+    import re as _re
+    now = float(now if now is not None else time.time())
+    by = {}
+    for d in _dirs(folder):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            low = name.lower()
+            m = _re.match(r"shot-(.+?)-(\d{8})-(\d{6})(?:-full)?\.jpg(?:\.enc)?$", low)
+            if m:
+                pc = m.group(1).upper()
+                g = by.setdefault(pc, {"pc": pc, "shots": 0, "rows": 0, "newest": 0})
+                g["shots"] += 1
+                try:
+                    ep = time.mktime(time.strptime(m.group(2) + m.group(3), "%Y%m%d%H%M%S"))
+                    if ep > g["newest"]:
+                        g["newest"] = ep
+                except ValueError:
+                    pass
+                continue
+            m = _re.match(r"screennames-(.+?)\.csv$", low)
+            if m:
+                pc = m.group(1).upper()
+                g = by.setdefault(pc, {"pc": pc, "shots": 0, "rows": 0, "newest": 0})
+                try:
+                    with open(os.path.join(d, name), encoding="utf-8-sig", errors="replace") as fh:
+                        g["rows"] += sum(1 for ln in fh if ln.strip() and not ln.lower().startswith("epoch,"))
+                except OSError:
+                    pass
+    out = list(by.values())
+    for g in out:
+        g["newest_when"] = time.strftime("%d-%b %H:%M", time.localtime(g["newest"])) if g["newest"] else ""
+    out.sort(key=lambda g: -g["newest"])
+    return out
+
+
+def fleet_diagnostics(folder, now=None, latest_agent=None, stale_s=3600):
+    """One diagnosis per agent PC, so every PC's issues are seen at once (Rakesh, 14 Dec: a diagnostics menu for
+    all agents to find all issues at once). Merges live_pcs (agent version, freshness, health, open findings), the
+    last scan result, and screenshot delivery. Returns [{pc, ip, agent, reporting, stale, agent_old, worst,
+    findings_n, last_scan, shots, shot_rows, problems:[...]}], worst PCs first. `problems` is a short list of the
+    concrete things wrong on this PC, ready to show. Read-only; never raises."""
+    now = float(now if now is not None else time.time())
+    try:
+        pcs = live_pcs(folder, now=now)
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        shots = {g["pc"]: g for g in shot_status(folder, now=now)}
+    except Exception:  # noqa: BLE001
+        shots = {}
+    def _ver_tuple(v):
+        try:
+            return tuple(int(x) for x in str(v).split("."))
+        except Exception:  # noqa: BLE001
+            return (0,)
+    newest_ver = _ver_tuple(latest_agent) if latest_agent else None
+    out = []
+    for r in pcs:
+        pc = (r.get("pc") or "").upper()
+        age = r.get("age_s")
+        reporting = age is not None and age <= stale_s
+        agent_old = bool(newest_ver and _ver_tuple(r.get("agent")) < newest_ver)
+        worst = r.get("worst", "ok")
+        findings = [f for f in (r.get("findings") or []) if f]
+        sc = {}
+        try:
+            sc = last_scan(folder, pc, now=now) or {}
+        except Exception:  # noqa: BLE001
+            sc = {}
+        sh = shots.get(pc, {})
+        problems = []
+        if not reporting:
+            mins = int((age or 0) / 60) if age is not None else None
+            problems.append("Not reporting" + (" (last seen %d min ago)" % mins if mins is not None else " (never seen)"))
+        if agent_old:
+            problems.append("Agent is old (%s) - needs update to %s" % (r.get("agent") or "?", latest_agent))
+        if worst == "critical":
+            problems.append("Critical finding open")
+        elif worst == "warning":
+            problems.append("Warning open")
+        if reporting and sh.get("shots", 0) == 0:
+            problems.append("No screenshots arriving" + (" (log is, pictures aren't)" if sh.get("rows") else ""))
+        out.append({"pc": r.get("pc") or pc, "ip": r.get("ip", ""), "agent": r.get("agent", ""),
+                    "reporting": reporting, "stale": not reporting, "agent_old": agent_old,
+                    "worst": worst, "findings_n": len(findings),
+                    "last_scan": (sc.get("kind", "") + ": " + sc.get("status", "")) if sc else "",
+                    "shots": sh.get("shots", 0), "shot_rows": sh.get("rows", 0),
+                    "shot_when": sh.get("newest_when", ""), "last": r.get("last", ""),
+                    "problems": problems})
+    rank = {"critical": 0, "warning": 1, "note": 2, "ok": 3}
+    out.sort(key=lambda g: (not g["problems"], g["reporting"], rank.get(g["worst"], 3)))
+    return out
+
+
 _LOCKED = set()
 
 
