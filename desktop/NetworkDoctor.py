@@ -6074,7 +6074,11 @@ class App(tk.Tk):
         if time.time() - self._rec_t > 120:   # recorders: pick up what they recorded while this PC was off
             self._rec_t = time.time()
             self._recorders_import()
-        if time.time() - self._dns_poll_t < 60:  # router DNS cache: names of the sites each address belongs to
+        # router DNS cache: names of the sites each address belongs to. Printing the whole cache costs the router
+        # CPU (thousands of entries); while this PC's own DNS server answers the office it already sees every
+        # name, so read the router's cache only every 5 minutes then.
+        every = 300 if (self.dnsfilter is not None and self.dnsfilter.queries) else 60
+        if time.time() - self._dns_poll_t < every:
             return
         self._dns_poll_t = time.time()
         c = RO.from_settings(self._settings(), self.gw)
@@ -6993,13 +6997,30 @@ class App(tk.Tk):
         if self.usage:
             fw.on_answer = self.usage.dns_seen
         self.dnsfilter = fw
+        # Let the office reach this DNS server through Windows Firewall (UDP+TCP 53, local subnet only). A blocked
+        # question is not refused, it is silently dropped - every PC then waits a second per new name before its
+        # backup DNS (14 Dec "dns is making internet slow for all"). The rule is removed when the filter stops.
+        threading.Thread(target=self._dns_firewall_rule, args=(True,), daemon=True).start()
         self._verify_internet_or_revert()   # if this PC can't resolve after starting the filter, self-heal
         return True
+
+    def _dns_firewall_rule(self, on):
+        import nd_dnsfilter as DNSF   # (DF is nd_defense here)
+        try:
+            done = DNSF.open_firewall() if on else DNSF.close_firewall()
+        except Exception:  # noqa: BLE001
+            done = False
+        if done:
+            self.q.put(("call", lambda: self._log_event(
+                "info", ("Allowed the office to reach this PC's DNS server in Windows Firewall (rule '%s', UDP/TCP "
+                         "53, local network only)." if on else
+                         "Removed the Windows Firewall rule '%s' (website filter stopped).") % DNSF.FW_RULE, "DNS")))
 
     def dns_filter_stop(self):
         if self.dnsfilter:
             self.dnsfilter.stop()
             self.dnsfilter = None
+            threading.Thread(target=self._dns_firewall_rule, args=(False,), daemon=True).start()
         # Safety net (Rakesh, 9 Dec): if we had pointed the router's DHCP DNS at THIS PC, we must point it back at
         # the router now - otherwise every PC (and this one) keeps asking a resolver that is no longer running and
         # loses all name resolution ("DNS request timed out, Server 192.168.0.20"). Restoring DHCP DNS to the
@@ -9879,8 +9900,12 @@ class App(tk.Tk):
             return
         snap = self.dnsfilter.snapshot()
         if snap["queries"]:
+            hit = snap.get("cache_hits", 0) * 100 // max(1, snap["queries"])
+            up = snap.get("upstream_ms")
             self.var_dnsfilter_info.set(f"on - {snap['queries']:,} look-ups from {len(snap['clients'])} "
-                                        f"device(s), {snap['blocked']:,} blocked")
+                                        f"device(s), {snap['blocked']:,} blocked, {hit}% from cache"
+                                        + (f", internet DNS {up:.0f} ms" if up is not None else "")
+                                        + (f", {snap['failed']:,} failed" if snap.get("failed") else ""))
         else:
             self.var_dnsfilter_info.set("on - no device uses this PC as its DNS server yet (set it on the router)")
 

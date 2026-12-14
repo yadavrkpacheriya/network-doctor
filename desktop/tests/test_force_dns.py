@@ -9,7 +9,7 @@ import nd_tools as T  # noqa: E402
 def test_apply_redirects_53_and_drops_853():
     apply, undo = T.force_dns_commands()
     assert "dst-port=53 action=redirect" in apply and "protocol=udp" in apply and "protocol=tcp" in apply
-    assert "dst-port=853 action=drop" in apply
+    assert "dst-port=853 action=reject" in apply   # reset, not drop: phones fall back at once
     assert 'comment="ND dns-force' in apply
 
 
