@@ -175,6 +175,7 @@ function Send-Passkey($mins = 90) {
 # continues from the exact byte and never sends a line twice.
 # >>> SYNC-HTTP
 $RepUrls = @(); $RepKey = ""; $RepGood = ""; $RepWait = 0; $RepPass = 0; $RepFails = 0
+$script:SyncMark = @{}                                          # .sync mark path -> its value (see Sync-Http)
 try {
     $rf = $env:ND_REPORT_FILE                                       # (set only by the automatic test)
     if (-not $rf) { $rf = Join-Path $env:ProgramData "NetworkDoctor\report.txt" }
@@ -212,6 +213,7 @@ function Sync-Http {
     if (-not $RepKey -or -not $RepUrls) { return }
     if ($script:RepWait -gt 0) { $script:RepWait--; return }       # the app was off last time: do not retry every minute
     $probe = ($script:RepPass % 30 -eq 0); $script:RepPass++        # at start and every ~30 min: verify, see below
+    if ($null -eq $script:SyncMark) { $script:SyncMark = @{} }
     $sd = Join-Path $local ".sync"
     New-Item -ItemType Directory -Force -Path $sd | Out-Null
     $fresh = (Get-Date).AddDays(-35)
@@ -227,13 +229,19 @@ function Sync-Http {
         foreach ($f in $files) {
             $mark = Join-Path $sd ($f.Name + ".pos")
             $name = [uri]::EscapeDataString($f.Name)
-            $old = ""; try { if (Test-Path -LiteralPath $mark) { $old = [string](Get-Content -LiteralPath $mark -TotalCount 1) } } catch {}
+            # the mark is read from disk once per run and then kept in memory (14 Dec, lighter agent: two file reads
+            # per report file every minute, for files that mostly had nothing new)
+            if ($script:SyncMark.ContainsKey($mark)) { $old = [string]$script:SyncMark[$mark] }
+            else {
+                $old = ""; try { if (Test-Path -LiteralPath $mark) { $old = [string](Get-Content -LiteralPath $mark -TotalCount 1) } } catch {}
+                $script:SyncMark[$mark] = $old
+            }
             if ($f.Extension -eq ".json") {                           # small, replaced whole when it changed
                 $stamp = [string]$f.LastWriteTimeUtc.Ticks
                 if ($old -eq $stamp) { continue }
                 $n = Http-Post "$u/api/agent?name=$name&replace=1" ([IO.File]::ReadAllBytes($f.FullName))
                 if ($n -lt 0) { $ok = $false; break }
-                Set-Content -LiteralPath $mark -Value $stamp -Encoding ASCII
+                Set-Content -LiteralPath $mark -Value $stamp -Encoding ASCII; $script:SyncMark[$mark] = $stamp
                 continue
             }
             $pos = [int64]0; try { if ($old) { $pos = [int64]$old } } catch { $pos = [int64]0 }
@@ -250,7 +258,7 @@ function Sync-Http {
                     if ($n -lt 0) { $ok = $false; break }
                     if ($n -eq $pos) { break }
                     $pos = $n
-                    Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII
+                    Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII; $script:SyncMark[$mark] = [string]$pos
                     continue
                 }
                 $want = [int][Math]::Min([int64]262144, $len - $pos)
@@ -272,7 +280,7 @@ function Sync-Http {
                 if ($n -lt 0) { $ok = $false; break }
                 $stuck = ($n -eq $pos)                                # refused without moving (file full): leave it
                 $pos = $n                                             # the app's size is the truth to continue from
-                Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII
+                Set-Content -LiteralPath $mark -Value ([string]$pos) -Encoding ASCII; $script:SyncMark[$mark] = [string]$pos
                 if ($stuck) { break }
             }
             if (-not $ok) { break }
@@ -490,6 +498,42 @@ function Slow-Cause {
 }
 
 $script:HiCpu = 0; $script:HiRam = 0; $script:HiDisk = 0
+# Lighter (14 Dec): the overload watch asked WMI twice and started Get-Counter every minute on every PC - WMI work
+# runs in WmiPrvSE.exe at normal priority, outside this agent's low priority. The same three numbers now come from
+# performance counters this process opens once and keeps: reading one is a memory read, and the CPU and disk figures
+# become the AVERAGE over the whole minute instead of one instant, which is what "pegged for minutes" means anyway.
+# If the counters cannot be opened (a damaged counter registry, another display language), the old WMI read is used.
+$script:LoadInit = $false; $script:LoadCpuC = $null; $script:LoadDiskC = $null
+function Load-Sample {
+    if (-not $script:LoadInit) {
+        $script:LoadInit = $true
+        try { $script:LoadCpuC = New-Object System.Diagnostics.PerformanceCounter("Processor", "% Processor Time", "_Total"); [void]$script:LoadCpuC.NextValue() } catch { $script:LoadCpuC = $null }
+        try { $script:LoadDiskC = New-Object System.Diagnostics.PerformanceCounter("PhysicalDisk", "% Idle Time", "_Total"); [void]$script:LoadDiskC.NextValue() } catch { $script:LoadDiskC = $null }
+        try { Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop } catch {}   # a real assembly load, no compile
+        if ($script:LoadCpuC) { return $null }                     # a counter's first value is always 0: prime only
+    }
+    $cpu = $null; $ram = $null; $disk = $null
+    if ($script:LoadCpuC) { try { $cpu = [math]::Round($script:LoadCpuC.NextValue()) } catch { $script:LoadCpuC = $null } }
+    if ($script:LoadDiskC) {
+        try { $disk = [math]::Round(100 - [math]::Min(100, [math]::Max(0, $script:LoadDiskC.NextValue()))) } catch { $script:LoadDiskC = $null }
+    }
+    try {
+        $ci = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+        if ($ci.TotalPhysicalMemory -gt 0) { $ram = [math]::Round(100 * ($ci.TotalPhysicalMemory - $ci.AvailablePhysicalMemory) / $ci.TotalPhysicalMemory) }
+    } catch {}
+    if ($null -eq $cpu) {
+        $cpu = [math]::Round((Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average)
+    }
+    if ($null -eq $ram) {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+        $ram = if ($os -and $os.TotalVisibleMemorySize) { [math]::Round(100 * ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) } else { 0 }
+    }
+    if ($null -eq $disk -and -not $script:LoadDiskC) {
+        try { $idle = (Get-Counter '\PhysicalDisk(_Total)\% Idle Time' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue; if ($null -ne $idle) { $disk = [math]::Round(100 - $idle) } } catch {}
+    }
+    return @{ cpu = $cpu; ram = $ram; disk = $disk }
+}
+
 function Watch-Overload {
     # A PC pegged at 100% CPU/RAM/disk hangs - and because it's hung, its full report can time out, so it goes STALE
     # and the overload NEVER reaches the list to be fixed (Rakesh, 12 Dec: "100% many times, they hang, not in the
@@ -498,11 +542,9 @@ function Watch-Overload {
     # as a health row that Sync-Http delivers incrementally even when the PC is busy. Get-PcHealth (hourly) still does
     # the deeper "which program" analysis; this is the fast tripwire that gets a hang onto the list.
     try {
-        $cpu = [math]::Round((Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average)
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
-        $ram = if ($os -and $os.TotalVisibleMemorySize) { [math]::Round(100 * ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize) } else { 0 }
-        $diskBusy = $null
-        try { $idle = (Get-Counter '\PhysicalDisk(_Total)\% Idle Time' -ErrorAction SilentlyContinue).CounterSamples[0].CookedValue; if ($null -ne $idle) { $diskBusy = [math]::Round(100 - $idle) } } catch {}
+        $ld = Load-Sample
+        if (-not $ld) { return }                                   # counters just opened: the first reading is next minute
+        $cpu = $ld.cpu; $ram = $ld.ram; $diskBusy = $ld.disk
 
         $script:HiCpu  = if ($cpu  -ge 92) { $script:HiCpu + 1 } else { 0 }
         $script:HiRam  = if ($ram  -ge 92) { $script:HiRam + 1 } else { 0 }
@@ -3146,9 +3188,20 @@ function Send-Details {
 }
 
 # ---------- which app uses the network right now (process <-> remote address) ----------
+# Lighter (14 Dec, "make app more light"): the same open connection used to be written again EVERY minute - a
+# browser holding 30 connections all day wrote ~16,000 identical rows a day per PC, each row its own file write,
+# and every one of them travelled to the IT PC. A connection is now written when it is first seen and again only
+# if it is still open ConnRepeatMin later, all of a minute's rows in one write. Nothing new is ever skipped.
+$ConnRepeatMin = 15
+$script:ConnSeen = @{}
 function Send-Connections {
+    if ($null -eq $script:ConnSeen) { $script:ConnSeen = @{} }
+    $repeat = 15; if ($ConnRepeatMin) { $repeat = [int]$ConnRepeatMin }
     $procs = @{}; Get-Process | ForEach-Object { $procs[$_.Id] = $_.ProcessName }
     $seen = @{}
+    $nowU = [DateTime]::UtcNow
+    $stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $lines = New-Object System.Collections.Generic.List[string]
     foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
         $r = $c.RemoteAddress
         if ($r -in @('127.0.0.1','::1','0.0.0.0','::') -or $r -like '192.168.*' -or $r -like '10.*' -or
@@ -3156,8 +3209,18 @@ function Send-Connections {
         $name = $procs[[int]$c.OwningProcess]; if (-not $name) { continue }
         $k = "$name|$r|$($c.RemotePort)"
         if ($seen[$k]) { continue }; $seen[$k] = $true
-        Append "conn-$pc-$month.csv" "time,pc,user,process,local_ip,remote_ip,remote_port" `
-            (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, $user, (Csv $name), $c.LocalAddress, $r, $c.RemotePort -join ",")
+        $last = $script:ConnSeen[$k]
+        if ($last -and ($nowU - $last).TotalMinutes -lt $repeat) { continue }   # written a moment ago
+        $script:ConnSeen[$k] = $nowU
+        $lines.Add((($stamp, $pc, $user, (Csv $name), $c.LocalAddress, $r, $c.RemotePort) -join ","))
+    }
+    if ($script:ConnSeen.Count -gt 3000) {                     # forget connections long closed (bounded memory)
+        foreach ($k in @($script:ConnSeen.Keys)) {
+            if (($nowU - $script:ConnSeen[$k]).TotalMinutes -ge $repeat) { $script:ConnSeen.Remove($k) }
+        }
+    }
+    if ($lines.Count -gt 0) {
+        Append "conn-$pc-$month.csv" "time,pc,user,process,local_ip,remote_ip,remote_port" ($lines.ToArray())
     }
 }
 
@@ -3879,9 +3942,16 @@ function Self-Heal {
                 schtasks /Create /TN $WdName /TR ("wscript.exe //B //Nologo `"$wdVbs`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
             }
         }
-        # the folder lock-down (standard users: read+execute only)
-        icacls $DST /inheritance:r 2>$null | Out-Null
-        icacls $DST /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" 2>$null | Out-Null
+        # the folder lock-down (standard users: read+execute only). Re-applying it rewrites the ACL of every file in
+        # the agent folder, so it is done at the first check, then hourly - and at once if the lock was undone
+        # (inheritance back on), which one Get-Acl shows without starting anything (14 Dec, lighter agent).
+        $aclDue = ($null -eq $script:AclAt) -or (([DateTime]::UtcNow - $script:AclAt).TotalMinutes -ge 60)
+        if (-not $aclDue) { try { $aclDue = -not (Get-Acl -LiteralPath $DST).AreAccessRulesProtected } catch { $aclDue = $true } }
+        if ($aclDue) {
+            icacls $DST /inheritance:r 2>$null | Out-Null
+            icacls $DST /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" 2>$null | Out-Null
+            $script:AclAt = [DateTime]::UtcNow
+        }
 
         # The "Fix my PC" button (agent 2.3.1). PCs set up by an older one-file setup never got it, and a
         # self-update only replaces this script - it never re-runs the setup. So the agent puts the button
@@ -4410,7 +4480,9 @@ while ($true) {
     if ($tick % 20 -eq 0) { Pause-Resume }                # every ~60s: did IT press Stop / Start for this PC?
     if ($tick % 20 -eq 0) {                               # every ~60s: tamper check
         if (Uninstall-Allowed) { Do-Uninstall }          # IT turned it off from Network Doctor -> remove cleanly
-        else { Self-Heal }                               # otherwise make sure nothing was removed by a user
+        elseif ($tick -eq 20 -or $tick % 200 -eq 0) { Self-Heal }   # ~10 min: make sure nothing was removed by a
+                                                         # user. Was every minute: ~6 schtasks/icacls processes a
+                                                         # minute on every PC, and a folder ACL rewrite (14 Dec).
     }
     # PAUSED: monitoring is stopped by IT. Keep only the lifelines - tamper check (above), self-update and
     # uninstall (below) - so the agent survives, stays undeletable, and can be resumed or updated; skip all
@@ -4486,8 +4558,13 @@ while ($true) {
     # so we don't re-upload the same frozen screen 60x an hour (26 PCs x 512 KB a shot). Plus on demand ("screen-now").
     # $script:LastActive is set a few lines up by Sample-Activity, so this reuses that idle check for free.
     # On demand ("screen-now" from the app) captures a FULL-resolution shot; routine shots are stored small.
+    # Back off while the PC is overloaded (14 Dec, lighter agent): each routine shot starts a helper PowerShell in
+    # the user's session. When the last minute's CPU/RAM/disk reading was at the hang line (Watch-Overload, above),
+    # the per-minute shot waits and only the ~10 min one and an on-demand shot are taken, so the agent never adds
+    # load to a PC that is already struggling. Normal use is unchanged.
+    $loadHigh = ([int]$script:HiCpu -gt 0) -or ([int]$script:HiRam -gt 0) -or ([int]$script:HiDisk -gt 0)
     $wantNow = ($tick % 20 -eq 0) -and (Want "screen-now")
-    $shotDue = ($tick % 20 -eq 0 -and $script:LastActive) -or ($tick % 200 -eq 0) -or $wantNow
+    $shotDue = ($tick % 20 -eq 0 -and $script:LastActive -and -not $loadHigh) -or ($tick % 200 -eq 0) -or $wantNow
     if ($shotDue) {
         try {
             if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -gt 0) {  # someone is at the PC; not a stream

@@ -1504,7 +1504,16 @@ class App(tk.Tk):
     def _tab_changed(self, _=None):
         cur = self.nav.current()
         try:
-            if cur == "map":
+            if cur == "livepcs":
+                # the 30-s refresh pauses while the page is hidden: catch up at once when it comes back
+                if getattr(self, "livepcs_tv", None) and \
+                        time.monotonic() - getattr(self, "_livepcs_read_at", 0) > 25:
+                    self._livepcs_refresh()
+            elif cur == "monitor":
+                if self.mon:
+                    self._graph()
+                    self._talkers()
+            elif cur == "map":
                 self.map.redraw()
             elif cur == "binding":
                 self.binding.refresh()
@@ -1694,7 +1703,11 @@ class App(tk.Tk):
         try:
             tv = getattr(self, "livepcs_tv", None)
             if tv and tv.winfo_exists():
-                self._livepcs_refresh()
+                # every 30 s while the Computers page is on screen, every 5 min behind other pages (14 Dec, lighter
+                # app: it re-read every PC's reports every 30 s all day unseen). The slow pass still retires renamed
+                # PCs on its own; opening the page refreshes it at once (_tab_changed).
+                if self._page_shown("livepcs") or time.monotonic() - getattr(self, "_livepcs_read_at", 0) > 300:
+                    self._livepcs_refresh()
                 self.after(30000, self._livepcs_autorefresh)
             else:
                 self._livepcs_auto_on = False   # tab closed - let a reopen start a fresh loop
@@ -6200,10 +6213,24 @@ class App(tk.Tk):
         kids = self.te.get_children()
         if len(kids) > 1500:
             self.te.delete(*kids[1500:])
-        self._graph()
-        self._talkers()
-        if self.var_sort_bw.get() or mon.last_flow:
+        # The graph, the top-talkers table and the bandwidth column are only DRAWN while their page is on screen
+        # (14 Dec, lighter app: they were redrawn every 2 s all day behind other pages, and with the window
+        # minimised). The talkers' app/site cache also feeds the phone, so it still refreshes every 15 s unseen.
+        now_t = time.time()
+        if self._page_shown("monitor"):
+            self._graph()
+        if self._page_shown("monitor") or now_t - getattr(self, "_talkers_t", 0) >= 15:
+            self._talkers_t = now_t
+            self._talkers()
+        if (self.var_sort_bw.get() or mon.last_flow) and self._page_shown("devices"):
             self._update_bw_column()
+
+    def _page_shown(self, key):
+        """True when that page is the one on screen and the window is not minimised (cheap; never raises)."""
+        try:
+            return self.nav.current() == key and self.state() != "iconic"
+        except Exception:  # noqa: BLE001
+            return True
 
     def _graph(self):
         c = self.cv

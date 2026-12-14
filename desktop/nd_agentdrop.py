@@ -17,10 +17,12 @@ The files land in the app's own data folder, which the existing readers (nd_endp
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
 import threading
+import time
 
 NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
 # 8.20 (Rakesh, 11 Dec: "I can't see screenshot in my phone till now"): the agent's screenshots, its day timeline
@@ -69,16 +71,54 @@ def _private_folder(folder):
     return d
 
 
-def _prune_shots(d):
+# The rolling screenshot store, kept in memory (14 Dec, lighter app). Every PC in use sends a screenshot a minute,
+# and each one used to list the whole private folder and stat() every one of the ~4000 screenshots to find the
+# oldest - holding the lock every agent upload waits on. The folder is now listed once (and again every
+# _SHOT_RESCAN s, to see files removed by the 7-day clean-up or by hand); each new shot only appends to that list.
+# The same screenshots are kept as before: the newest MAX_SHOTS, oldest removed first.
+_SHOT_RESCAN = 600
+_shot_index = {}                    # folder -> {"q": deque of names oldest first, "names": set, "t": listed at}
+
+
+def _shot_list(d, now):
+    ix = _shot_index.get(d)
+    if ix is None or now - ix["t"] > _SHOT_RESCAN:
+        shots = []
+        with os.scandir(d) as it:
+            for e in it:
+                if SHOT.match(e.name):
+                    try:
+                        shots.append((e.stat().st_mtime, e.name))
+                    except OSError:
+                        continue
+        shots.sort()
+        ix = _shot_index[d] = {"q": collections.deque(n for _, n in shots), "names": {n for _, n in shots},
+                               "t": now}
+    return ix
+
+
+def _prune_shots(d, now=None):
+    """Make room for one more screenshot: remove the oldest while MAX_SHOTS or more are stored."""
+    now = time.time() if now is None else now
     try:
-        shots = [n for n in os.listdir(d) if SHOT.match(n)]
-        if len(shots) < MAX_SHOTS:
-            return
-        shots.sort(key=lambda n: os.path.getmtime(os.path.join(d, n)))
-        for n in shots[:len(shots) - MAX_SHOTS + 1]:
-            os.remove(os.path.join(d, n))
+        ix = _shot_list(d, now)
+        q, names = ix["q"], ix["names"]
+        while len(q) >= MAX_SHOTS:
+            n = q.popleft()
+            names.discard(n)
+            try:
+                os.remove(os.path.join(d, n))
+            except FileNotFoundError:
+                pass                        # already gone (7-day clean-up): the slot is free anyway
     except OSError:
-        pass
+        _shot_index.pop(d, None)            # list it again next time
+
+
+def _shot_added(d, name):
+    ix = _shot_index.get(d)
+    if ix is not None and name not in ix["names"]:
+        ix["q"].append(name)
+        ix["names"].add(name)
 
 
 def accept(folder, name, offset, replace, body):
@@ -103,12 +143,15 @@ def accept(folder, name, offset, replace, body):
                 # a whole JPEG in one piece, never appended to
                 if not replace or offset != 0 or body[:2] != b"\xff\xd8":
                     return 400, {"error": "not a screenshot", "size": 0}
-                if not os.path.isfile(path):
+                fresh = not os.path.isfile(path)
+                if fresh:
                     _prune_shots(folder)
                 tmp = path + ".tmp"
                 with open(tmp, "wb") as f:
                     f.write(body)
                 os.replace(tmp, path)
+                if fresh:
+                    _shot_added(folder, name)
                 return 200, {"size": len(body)}
             exists = os.path.isfile(path)
             size = os.path.getsize(path) if exists else 0

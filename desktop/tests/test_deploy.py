@@ -215,7 +215,8 @@ def test_agent_source_has_it_controlled_uninstall():
     assert "function Do-Uninstall" in src
     # the loop checks the IT token and only uninstalls when allowed, else heals
     assert "if (Uninstall-Allowed) { Do-Uninstall }" in src
-    assert "else { Self-Heal }" in src
+    # (14 Dec, lighter agent: the self-heal runs at the first check and then every ~10 min, not every minute)
+    assert "elseif ($tick -eq 20 -or $tick % 200 -eq 0) { Self-Heal }" in src
     # token lives in the IT share, keyed to this PC or ALL, guarded by the secret
     assert "agent-remove" in src
     assert '"$pc.txt", "ALL.txt"' in src

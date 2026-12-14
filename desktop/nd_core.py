@@ -2632,3 +2632,35 @@ def analyse_quick(raw, devices, db):
     checks = [c for c in checks if QUICK_TITLES.search(c[0]) or c[0] in ("IP conflicts", "Gateway stability",
                                                                           "Loop overall", "Loop echo test")]
     return keep, checks
+
+
+# ---- keeping an append-only log small without losing it (14 Dec, lighter app) ----
+_LOGCAP_LOCK = threading.Lock()
+
+
+def cap_log(path, max_bytes=4 * 1024 * 1024, keep_lines=3000):
+    """When the log at `path` passes max_bytes, keep its newest keep_lines lines in place and APPEND the older
+    lines to <name>-archive<ext> next to it, so the file the app reads back stays small while no record is ever
+    thrown away. One stat() when nothing is due. Returns how many lines moved to the archive; never raises."""
+    try:
+        if os.path.getsize(path) <= max_bytes:
+            return 0
+    except OSError:
+        return 0
+    with _LOGCAP_LOCK:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            if len(lines) <= keep_lines:
+                return 0
+            old, new = lines[:-keep_lines], lines[-keep_lines:]
+            base, ext = os.path.splitext(path)
+            with open(base + "-archive" + ext, "a", encoding="utf-8") as f:
+                f.writelines(old)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(new)
+            os.replace(tmp, path)
+            return len(old)
+        except OSError:
+            return 0

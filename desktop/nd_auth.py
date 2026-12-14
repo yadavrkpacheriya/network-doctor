@@ -248,6 +248,7 @@ class AuditLog:
         try:
             with self.lock, open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            core.cap_log(self.path)     # recent() reads the whole file: keep it small, older lines go to the archive
         except Exception:
             pass
         return rec

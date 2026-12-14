@@ -139,6 +139,8 @@ def log_line(path, item, now=None):
             f.write(json.dumps({"t": int(now or time.time()), "pc": item["pc"], "job": item["job"],
                                 "label": item["label"], "kinds": item["kinds"], "alerts": item["ids"],
                                 "by": "auto"}) + "\n")
+        import nd_core
+        nd_core.cap_log(path)           # read_log reads the whole file: older lines move to the archive file
     except Exception:  # noqa: BLE001
         pass
 
