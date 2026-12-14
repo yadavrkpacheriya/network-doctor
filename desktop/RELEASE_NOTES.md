@@ -1,3 +1,23 @@
+## Network Doctor 8.56
+
+#### agent version 2.9.17   ·   mobile 1.84.3
+
+### Fixes for the problems reported on 14 Dec
+
+- **Repeat alerts merge:** the same problem on the same PC is one row with a count, even when the date, units or
+  "name vs IP" differ. Different PCs, disks, programs and accounts stay separate.
+- **Troubleshoot works:** PC alerts get a real "<repair> on <PC>" button (on the PC app and the phone), the repair goes
+  only to that PC, the pop-up opens its own alert, and errors show a message instead of a blank window.
+- **Outage alerts:** WhatsApp, Gmail, YouTube, Microsoft 365, Cloudflare and Instagram/Facebook are checked every
+  3 minutes from start-up. A confirmed outage raises one alert and a phone push; recovery sends "back up".
+- **Fewer STALE PCs:** a PC that reports by any path (activity, share or HTTP) shows live; paused PCs say
+  "paused by IT".
+- **Usage tab no longer freezes:** it loads in the background, and old hourly detail is rolled up per day.
+- **Faster DNS for everyone:** the app's DNS server caches answers, asks a second server after 0.25 s, never goes
+  silent after an error, and the router no longer logs each DNS query many times.
+- **Lighter:** the Computers page uses about a tenth of the CPU, hidden pages don't redraw, and the agent does less
+  work each minute (fewer background processes, no WMI for load checks, lighter connection log).
+
 ## Network Doctor 8.55
 
 #### agent version 2.9.16   ·   mobile 1.84.3

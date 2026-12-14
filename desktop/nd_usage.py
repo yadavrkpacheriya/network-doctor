@@ -31,6 +31,7 @@ CAT_LABEL = {WORK: "Productive", NEUTRAL: "Neutral", PERSONAL: "Unproductive"}
 SLOT = 300            # seconds: a device counts as "using" an app in a 5-minute slot with at least ACTIVE_BYTES
 ACTIVE_BYTES = 150_000
 KEEP_DAYS = 120
+DETAIL_DAYS = 35      # hour-by-hour detail kept this long; older days are rolled up to one row per device/app/site
 TIDY_VERSION = 1      # raise when tidy() / the catalog names change, so the stored history is renamed once
 
 PORT_RULES = {25: ("Email", WORK), 465: ("Email", WORK), 587: ("Email", WORK), 993: ("Email", WORK),
@@ -695,6 +696,8 @@ class UsageStore:
         self.active = collections.Counter()        # (day, hour, dev, app, cat) -> active minutes
         self.overrides = {}
         self.proc_app = {}      # (LAN IP, internet IP) -> app from the PC agent (a native app owns its traffic)
+        self._cache = {}        # cached() results for the Usage tab: key -> (time, generation, value)
+        self._cache_gen = 0     # bumped when the user's choices change, so a cached answer is never stale
         self._load_settings()
         self._init_db()
         self.last_flush = time.time()
@@ -711,6 +714,7 @@ class UsageStore:
         """kind 'app' or 'site'; cat work / neutral / personal, or None to go back to the built-in rule.
         dept: only for that department's devices (e.g. WhatsApp is work for Sales)."""
         key = f"{kind}:{value}" + (f"@{dept}" if dept and kind == "app" else "")
+        self._cache_gen += 1
         self.flush(force=True)  # traffic still in memory must follow the new choice too
         with self.lock:
             if cat:
@@ -746,6 +750,7 @@ class UsageStore:
         spikes stop being raised as problems (device_spike insight / alert), since the user runs it on
         purpose (backups, bulk updates...) and does not want it flagged every time."""
         key = "trusted:" + app
+        self._cache_gen += 1
         with self.lock:
             if trusted:
                 self.overrides[key] = True
@@ -1102,9 +1107,75 @@ class UsageStore:
             for t in ("usage", "active", "visits"):
                 db.execute(f"DELETE FROM {t} WHERE day < ?", (cut,))
 
-    # ---- reading
-    def _rows(self, sql, args=()):
+    # ---- keeping the history small (Rakesh, 14 Dec: the Usage tab hung once every PC sent its usage)
+    def compact(self, detail_days=DETAIL_DAYS, today=None, log_path=None, max_days=10):
+        """Rolls up the hour-by-hour detail of days older than `detail_days` into one row per device + app +
+        website per day (traffic, active minutes and visits are ADDED, nothing is thrown away; the row keeps the
+        day's busiest hour). Day totals, monthly reports and every per-day figure stay exactly the same; only
+        the hour-of-day split of old days goes, which nothing older than three weeks uses. Each day is done in
+        its own transaction and noted in the `rolled` table (never redone), and every day done is written to
+        usage-compact.log next to the database. At most `max_days` days per run, so the database is never busy
+        for long (the app runs it every hour, off the UI thread). Returns [(day, rows before, after)]."""
+        today = today or dt.date.today()
+        cut = (today - dt.timedelta(days=detail_days)).isoformat()
+        log_path = log_path or os.path.join(os.path.dirname(self.path) or ".", "usage-compact.log")
         self.flush(force=True)
+        done = []
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS rolled (day TEXT PRIMARY KEY, at TEXT)")
+            days = [d for (d,) in db.execute(
+                "SELECT DISTINCT day FROM usage WHERE day < ? AND day NOT IN (SELECT day FROM rolled) "
+                "ORDER BY day LIMIT ?", (cut, max(1, int(max_days))))]
+        # (table, roll-up query). SQLite: with exactly one MAX() in a query, the plain columns
+        # (hour, cat) are taken from that biggest row, so each rolled-up row keeps the day's busiest hour.
+        plan = (
+            ("usage", "SELECT day, hour, dev, app, site, cat, SUM(up), SUM(down), SUM(flows), MAX(up+down) "
+                      "FROM usage WHERE day=? GROUP BY dev, app, site"),
+            ("active", "SELECT day, hour, dev, app, cat, SUM(minutes), MAX(minutes) "
+                       "FROM active WHERE day=? GROUP BY dev, app"),
+            ("visits", "SELECT day, hour, dev, site, SUM(n), MAX(n) FROM visits WHERE day=? GROUP BY dev, site"))
+        for day in days:
+            counts = []
+            try:
+                with self._db() as db:       # one day = one transaction: all of it is rolled up, or none of it
+                    db.execute("BEGIN IMMEDIATE")
+                    for table, sql in plan:
+                        rows = [r[:-1] for r in db.execute(sql, (day,)).fetchall()]
+                        before = db.execute(f"SELECT COUNT(*) FROM {table} WHERE day=?", (day,)).fetchone()[0]
+                        if before:
+                            db.execute(f"DELETE FROM {table} WHERE day=?", (day,))
+                            db.executemany(f"INSERT INTO {table} VALUES ({','.join('?' * len(rows[0]))})", rows)
+                        counts.append((table, before, len(rows)))
+                    db.execute("INSERT OR REPLACE INTO rolled VALUES (?, ?)", (day, time.strftime("%Y-%m-%d %H:%M")))
+            except sqlite3.DatabaseError as e:
+                _compact_log(log_path, f"{day}: not rolled up ({e}); the day is kept as it was")
+                break                      # busy / locked: try again on the next run
+            b = sum(x[1] for x in counts)
+            a = sum(x[2] for x in counts)
+            done.append((day, b, a))
+            _compact_log(log_path, f"{day}: hourly detail rolled up to one row per device/app/site - "
+                         + ", ".join(f"{t} {x}->{y} rows" for t, x, y in counts) + " (totals unchanged)")
+        return done
+
+    def cached(self, key, fn, max_age=60):
+        """fn()'s answer, reused for `max_age` seconds (until the user changes a category / trusted app), so
+        flipping between the Usage tab's views does not re-read the whole history every time."""
+        now = time.time()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < max_age and hit[1] == self._cache_gen:
+            return hit[2]
+        gen = self._cache_gen
+        val = fn()
+        self._cache[key] = (now, gen, val)
+        if len(self._cache) > 32:
+            for k in sorted(self._cache, key=lambda k: self._cache[k][0])[:len(self._cache) - 32]:
+                self._cache.pop(k, None)
+        return val
+
+    # ---- reading
+    def _rows(self, sql, args=(), flush=True):
+        if flush:          # one flush per read is enough; insights() reads several times in a row
+            self.flush(force=True)
         with self._db() as db:
             return db.execute(sql, args).fetchall()
 
@@ -1221,30 +1292,39 @@ class UsageStore:
 
     # ---- learning: what is normal here, and what to do about the rest
     def insights(self, days=21, today=None):
+        # Hang fix (Rakesh, 14 Dec: "whenever i try to open usage tab application got hang"): this used to pull
+        # EVERY raw row of the last 21 days into Python (hundreds of thousands of tuples once every PC reports)
+        # and loop over them three times on the UI thread. The same totals now come from small GROUP BY queries,
+        # so time and memory follow the number of apps/devices/hours, not the number of stored rows.
         today = today or dt.date.today()
         start = (today - dt.timedelta(days=days)).isoformat()
-        rows = self._rows("SELECT day, hour, app, cat, dev, up+down FROM usage WHERE day >= ?", (start,))
+        w, a = "FROM usage WHERE day >= ?", (start,)
+        total_by_dayhour = collections.Counter()
+        for day, hour, b in self._rows(f"SELECT day, hour, SUM(up+down) {w} GROUP BY day, hour", a):
+            total_by_dayhour[(day, hour)] += b or 0
         out = []
-        if not rows:
+        if not total_by_dayhour:
             return [{"sev": "info", "title": "Still learning",
                      "text": "No usage recorded yet. It needs NetFlow from the router (Setup > Router commands) and "
                              "the Live monitor running. Names of websites come from the router's DNS cache (router "
                              "login in Setup) or the website firewall.", "action": ""}]
         names = self.names()
-        total_by_dayhour = collections.Counter()
         app_by_hour = collections.defaultdict(collections.Counter)
         app_days_at_peak = collections.defaultdict(set)
         cat_total = collections.Counter()
         dev_day = collections.defaultdict(collections.Counter)
         dev_app = collections.defaultdict(collections.Counter)
-        app_cat = {}
-        for day, hour, app, cat, dev, b in rows:
-            total_by_dayhour[(day, hour)] += b
-            app_by_hour[hour][app] += b
-            cat_total[cat] += b
-            dev_day[dev][day] += b
-            dev_app[dev][app] += b
-            app_cat[app] = cat
+        app_cat, app_cat_b = {}, {}
+        for hour, app, b in self._rows(f"SELECT hour, app, SUM(up+down) {w} GROUP BY hour, app", a, False):
+            app_by_hour[hour][app] += b or 0
+        for app, cat, b in self._rows(f"SELECT app, cat, SUM(up+down) {w} GROUP BY app, cat", a, False):
+            cat_total[cat] += b or 0
+            if (b or 0) >= app_cat_b.get(app, -1):      # an app's main category (by traffic)
+                app_cat[app], app_cat_b[app] = cat, b or 0
+        for dev, day, b in self._rows(f"SELECT dev, day, SUM(up+down) {w} GROUP BY dev, day", a, False):
+            dev_day[dev][day] += b or 0
+        for dev, app, b in self._rows(f"SELECT dev, app, SUM(up+down) {w} GROUP BY dev, app", a, False):
+            dev_app[dev][app] += b or 0
         days_seen = sorted({d for d, _ in total_by_dayhour})
         n_days = max(1, len(days_seen))
         # busy hours: average traffic per hour of day
@@ -1254,9 +1334,10 @@ class UsageStore:
         if by_hour:
             peak = sorted(by_hour, key=lambda h: -by_hour[h])[:3]
             dha = collections.defaultdict(collections.Counter)
-            for day, hour, app, cat, dev, b in rows:
-                if hour in peak:
-                    dha[(day, hour)][app] += b
+            for day, hour, app, b in self._rows(
+                    f"SELECT day, hour, app, SUM(up+down) {w} AND hour IN ({','.join('?' * len(peak))}) "
+                    "GROUP BY day, hour, app", a + tuple(peak), False):
+                dha[(day, hour)][app] += b or 0
             for (day, hour), c in dha.items():
                 for a, _ in c.most_common(3):
                     app_days_at_peak[a].add(day)
@@ -1335,8 +1416,10 @@ class UsageStore:
                                       "limits; Dell / Lenovo / HP update tools: set to notify only; backups and CCTV "
                                       "cloud: night schedule)."})
         week = (today - dt.timedelta(days=7)).isoformat()
-        leaks = leak_rows(self._rows("SELECT day, dev, app, SUM(up) FROM usage WHERE day >= ? GROUP BY day, dev, app",
-                                     (week,)), self.is_trusted)
+        # only uploads big enough to count (leak_rows' smallest limit) come back, not every app of every day
+        leaks = leak_rows(self._rows("SELECT day, dev, app, SUM(up) FROM usage WHERE day >= ? GROUP BY day, dev, app "
+                                     "HAVING SUM(up) >= ?", (week, min(LEAK_MB, LEAK_HIGH_MB) * 1e6), False),
+                          self.is_trusted)
         if leaks:
             out.append({"sev": "critical" if any(r["high"] for r in leaks) else "warning",
                         "title": f"Large uploads leaving the office: {len(leaks)} in the last 7 days",
@@ -1346,7 +1429,7 @@ class UsageStore:
                         "action": "Ask the person what was sent. If it is expected (a backup, a vendor share), mark "
                                   "the app as trusted in Usage; if not, block the app for that device (Security) "
                                   "and check the PC."})
-        blind = no_name_share(rows)
+        blind = no_name_share((None, None, ap, None, dv, b) for dv, c in dev_app.items() for ap, b in c.items())
         if blind["share"] >= 0.15:
             how = ("The router's DNS log is not arriving, so the app cannot see which name each device asked for. "
                    if not self.dns_log_rx else "")
@@ -1418,6 +1501,14 @@ class UsageStore:
                         "suggest_block": bool(block)})
         out.sort(key=lambda r: -r["down_mb"])
         return out
+
+
+def _compact_log(path, line):
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
 
 
 # where a file can leave the office: upload size to these is watched per device and day

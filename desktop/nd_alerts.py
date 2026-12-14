@@ -6,6 +6,7 @@ and its Troubleshoot button fixes what can be fixed by commands (router or this 
 steps for what needs hands on a cable, a switch or a device.
 """
 import csv
+import functools
 import html
 import ipaddress
 import json
@@ -148,18 +149,47 @@ def _ip_of(text, skip=("255.255.255.255", "0.0.0.0")):
     return ""
 
 
+_MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_DATE_RES = (re.compile(r"\b\d{1,2}[ -]%s\b" % _MONTHS), re.compile(r"\b%s[ -]\d{1,2}\b" % _MONTHS))
+# a number's unit goes with the number: "950 MB" / "3.2 GB", "1 day" / "3 days" are the same wording
+_UNIT_RE = re.compile(r"(\d)\s*(?:[kmgt]i?b|bytes?|ms|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?"
+                      r"|times|x)\b")
+# a device named with its IP: "HR-PC (192.168.1.5)", "Hitesh - Accounts (192.168.0.57)" (usage names add the dept)
+_DEV_RE = re.compile(r"([^\s:();,'\"]+(?:\s+-\s+[^\s():;,'\"\-][^():;,'\"]{0,30}?)?)\s*\((?:\d{1,3}\.){3}\d{1,3}\)")
+_BF_KEY_RE = re.compile(r"\d+ failed logins? on (\S+?): account '([^']*)' from (\S+)")
+# PC-health titles written "<problem> - <item>": the item (program, disk, kind of overload) IS the problem, so
+# "PC is slow - chrome is using the CPU" and "PC is slow - not enough free memory" are two rows, not one
+_ITEM_HEADS = ("pc is slow", "pc is slow after login", "the disk reports trouble", "hidden-code attack on this pc",
+               "suspicious program launch", "new auto-start added")
+
+
+@functools.lru_cache(maxsize=8192)
 def dedup_key(text):
     """A stable fingerprint for "the same problem on the same PC", so one problem is ONE row even when its detail
     varies between agent reports (Rakesh, 12 Dec: the HR SSD error showed 5 times - 10 / 35 / 278 unreadable
     sectors, a wear %, a timestamp - each counted as a different alert). Keeps the PC name and the problem phrase,
     drops everything that changes report to report: digits, times, dates, (paths), trailing "score N", and the
-    detail after the first ':' or ' - '. Two alerts with the same key are the same problem and are merged."""
+    detail after the first ':' or ' - '. Two alerts with the same key are the same problem and are merged.
+
+    14 Dec (Rakesh: "many alerts are not merging if they are same and for same pc"), the key also:
+      - drops a whole date ("at 30 Nov 10:30" vs "at 01 Dec 09:00") and a number's unit ("950 MB" / "3.2 GB"),
+        which kept the same PC problem in two rows after a month or unit change;
+      - keeps WHICH device a mid-text "NAME (ip)" names (the old cut at the first ':' / ' - ' threw the name
+        away, so every 'Critical device not answering: X' was one row, and 'Hitesh - Accounts (ip)' became just
+        'hitesh'), WHICH account/source a failed-login alert is about, the item after a PC-health head ('PC is
+        slow - <program / memory / disk>', 'The disk reports trouble - <disk>'), and digits inside a name (PC-01
+        vs PC-02) - so genuinely different problems stay separate rows."""
     t = (text or "").strip().lower()
     # keep "<PC>:" prefix, then cut the volatile detail after the first ':' that follows a PC name, or after ' - '
     pc = ""
     m = re.match(r"\s*([a-z0-9][a-z0-9_.\-]{1,40}):\s*(.*)$", t)
     if m:
         pc, t = m.group(1), m.group(2)
+    # failed logins: the PC + account + source IS the problem (the app's own fingerprint); the count, the time
+    # and the wording after it change on every scan
+    bm = _BF_KEY_RE.search(t)
+    if bm:
+        return "%s|failed logins|%s|%s" % (bm.group(1), bm.group(2), bm.group(3).rstrip(".,;"))
     # The executable name IS the identity for a program/breach alert: BoltDownloader.exe and find.exe are two
     # different problems and must stay two rows, even though both say "a program is hiding". Keep the first .exe
     # name (if any) and append it, so same-program alerts merge but different programs don't.
@@ -167,13 +197,58 @@ def dedup_key(text):
     em = re.search(r"([a-z0-9_.\-]+\.exe)", t)
     if em:
         exe = em.group(1).rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
-    t = re.split(r"\s+-\s+|:\s", t, maxsplit=1)[0]  # the core problem phrase, before the varying detail
-    t = re.sub(r"\(.*?\)", "", t)                   # drop any (path / parenthetical)
-    t = re.sub(r"\bscore\s+\d+\b", "", t)           # drop "score 13"
-    t = re.sub(r"\b\d[\d.,:/%-]*\b", "", t)         # drop numbers, times, dates, percentages
-    t = re.sub(r"\s+", " ", t).strip(" -|,.")
-    core = (t + ("|" + exe if exe else ""))
+    # one device named with its IP is that alert's device - kept by NAME (its IP can change). Only the device the
+    # alert is ABOUT: named in the problem phrase or right after its first ':' / ' - '. A device further on in
+    # the varying detail, or a list of several, is left as it was.
+    dev = ""
+    dm = _DEV_RE.search(t)
+    if dm and len({re.sub(r"\s+", " ", d) for d in _DEV_RE.findall(t)}) == 1:
+        head = re.split(r"\s+-\s+|:\s", t[:dm.start()], maxsplit=1)
+        if len(head) == 1 or not head[1].strip():
+            dev = re.sub(r"\s+", " ", dm.group(1))
+            t = t[:dm.start()] + " " + t[dm.end():]
+        if IP_RE.fullmatch(dev):
+            dev = ""                                # "192.168.1.5 (192.168.1.5)": no name known yet - see same_problem
+    for rx in _DATE_RES:
+        t = rx.sub(" ", t)
+    t = _UNIT_RE.sub(r"\1", t)
+    parts = re.split(r"\s+-\s+|:\s", t, maxsplit=1)
+    t = parts[0]                                    # the core problem phrase, before the varying detail
+    item = ""
+
+    def _norm(x):
+        x = re.sub(r"\(.*?\)", "", x)                  # drop any (path / parenthetical)
+        x = re.sub(r"\bscore\s+\d+\b", "", x)           # drop "score 13"
+        x = re.sub(r"(?<![a-z0-9_]-)\b\d[\d.,:/%-]*\b", "", x)  # numbers, times, dates, % (not PC-01's 01)
+        return re.sub(r"\s+", " ", x).strip(" -|,.")
+    t = _norm(t)
+    if t in _ITEM_HEADS and len(parts) > 1:
+        item = _norm(re.split(r"\s+-\s+|:\s", parts[1], maxsplit=1)[0])
+    core = t + ("|" + item if item else "") + ("|" + exe if exe else "") + ("|@" + dev if dev else "")
     return (pc + "|" + core) if core else (pc + "|" + (text or "").strip().lower()[:60])
+
+
+def _base_key(key):
+    """A dedup_key without its "|@<device name>" part."""
+    i = key.find("|@")
+    return key if i < 0 else key[:i]
+
+
+def _row_ip(x):
+    return x.get("ip") or _ip_of(x.get("text", ""))
+
+
+def same_problem(a, b):
+    """Two alert rows ({"text", "ip"}) are the same problem on the same device. Same dedup_key - or the same
+    problem where one alert names the device ("HR-PC (192.168.1.5)") and the other only knows its IP
+    ("192.168.1.5"), the name not being resolved yet: those were two rows for one PC (Rakesh, 14 Dec)."""
+    ka, kb = dedup_key(a.get("text", "")), dedup_key(b.get("text", ""))
+    if ka == kb:
+        return True
+    if (("|@" in ka) == ("|@" in kb)) or _base_key(ka) != _base_key(kb):
+        return False
+    ia = _row_ip(a)
+    return bool(ia) and ia == _row_ip(b)
 
 
 def _fix(prio, kind, title, why, fix, steps, auto=(), app=None):
@@ -978,6 +1053,77 @@ def explain(text, sev="warning", lip="", gw="", net=""):
     return r
 
 
+# ---- the one-press PC repair for an alert (Troubleshoot on the PC app and the phone)
+# A PC agent's finding arrives as "PCNAME: <title> at 12 Dec 10:00" (nd_pchealth.alerts_for), and explain() files
+# most of those under the generic kind "pc_health" / "slow_pc". The repair table (the app's _ISSUE_FIX) is keyed by
+# the agent's OWN kinds (disk_space, slow_cpu, filesystem, driver...), so the lookup by explain()'s kind found
+# nothing and Troubleshoot offered no fix at all for a full disk, a slow PC, file-system errors or a missing
+# driver - only a dead-end "Open Root cause" on the phone (Rakesh, 14 Dec: "troubleshoot is also not working").
+# These phrases are the titles nd_pchealth._advice writes, so the alert maps back to the agent's kind.
+_PC_KIND_TEXT = (
+    ("slow_startup", ("pc is slow after login",)),
+    ("slow_cpu", ("is using the cpu", "high cpu")),
+    ("slow_ram", ("not enough free memory", "high memory")),
+    ("slow_disk", ("the disk is overloaded",)),
+    ("disk_space", ("is nearly full",)),
+    ("filesystem", ("the file system on",)),
+    ("disk_errors", ("retrying reads and writes", "unreadable sector", "disk reports trouble")),
+    ("disk_health", ("reports a fault",)),
+    ("driver", ("no driver installed", "cannot start (code", "code 43", "code 31")),
+    ("windows_update", ("windows update is switched off",)),
+    ("bad_parent", ("suspicious program launch",)),
+    ("fileless", ("hidden-code attack",)),
+    ("crashes", ("keeps restarting by itself", "this pc is crashing")),
+    ("slow_startup", (" is slow", "running slow")),          # a plain "PC is slow" -> the general slow/hang fix
+)
+_IP_HEAD = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def pc_issue_kind(text):
+    """The PC agent's own issue kind named by an alert's text ('disk_space', 'slow_cpu', ...), or ''."""
+    low = (text or "").lower()
+    for kind, phrases in _PC_KIND_TEXT:
+        if any(p in low for p in phrases):
+            return kind
+    return ""
+
+
+def alert_pc(text, pc=""):
+    """The office PC an alert is about: its own 'pc' field, else the 'PCNAME: ...' head of its text. An IP or a
+    phrase ('Possible breach: ...') is not a PC name."""
+    pc = (pc or "").strip()
+    if pc:
+        return pc
+    t = text or ""
+    if ":" not in t:
+        return ""
+    head = t.split(":", 1)[0].strip()
+    if not head or len(head) > 40 or " " in head.strip("- ") or _IP_HEAD.match(head):
+        return ""
+    return head
+
+
+def pc_repair(text, kind, issue_fix, pc="", known_pcs=None):
+    """The one-press repair Troubleshoot offers for an alert: {'pc', 'job', 'label'} or None.
+    kind: explain()'s kind; issue_fix: the app's {agent kind: (job, label)}; known_pcs: names of the PCs that
+    report (any case) - when given, a 'PC' that is not one of them gets no button, so a repair is never queued
+    for a name that no agent answers to. Never answers 'ALL': one alert's fix runs on that one PC only."""
+    job, label = (issue_fix.get(kind) or (None, None))
+    if not job:
+        job, label = (issue_fix.get(pc_issue_kind(text)) or (None, None))
+    if not job:
+        return None
+    who = alert_pc(text, pc)
+    if not who or who.upper() == "ALL":
+        return None
+    if known_pcs:
+        match = next((k for k in known_pcs if str(k).upper() == who.upper()), None)
+        if not match:
+            return None
+        who = match
+    return {"pc": who, "job": job, "label": label}
+
+
 class AlertLog:
     """alerts.json: time, level, priority, device, alert, fix, status (open / fixed)."""
 
@@ -1000,15 +1146,26 @@ class AlertLog:
         Returns how many rows were merged away."""
         with self.lock:
             newest, drop = {}, set()
+            named, by_ip = {}, {}       # (problem, IP) -> key of the open row naming / IP-only
             for x in reversed(self.items):
                 if x.get("status") != "open" or not x.get("text"):
                     continue
                 # Merge by a normalised key, so the SAME problem on the same PC is one row even when its detail
                 # (counts, times, score) differs between reports (Rakesh, 12 Dec: HR SSD error shown 5 times).
                 k = dedup_key(x["text"])
+                # one alert names the device ("HR-PC (ip)"), another only its IP: the same row (see same_problem)
+                ip = _row_ip(x)
+                link = (_base_key(k), ip) if ip else None
+                if link and "|@" not in k and link in named:
+                    k = named[link]
                 keep = newest.get(k)
+                if keep is None and link and "|@" in k and link in by_ip:
+                    keep = newest[k] = newest.pop(by_ip.pop(link))
+                    named.setdefault(link, k)
                 if keep is None:
                     newest[k] = x
+                    if link:
+                        (named if "|@" in k else by_ip).setdefault(link, k)
                     continue
                 keep["count"] = keep.get("count", 1) + x.get("count", 1)
                 keep["t"] = min(keep.get("t", 0) or x.get("t", 0), x.get("t", 0) or keep.get("t", 0))
@@ -1086,13 +1243,18 @@ class AlertLog:
         r = explain(text, sev, lip, gw)
         key = dedup_key(text)
         with self.lock:
-            for x in reversed(self.items[-400:]):
+            # The WHOLE log, not just the newest 400 rows: a long-running open (or acknowledged) problem - a
+            # failing disk, a hidden program - sinks below 400 newer rows within days, and the next report then
+            # started a SECOND row for the same PC problem (an acknowledged one even re-nagged as a fresh open row;
+            # Rakesh, 14 Dec). dedup_key is cached, so this stays cheap at the 3000-row cap.
+            for x in reversed(self.items):
                 # the same problem again: count it on the existing row while that row is still OPEN (however
                 # long ago it started), or when it came back within the hour after being marked fixed. "The same
                 # problem" is matched by a NORMALISED key, not the exact text, so the SAME issue on a PC whose
                 # detail shifts between reports (10 / 35 / 278 unreadable sectors) stays ONE row, not five
                 # (Rakesh, 12 Dec). The displayed text is refreshed to the latest so the count sits on current wording.
-                same = (x.get("text") == text) or (dedup_key(x.get("text", "")) == key)
+                same = (x.get("text") == text) or (dedup_key(x.get("text", "")) == key) or \
+                    ("|@" in key) != ("|@" in dedup_key(x.get("text", ""))) and same_problem(x, {"text": text})
                 if not same:
                     continue
                 # EXCEPTION: an ACKNOWLEDGED alert stays acknowledged and is NEVER reopened - this is for a real

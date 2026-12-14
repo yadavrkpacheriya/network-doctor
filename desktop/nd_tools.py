@@ -677,19 +677,29 @@ def site_block_commands(sites, exact=()):
 def force_dns_commands(lan_iface_list=""):
     """RouterOS (apply, undo) that forces EVERY device to use the router's own DNS, so a site block actually
     reaches phones that set their own DNS (8.8.8.8 etc.). It (1) redirects all client DNS (UDP+TCP port 53) to
-    the router and (2) drops DNS-over-TLS (port 853). This is what makes 'the blocked site still opens on Wi-Fi'
+    the router and (2) refuses DNS-over-TLS (port 853). This is what makes 'the blocked site still opens on Wi-Fi'
     stop happening. It does NOT touch DNS-over-HTTPS (port 443) - that looks like normal web traffic and cannot be
     blocked without breaking HTTPS, so a phone with 'Private DNS' set to a DoH provider can still slip through;
-    turning that off on the phone (or the router blocking the provider's IPs) is the only cure. Reversible."""
+    turning that off on the phone (or the router blocking the provider's IPs) is the only cure. Reversible.
+
+    Speed / safety (Rakesh, 14 Dec "dns is making internet slow for all"):
+      * the redirect is only added when the router's resolver answers the LAN (allow-remote-requests=yes). With
+        it off, redirecting sent every look-up in the office - the IT PC's own upstream questions and every
+        fallback to 8.8.8.8 included - to a resolver that ignores them: nothing resolved until clients timed out.
+      * DoT is REJECTED (TCP reset), not dropped, so a phone's 'Private DNS: automatic' falls back to normal DNS
+        at once instead of hanging for its timeout on every new network check."""
     scope = f' in-interface-list={lan_iface_list}' if lan_iface_list else ""
     rm = (':do {/ip firewall nat remove [find where comment~"^ND dns-force"]} on-error={}\n'
           ':do {/ip firewall filter remove [find where comment~"^ND dns-force"]} on-error={}')
+    redirect = (f'/ip firewall nat add chain=dstnat protocol=udp dst-port=53 action=redirect to-ports=53{scope} '
+                f'comment="ND dns-force udp53"; '
+                f'/ip firewall nat add chain=dstnat protocol=tcp dst-port=53 action=redirect to-ports=53{scope} '
+                f'comment="ND dns-force tcp53"')
     apply = [rm,
-             f'/ip firewall nat add chain=dstnat protocol=udp dst-port=53 action=redirect to-ports=53{scope} '
-             f'comment="ND dns-force udp53"',
-             f'/ip firewall nat add chain=dstnat protocol=tcp dst-port=53 action=redirect to-ports=53{scope} '
-             f'comment="ND dns-force tcp53"',
-             '/ip firewall filter add chain=forward protocol=tcp dst-port=853 action=drop '
+             f':if ([/ip dns get allow-remote-requests]) do={{ {redirect} }} '
+             'else={ :log warning "ND dns-force: not redirecting DNS - the router DNS does not answer the LAN '
+             '(allow-remote-requests=no), a redirect would break every look-up" }',
+             '/ip firewall filter add chain=forward protocol=tcp dst-port=853 action=reject reject-with=tcp-reset '
              'comment="ND dns-force dot853"']
     return "\n".join(apply), rm
 
@@ -717,8 +727,10 @@ def block_doh_commands(doh_ips=DOH_IPS):
     lst = ",".join(doh_ips)
     rm = ':do {/ip firewall filter remove [find where comment~"^ND doh-block"]} on-error={}'
     apply = [rm,
+             # reject, not drop: a dropped DoH connection makes Chrome / Windows wait seconds before they fall
+             # back to normal DNS (every PC whose backup DNS is 8.8.8.8 may try DoH to it); a reset is instant.
              f'/ip firewall filter add chain=forward protocol=tcp dst-port=443 dst-address-list=ND-DOH '
-             f'action=drop comment="ND doh-block 443"',
+             f'action=reject reject-with=tcp-reset comment="ND doh-block 443"',
              ':do {/ip firewall address-list remove [find where list=ND-DOH]} on-error={}',
              "\n".join(f'/ip firewall address-list add list=ND-DOH address={ip} comment="ND doh-block"'
                        for ip in doh_ips)]
@@ -733,9 +745,14 @@ def name_traffic_commands(lan_iface_list=""):
     connections get a real site/app name per device. Reversible. VPN/private-relay traffic still can't be named."""
     dns_redirect, dns_undo = force_dns_commands(lan_iface_list)
     doh_apply, doh_undo = block_doh_commands()
-    log_on = ('/system logging add topics=dns,!packet action=netdoctor '
-              'comment="ND dns-log"')  # harmless if an ND log action/rule already exists; replaced on re-apply
+    # The router logs EVERY look-up under topic dns, so each extra rule sends each query again. The app re-applies
+    # this every 30 min while names are missing, and it used to ADD a rule each time - after a day the router
+    # was sending every DNS question dozens of times, loading its CPU and slowing DNS for the whole office
+    # (Rakesh, 14 Dec). Now our old rule(s) go first, and none is added when the router-setup rule already logs dns.
     log_off = ':do {/system logging remove [find where comment="ND dns-log"]} on-error={}'
+    log_on = (log_off + "\n" +
+              ':if ([:len [/system logging find where action=netdoctor and topics~"dns"]] = 0) do={ '
+              ':do {/system logging add topics=dns,!packet action=netdoctor comment="ND dns-log"} on-error={} }')
     apply = log_on + "\n" + dns_redirect + "\n" + doh_apply
     undo = log_off + "\n" + dns_undo + "\n" + doh_undo
     return apply, undo
@@ -939,8 +956,9 @@ def guard_commands(opts, rogue_macs=(), lip="", bridge="bridge", gw="", gw_mac="
         a.append(f'/interface bridge filter add chain=forward dst-mac-address={mac}/FF:FF:FF:FF:FF:FF mac-protocol=ip '
                  f'ip-protocol=tcp dst-port=53 action=drop comment="ND guard: rogue router {mac} DNS"')
     clean_nat = ':do {/ip firewall nat remove [find where comment~"^ND guard"]} on-error={}'
-    a.append(clean_nat)
-    u.append(clean_nat)
+    clean_nw = ':do {/tool netwatch remove [find where comment~"^ND guard"]} on-error={}'
+    a += [clean_nat, clean_nw]
+    u += [clean_nat, clean_nw]
     if opts.get("dns"):
         to_pc = opts.get("dns_target") == "pc" and lip
         a += ["# 2) Every DNS question from the office goes to " + ("Network Doctor's website firewall on " + lip
@@ -952,9 +970,21 @@ def guard_commands(opts, rogue_macs=(), lip="", bridge="bridge", gw="", gw_mac="
             if to_pc:
                 a.append(f'/ip firewall nat add chain=dstnat in-interface={bridge} src-address=!{lip} protocol={proto} '
                          f'dst-port=53 action=dst-nat to-addresses={lip} to-ports=53 comment="ND guard: DNS to PC"')
+                # Hairpin: a PC that asked 8.8.8.8 must get the answer back FROM the router, not straight from
+                # the IT PC (it would throw that away and wait for its timeout - the office's backup DNS broke).
+                a.append(f'/ip firewall nat add chain=srcnat out-interface={bridge} dst-address={lip} '
+                         f'src-address=!{lip} protocol={proto} dst-port=53 action=masquerade '
+                         f'comment="ND guard: DNS to PC hairpin"')
             else:
                 a.append(f'/ip firewall nat add chain=dstnat in-interface={bridge} protocol={proto} dst-port=53 '
                          f'action=redirect to-ports=53 comment="ND guard: DNS to router"')
+        if to_pc:
+            # Never a single point of failure: while the IT PC does not answer (off, asleep, restarting), the
+            # router stops sending the office's DNS to it, and starts again when it is back.
+            sel = '[find where comment~\\"^ND guard: DNS to PC\\"]'
+            a.append(f'/tool netwatch add host={lip} interval=10s timeout=1s '
+                     f'up-script="/ip firewall nat enable {sel}" '
+                     f'down-script="/ip firewall nat disable {sel}" comment="ND guard: DNS to PC watch"')
         a.append(':do {/ip firewall filter remove [find where comment~"^ND guard"]} on-error={}')
         a.append('/ip firewall filter add chain=input in-interface=!' + bridge + ' protocol=udp dst-port=53 '
                  'action=drop comment="ND guard: no DNS from internet"')

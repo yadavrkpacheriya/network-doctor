@@ -7,11 +7,14 @@ The agent writes, per PC per month, a file leak-<PC>-<YYYYMM>.csv with the heade
 into a shared folder on the IT PC. This module only reads that folder. It never runs the agent and holds no
 state of its own - everything comes from the files, so it is safe to call again any time."""
 import csv
+import fnmatch
 import io
 import glob
 import os
+import re
 
 import shutil
+import threading
 import time
 
 EVENTS = {"USB_IN": "USB drive connected", "USB_OUT": "USB drive removed",
@@ -761,6 +764,56 @@ def _uptime_days(last_boot):
         return ""
 
 
+# Every file an agent delivers that proves it is ALIVE, for the Live PCs freshness. Rakesh, 14 Dec: "still many
+# devices are showing stale". Since agent 2.9.0 the details file (pc-*.json) is rewritten only every ~600 loop
+# ticks - nominally 30 min, but each tick also does real work, so in practice it drifts past the 1 h STALE line;
+# conn-*.csv grows only while the PC has an internet connection open (a contained / LAN-only PC writes none) and
+# health-*.csv only when there is a problem. The one file every running agent sends EVERY MINUTE, straight to the
+# IT PC over HTTP, is its day timeline (activity-<PC>-<yyyymmdd>.csv, stored in private/) - it was not in this
+# list, so a perfectly healthy reporting PC went STALE. It is now, together with the screenshots' sibling logs
+# and the text reports. The file times are the IT PC's own receive times, so a wrong clock on a PC never matters.
+FRESHNESS_PATTERNS = ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
+                      "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv", "activity-*.csv",
+                      "screennames-*.csv", "report-*.txt", "NetworkDoctor-*.txt")
+
+
+_FRESH_RE = re.compile("|".join(fnmatch.translate(p) for p in FRESHNESS_PATTERNS), re.I if os.name == "nt" else 0)
+
+
+def newest_report_times(folder, names):
+    """{PC NAME: newest mtime} over EVERY copy of every report file of each known PC name, in every reports folder
+    (and its private/ subfolder). Unlike _files (one copy per name, the LARGEST .csv), this takes the newest copy:
+    a big old copy in the shared folder must not hide the fresh one delivered over HTTP. Report file names are
+    <kind>-<PCNAME>[-...].ext and PC names can contain '-', so each file is matched against the known names,
+    longest first (RAHUL-ACCOUNTS wins over RAHUL). Never raises."""
+    names_by_len = sorted({str(n).upper() for n in names if n}, key=len, reverse=True)
+    newest = {}
+    if not names_by_len:
+        return newest
+    for d in _dirs(folder):
+        # ONE directory listing per folder, not one glob per pattern: the private folder holds thousands of
+        # screenshots, and 13 globs listed it 13 times on every 30-second Computers refresh (14 Dec, lighter app).
+        # os.scandir also hands back each file's time without another disk call on Windows.
+        try:
+            with os.scandir(d) as it:
+                entries = [(e.name, e) for e in it if _FRESH_RE.match(e.name)]
+        except OSError:
+            continue
+        for base, ent in entries:
+            after = base.split("-", 1)[1].upper() if "-" in base else base.upper()
+            pc = next((nm for nm in names_by_len if after.startswith(nm + "-") or after.startswith(nm + ".")),
+                      None)
+            if not pc:
+                continue
+            try:
+                m = ent.stat().st_mtime
+            except OSError:
+                continue
+            if pc not in newest or m > newest[pc]:
+                newest[pc] = m
+    return newest
+
+
 def live_pcs(folder, now=None):
     """One row per agent PC for the Live PCs menu: everything the agents reported, merged. Pulls the pc-*.json
     (version, OS, CPU/RAM, uptime), the freshest health severity, whether it is currently contained, and how
@@ -830,21 +883,7 @@ def live_pcs(folder, now=None):
     # (Rakesh, 10 Dec: "many PCs are live but showing stalled"). Use the most recent file so "live" means live.
     # Match each report file to a known PC name (names can contain hyphens, e.g. RAHUL-ACCOUNTS, so parsing the
     # filename is unreliable - test the known names instead, longest first so RAHUL-ACCOUNTS wins over RAHUL).
-    names_by_len = sorted(rows.keys(), key=len, reverse=True)
-    newest = {}
-    for pat in ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
-                "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv"):
-        for path in _files(folder, pat):
-            base = os.path.basename(path)
-            after = base.split("-", 1)[1].upper() if "-" in base else base.upper()
-            pc = next((nm for nm in names_by_len if after.startswith(nm + "-") or after.startswith(nm + ".")), None)
-            if pc:
-                try:
-                    m = os.path.getmtime(path)
-                    if pc not in newest or m > newest[pc]:
-                        newest[pc] = m
-                except OSError:
-                    pass
+    newest = newest_report_times(folder, rows.keys())
     for pc, m in newest.items():
         rows[pc]["age_s"] = int(now - m)
         # Show the DATE too when the last report is not from today, so a report from yesterday 14:38 doesn't look
@@ -868,7 +907,11 @@ def live_pcs(folder, now=None):
     # longer keeps a PC red here either. The State column now reflects exactly what PC health lists.
     try:
         import nd_pchealth as _PH
-        issues = _PH.rows_to_issues(read_health(folder, since_days=30, now=now), now=now)
+        health30 = read_health(folder, since_days=30, now=now)
+    except Exception:  # noqa: BLE001
+        health30 = []
+    try:
+        issues = _PH.rows_to_issues(health30, now=now)
     except Exception:  # noqa: BLE001
         issues = []
     for g in issues:
@@ -918,7 +961,8 @@ def live_pcs(folder, now=None):
     # rows_to_issues (the health-problem list) doesn't treat them as ordinary health items. Add them directly so
     # a contained/breached PC still shows Critical with its reason (and matches why it's flagged).
     BREACH_KINDS = {"contained", "rogue_program", "breach", "rogue", "malware"}
-    for h in read_health(folder, since_days=3, now=now):
+    cut3 = now - 3 * 86400                  # the last 3 days of the same read (was a second full read of the files)
+    for h in (h for h in health30 if h["t"] >= cut3):
         pc = (h.get("pc") or "").upper()
         if pc not in rows:
             continue
@@ -981,7 +1025,7 @@ def live_pcs(folder, now=None):
                     r["worst"] = worst
     except Exception:  # noqa: BLE001
         pass
-    for c in contained_pcs(folder, now=now):
+    for c in contained_pcs(folder, now=now, rows=health30):
         pc = (c.get("pc") or "").upper()
         if pc in rows:
             rows[pc]["contained"] = c.get("state", "full")
@@ -1139,27 +1183,160 @@ def proc_name_map(conns):
     return out
 
 
+# ---- health rows, parsed once (Rakesh, 14 Dec: "make app more light and better") ----
+# read_health is called by the Computers list (every 30 s, twice: 30 and 3 days), the PC-health alert check
+# (every 2 min, 14 days), the false-alarm sweep (every 5 min) and the PC windows. Each call re-parsed every PC's
+# health CSV from disk: with ~40 office PCs that was ~3 s of CPU per 30-day read (measured: 360k rows, 5.2 s per
+# Computers refresh), all day long, competing with the window for the CPU. The files are append-only, so each one
+# is now parsed ONCE and afterwards only its new tail; an unchanged file costs one stat(). The rows are kept as
+# small tuples of shared strings (the same PC/kind/item repeat thousands of times), for at most HEALTH_CACHE_DAYS.
+HEALTH_CACHE_DAYS = 31
+_HEALTH_COLS = ("pc", "kind", "severity", "item", "detail")
+_health_cache = {}                       # path -> entry dict (see _health_file_rows)
+_health_lock = threading.Lock()
+_HEALTH_CACHE_MAX = 400                  # files; more than that is not an office of agents, stop caching
+
+
+def _health_tuple(r, cut, intern):
+    """((t, when), (pc, kind, severity, item, detail)) for one CSV row dict, or None when it is not a usable row."""
+    t = (r.get("time") or "").strip()
+    pc = (r.get("pc") or "").strip()
+    if len(t) != 19 or t < cut or not pc:
+        return None
+    tt = intern.times.get(t)                 # rows of one agent pass share their time: parse + store it once
+    if tt is None:
+        try:
+            tt = intern.times[t] = (time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S")), t)
+        except ValueError:
+            return None
+    # ((t, when), (pc, kind, severity, item, detail)): the same finding repeats every hour, so its five values are
+    # one shared tuple too - a row costs ~64 bytes in memory, not a ~400-byte dict
+    return (tt, intern(tuple(intern((r.get(k) or "").strip()) for k in _HEALTH_COLS)))
+
+
+class _Pool(dict):
+    """One shared string object per distinct value (the same PC / kind / item repeat thousands of times)."""
+
+    def __init__(self):
+        super().__init__()
+        self.times = {}
+
+    def __call__(self, v):
+        return self.setdefault(v, v)
+
+
+def _health_parse(path, cut, start=None, names=None):
+    """Parse health rows >= cut. A full read (start None) finds the recent tail like _recent_rows; an incremental
+    read starts at byte `start` with the known header `names`. Only whole lines are consumed, so a line the agent
+    is still writing is read next time. Returns (names, rows, end_offset, fingerprint, partial_rows)."""
+    intern = _Pool()
+    with open(path, "rb") as fb:
+        size = os.fstat(fb.fileno()).st_size
+        if start is None:
+            head = fb.readline()
+            if not head:
+                return [], [], 0, b"", []
+            names = next(csv.reader([head.decode("utf-8-sig", "replace").strip()]), [])
+            start = fb.tell()
+            pos, step = size, 256 * 1024
+            while size - start > step:          # same tail search as _recent_rows: skip months-old rows unread
+                pos = max(start, pos - step)
+                if pos == start:
+                    break
+                fb.seek(pos)
+                fb.readline()
+                here = fb.tell()
+                first = fb.readline().decode("utf-8", "replace").lstrip('"')[:19]
+                if len(first) == 19 and first < cut:
+                    start = here
+                    break
+                step *= 2
+        fb.seek(start)
+        data = fb.read(max(0, size - start))
+    cut_at = data.rfind(b"\n") + 1                # whole lines are consumed (and cached) ...
+    end = start + cut_at
+
+    def parse(chunk):
+        out = []
+        text = chunk.decode("utf-8", "replace")
+        if text.strip():
+            for r in csv.DictReader(io.StringIO(text, newline=""), fieldnames=names):
+                row = _health_tuple(r, cut, intern)
+                if row:
+                    out.append(row)
+        return out
+    # ... and a last line with no line end yet (the agent writing it right now) is answered but not cached
+    return names, parse(data[:cut_at]), end, data[:cut_at][-64:], parse(data[cut_at:])
+
+
+def _health_file_rows(path, cut):
+    """The cached health tuples of one file, rows >= cut, re-reading only what changed. Never raises past OSError."""
+    st = os.stat(path)
+    with _health_lock:
+        e = _health_cache.get(path)
+    if e is not None and e["ino"] == st.st_ino and cut >= e["cut"] and st.st_size >= e["end"]:
+        if st.st_size == e["end"] and st.st_mtime_ns == e["mtime"]:
+            if e["rows"] and e["rows"][0][0][1] < cut:   # unchanged, but its oldest rows aged out: let them go
+                e = dict(e, rows=[r for r in e["rows"] if r[0][1] >= cut], cut=cut)
+                with _health_lock:
+                    _health_cache[path] = e
+            return e["rows"]                    # unchanged: one stat(), no read (callers only iterate it)
+        try:                                    # grown: was the part already read left as it was? then add the tail
+            with open(path, "rb") as fb:
+                fb.seek(max(0, e["end"] - len(e["fp"])))
+                same = fb.read(len(e["fp"])) == e["fp"]
+        except OSError:
+            same = False
+        if same:
+            _n, add, end, fp, partial = _health_parse(path, e["cut"], start=e["end"], names=e["names"])
+            rows = e["rows"] + add
+            keep = e["cut"]
+            if rows and rows[0][0][1] < cut:    # drop what has aged out of every window we serve
+                rows = [r for r in rows if r[0][1] >= cut]
+                keep = cut
+            # a half-written last line keeps the file "changed" (mtime None) so it is looked at again next time
+            e = dict(e, rows=rows, end=end, fp=fp or e["fp"], mtime=None if partial else st.st_mtime_ns, cut=keep)
+            with _health_lock:
+                _health_cache[path] = e
+            return rows + partial
+    names, rows, end, fp, partial = _health_parse(path, cut)
+    e = {"ino": st.st_ino, "mtime": None if partial else st.st_mtime_ns, "end": end, "fp": fp, "names": names,
+         "rows": rows, "cut": cut}
+    with _health_lock:
+        if len(_health_cache) < _HEALTH_CACHE_MAX or path in _health_cache:
+            _health_cache[path] = e
+    return rows + partial
+
+
+def health_cache_clear():
+    with _health_lock:
+        _health_cache.clear()
+
+
 def read_health(folder, since_days=14, now=None):
     """What the agents found wrong on each PC (health-*.csv, agent 1.8.0+): drivers, disk space and health, a
-    pending restart, Windows Update switched off, and each weekly tidy-up. Rows as nd_pchealth expects."""
+    pending restart, Windows Update switched off, and each weekly tidy-up. Rows as nd_pchealth expects.
+    Each file is parsed once and then only its new lines (see _health_file_rows); the answer is the same as a
+    fresh read of the files."""
     now = now or time.time()
     cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
+    # the cache holds HEALTH_CACHE_DAYS: ask it for at least that window so a 3-day and a 30-day caller share one
+    # parse, then narrow to what this caller asked for
+    wide = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - HEALTH_CACHE_DAYS * 86400))
+    use_cache = since_days <= HEALTH_CACHE_DAYS and cut >= wide
     out = []
     for path in _files(folder, "health-*.csv"):
         try:
-            for r in _recent_rows(path, cut):
-                t = (r.get("time") or "").strip()
-                if len(t) != 19 or t < cut or not (r.get("pc") or "").strip():
-                    continue
-                try:
-                    secs = time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S"))
-                except ValueError:
-                    continue
-                out.append({"t": secs, "when": t, "pc": r.get("pc", "").strip(),
-                            "kind": (r.get("kind") or "").strip(), "severity": (r.get("severity") or "").strip(),
-                            "item": (r.get("item") or "").strip(), "detail": (r.get("detail") or "").strip()})
+            if use_cache:
+                tuples = [r for r in _health_file_rows(path, wide) if r[0][1] >= cut]
+            else:
+                p = _health_parse(path, cut)
+                tuples = p[1] + p[4]
         except Exception:  # noqa: BLE001 - one corrupt/half-written file must never blank the whole health view
             continue
+        for (t, when), (pc, kind, sev, item, detail) in tuples:
+            out.append({"t": t, "when": when, "pc": pc, "kind": kind, "severity": sev, "item": item,
+                        "detail": detail})
     out.sort(key=lambda x: -x["t"])
     return out
 
@@ -1200,14 +1377,19 @@ def last_scan(folder, pc, now=None):
             "found": found[:12], "fixed": fixed[:12]}
 
 
-def contained_pcs(folder, since_days=3, now=None):
+def contained_pcs(folder, since_days=3, now=None, rows=None):
     """PCs the agent has auto-contained (health kind 'contained'), newest row per PC. The agent writes this
     row with severity 'critical' when it quarantines, 'warning' for limited mode, and 'ok' when restored, so
     the newest row's severity IS the current state. Returns [{pc, state, when, detail}] for any PC whose
     latest containment row is still critical or warning - i.e. still contained - so the app/phone can show
     the Undo / Limited buttons (Rakesh, 2 Dec)."""
     latest = {}
-    for r in read_health(folder, since_days=since_days, now=now):
+    if rows is None:
+        rows = read_health(folder, since_days=since_days, now=now)
+    else:                                   # the caller already read a wider window (live_pcs): narrow it
+        cut = (now or time.time()) - since_days * 86400
+        rows = [r for r in rows if r["t"] >= cut]
+    for r in rows:
         if r.get("kind") != "contained":
             continue
         pc = r.get("pc")

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.55"
+VERSION = "8.56"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -541,6 +541,29 @@ class DeviceWindow(tk.Toplevel):
 # ==========================================================================
 # main window
 # ==========================================================================
+PAUSED_REASON = "monitoring paused by IT (open the PC and press Resume monitoring)"
+
+
+def stale_reasons(down_rows, ping_reasons, is_paused):
+    """WHY each stale PC is silent, for the "not reporting" line. A PC whose monitoring IT paused stops reporting
+    on purpose, so it says so instead of "agent isn't reporting (restart it)" / "off"; every other PC keeps the
+    off-thread ping verdict (agent stopped vs PC off). Pure: is_paused(pc) -> bool. Never raises."""
+    out = {}
+    for r in down_rows or []:
+        pc = r.get("pc")
+        if not pc:
+            continue
+        try:
+            paused = bool(is_paused(pc))
+        except Exception:  # noqa: BLE001
+            paused = False
+        if paused:
+            out[pc] = PAUSED_REASON
+        elif (ping_reasons or {}).get(pc):
+            out[pc] = ping_reasons[pc]
+    return out
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1481,7 +1504,16 @@ class App(tk.Tk):
     def _tab_changed(self, _=None):
         cur = self.nav.current()
         try:
-            if cur == "map":
+            if cur == "livepcs":
+                # the 30-s refresh pauses while the page is hidden: catch up at once when it comes back
+                if getattr(self, "livepcs_tv", None) and \
+                        time.monotonic() - getattr(self, "_livepcs_read_at", 0) > 25:
+                    self._livepcs_refresh()
+            elif cur == "monitor":
+                if self.mon:
+                    self._graph()
+                    self._talkers()
+            elif cur == "map":
                 self.map.redraw()
             elif cur == "binding":
                 self.binding.refresh()
@@ -1671,7 +1703,11 @@ class App(tk.Tk):
         try:
             tv = getattr(self, "livepcs_tv", None)
             if tv and tv.winfo_exists():
-                self._livepcs_refresh()
+                # every 30 s while the Computers page is on screen, every 5 min behind other pages (14 Dec, lighter
+                # app: it re-read every PC's reports every 30 s all day unseen). The slow pass still retires renamed
+                # PCs on its own; opening the page refreshes it at once (_tab_changed).
+                if self._page_shown("livepcs") or time.monotonic() - getattr(self, "_livepcs_read_at", 0) > 300:
+                    self._livepcs_refresh()
                 self.after(30000, self._livepcs_autorefresh)
             else:
                 self._livepcs_auto_on = False   # tab closed - let a reopen start a fresh loop
@@ -1780,12 +1816,19 @@ class App(tk.Tk):
             agent = r.get("agent", "") or "?"
             if r.get("agent_old"):
                 agent += " (old)"
+            fresh = r.get("fresh", "?")
+            if r.get("stale"):
+                try:
+                    if self._agent_paused(r["pc"]):
+                        fresh += " (paused by IT)"   # silent on purpose - not a dead agent or a PC that's off
+                except Exception:  # noqa: BLE001
+                    pass
             na, nc = r.get("nalerts", 0), r.get("ncrit", 0)
             alerts = ("%d (%d crit)" % (na, nc)) if nc else (str(na) if na else "-")
             tv.insert("", "end", iid=r["pc"], text=r["pc"],
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), r.get("disk_status") or "-",
-                              r.get("eth") or "-", agent, r.get("fresh", "?"), alerts, state),
+                              r.get("eth") or "-", agent, fresh, alerts, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
@@ -1851,13 +1894,15 @@ class App(tk.Tk):
             # stopped/blocked (needs a restart/firewall check); not reachable -> it's off or asleep.
             down_pcs = [r for r in rows if r.get("stale") and not r.get("renamed_away")]
             if down_pcs:
-                reasons = getattr(self, "_stale_reason", {}) or {}
+                reasons = stale_reasons(down_pcs, getattr(self, "_stale_reason", {}) or {}, self._agent_paused)
                 pnames = ", ".join(("%s%s" % (r.get("pc") or "?",
                                               (" - " + reasons[r.get("pc")]) if reasons.get(r.get("pc")) else ""))
                                    for r in down_pcs[:10])
                 parts.append("%d PC(s) not reporting: %s" % (len(down_pcs), pnames))
-                # refresh the reachability classification in the background for next time (never on the UI thread)
-                self._queue_stale_classify([(r.get("pc"), r.get("ip")) for r in down_pcs if r.get("ip")])
+                # refresh the reachability classification in the background for next time (never on the UI thread).
+                # A PC IT paused is not pinged: its silence is expected and its reason is already known.
+                self._queue_stale_classify([(r.get("pc"), r.get("ip")) for r in down_pcs
+                                            if r.get("ip") and reasons.get(r.get("pc")) != PAUSED_REASON])
             lbl = getattr(self, "_disc_lbl", None)
             if not lbl:
                 return
@@ -2029,6 +2074,31 @@ class App(tk.Tk):
     # Issues the agent can't "fix" with a one-shot command but that DO have real disk actions (a dying/erroring
     # disk): repair at next restart, and rescue the files off it now. Shown as their own buttons.
     _DISK_KINDS = {"disk_smart", "disk_errors", "filesystem", "disk_space", "disk_health"}
+
+    def _alert_pc_repair(self, x, kind=None):
+        """The one-press PC repair Troubleshoot offers for an alert, on the PC app and the phone: {'pc', 'job',
+        'label'} or None. Looked up by explain()'s kind AND by the agent's own kind the text names (a full disk, a
+        slow PC, file-system errors were filed as "pc_health" and got no fix - Rakesh, 14 Dec), only for a PC that
+        reports when that list is known, and never 'ALL' - one alert's fix runs on that one PC."""
+        try:
+            if kind is None:
+                kind = AL.explain(x.get("text", ""), x.get("sev", "warning"), self.lip, self.gw,
+                                  self.net).get("kind", "")
+            known = list((getattr(self, "_livepcs_rows", None) or {}).keys())
+            return AL.pc_repair(x.get("text", ""), kind, self._ISSUE_FIX, x.get("pc", ""), known or None)
+        except Exception:  # noqa: BLE001 - an odd alert just gets no button
+            return None
+
+    def _troubleshoot_pc_repair(self, rep):
+        """Troubleshoot's 'Fix on <PC>' button: queue that agent repair for that one PC (same path, warnings and
+        feedback as Computers > 'Fix this now') and write it to the activity log."""
+        if not self._livepcs_fix_one(rep["pc"], rep["job"], rep["label"]):
+            return False
+        try:
+            self._log_event("info", "Troubleshoot: %s queued for %s" % (rep["label"], rep["pc"]), "Troubleshoot")
+        except Exception:  # noqa: BLE001
+            pass
+        return True
 
     def _livepcs_open_window(self, _=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
@@ -2940,17 +3010,21 @@ class App(tk.Tk):
         from tkinter import messagebox
         warn = self._FIX_WARN.get(job)
         if warn and not messagebox.askyesno(APP, "%s on %s?\n\n%s\n\nContinue?" % (label, pc, warn)):
-            return
+            return False
         try:
             self.queue_agent_want(pc, job, True)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not queue the fix: %s" % e)
-            return
-        self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+            return False
+        try:
+            self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+        except Exception:  # noqa: BLE001 - the Computers page may not be built (Troubleshoot calls this too)
+            pass
         messagebox.showinfo(APP, "%s queued for %s. The agent applies it within about a minute, then re-checks the "
                             "PC and refreshes its findings here - so a fixed problem drops off the list on its own. "
                             "If the problem is still shown after that, it could not be fully fixed (for example a "
                             "disk that is still full, or hardware wear) and needs a closer look." % (label, pc))
+        return True
 
     def _livepcs_scan_all(self, what):
         """Queue a Quick or Full scan for every reporting PC (Rakesh, 3 Dec). Quick = light event-viewer /
@@ -4849,6 +4923,78 @@ class App(tk.Tk):
         for a in found:
             self._record_alert_plain(a["sev"], a["text"], "Passkey watch")
 
+    # ---- big internet services down (Rakesh, 14 Dec: "whatsapp outage today but it did not notify at morning").
+    # The outage checker (nd_outage) only ran when Tools > Web check was pressed by hand, so nothing ever watched
+    # WhatsApp/Gmail/Teams on its own and an outage never became an alert or a phone push. Now a few tiny probes per
+    # service run every 3 min (1 min while a failure is being confirmed) on a worker thread, from app start - so a
+    # morning outage is caught as soon as the PC is on. One merged alert + phone push when a service goes down
+    # (after 2 failed rounds, and only while the other services work), one "back up" push when it answers again.
+    def _svc_watch_tick(self):
+        st = self._settings()
+        if not st.get("svc_watch", True) or getattr(self, "_svcwatch_busy", False):
+            return
+        self._svcwatch_busy = True
+        import nd_outage as O
+        skip = O.blocked_domains(st.get("blocked_sites"))
+
+        def work():
+            try:
+                res = O.check_services(skip_domains=skip)
+            except Exception:  # noqa: BLE001 - a probe problem must never break the tick
+                res = None
+            self.q.put(("call", lambda r=res: self._svc_watch_apply(r)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _svc_watch_apply(self, res, now=None):
+        """Window thread: feed one round into the watch, raise/push what changed, save the down set."""
+        self._svcwatch_busy = False
+        if not res:
+            return
+        import nd_outage as O
+        st = self._settings()
+        w = getattr(self, "_svcwatch", None)
+        if w is None:
+            w = self._svcwatch = O.ServiceWatch(state=st.get("svc_watch_state") or {})
+        now = time.time() if now is None else now
+        ev = w.update(res, now)
+        self._svcwatch_every = w.next_interval()
+        self._svcwatch_last = {"t": now, "results": res, "event": ev}
+        if ev["new_down"]:
+            title, text = O.down_alert(ev, res)
+            self._log_event("critical", text, "Service outage")
+            try:
+                e = self.alert_log.add("critical", text, "Service outage", self.lip, self.gw)
+                self._pushed_alert_id = e.get("id")   # pushed below with its own title - no second generic buzz
+                self._alerts_touched()
+            except Exception:  # noqa: BLE001
+                pass
+            if self._may_popup("critical"):
+                self._popup("critical", text)
+            self._svc_push(title, text, "high", "rotating_light")
+        if ev["recovered"]:
+            title, text = O.up_message(ev, now)
+            self._log_event("info", text, "Service outage")
+            if not ev["down"]:
+                try:
+                    if self.alert_log.resolve("Service outage:"):
+                        self._alerts_touched()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._svc_push(title, text, "default", "white_check_mark")
+        state = w.to_dict()
+        if st.get("svc_watch_state") != state:
+            st["svc_watch_state"] = state
+            self._save_settings()
+
+    def _svc_push(self, title, text, priority, tag):
+        st = self._settings()
+        topic = st.get("push_topic")
+        if not topic or not st.get("push_enabled", True):
+            return
+        import nd_push as PUSH
+        threading.Thread(target=lambda: PUSH.send(topic, title, text, priority=priority, tag=tag),
+                         daemon=True).start()
+
     def _threatnews_refresh(self):
         """Pull the latest cyber-threat headlines (daily-ish), cache them for both apps, and raise ONE actionable
         security note when a fresh advisory affects a device/service we can see on this network (Rakesh, 28 Nov:
@@ -5522,7 +5668,11 @@ class App(tk.Tk):
                 self._auto_daily_report()
             if time.time() - getattr(self, "_usage_insight_t", 0) > 86400:
                 self._usage_insight_t = time.time()
-                self._usage_spike_check()
+                self._usage_spike_check()          # reads the history in a worker thread
+            if getattr(self, "usage", None) and time.time() - getattr(self, "_usage_compact_t", 0) > 3600:
+                # keeps usage.db bounded now that every PC reports: old hourly detail -> one row a day (logged)
+                self._usage_compact_t = time.time()
+                threading.Thread(target=self._usage_compact, daemon=True).start()
             if time.time() - getattr(self, "_endpoint_t", 0) > 300:   # USB copies seen by the LeakWatch agent
                 self._endpoint_t = time.time()
                 threading.Thread(target=self._endpoint_check, daemon=True).start()
@@ -5593,6 +5743,12 @@ class App(tk.Tk):
                     self._health_log("LAN block", "info", f"Released {e.get('name') or ip} after the time limit.")
         except Exception:
             pass
+        try:   # its own try: a failure in any check above must never stop the outage watch (and the reverse)
+            if time.time() - getattr(self, "_svcwatch_t", 0) > getattr(self, "_svcwatch_every", 0):
+                self._svcwatch_t = time.time()     # WhatsApp/Gmail/Teams... down? every 3 min, 1 min while
+                self._svc_watch_tick()             # confirming a failure; the probes run on a worker thread
+        except Exception:  # noqa: BLE001
+            self._svcwatch_busy = False
         try:
             self._share_label()
         except Exception:
@@ -5931,7 +6087,11 @@ class App(tk.Tk):
         if time.time() - self._rec_t > 120:   # recorders: pick up what they recorded while this PC was off
             self._rec_t = time.time()
             self._recorders_import()
-        if time.time() - self._dns_poll_t < 60:  # router DNS cache: names of the sites each address belongs to
+        # router DNS cache: names of the sites each address belongs to. Printing the whole cache costs the router
+        # CPU (thousands of entries); while this PC's own DNS server answers the office it already sees every
+        # name, so read the router's cache only every 5 minutes then.
+        every = 300 if (self.dnsfilter is not None and self.dnsfilter.queries) else 60
+        if time.time() - self._dns_poll_t < every:
             return
         self._dns_poll_t = time.time()
         c = RO.from_settings(self._settings(), self.gw)
@@ -6053,10 +6213,24 @@ class App(tk.Tk):
         kids = self.te.get_children()
         if len(kids) > 1500:
             self.te.delete(*kids[1500:])
-        self._graph()
-        self._talkers()
-        if self.var_sort_bw.get() or mon.last_flow:
+        # The graph, the top-talkers table and the bandwidth column are only DRAWN while their page is on screen
+        # (14 Dec, lighter app: they were redrawn every 2 s all day behind other pages, and with the window
+        # minimised). The talkers' app/site cache also feeds the phone, so it still refreshes every 15 s unseen.
+        now_t = time.time()
+        if self._page_shown("monitor"):
+            self._graph()
+        if self._page_shown("monitor") or now_t - getattr(self, "_talkers_t", 0) >= 15:
+            self._talkers_t = now_t
+            self._talkers()
+        if (self.var_sort_bw.get() or mon.last_flow) and self._page_shown("devices"):
             self._update_bw_column()
+
+    def _page_shown(self, key):
+        """True when that page is the one on screen and the window is not minimised (cheap; never raises)."""
+        try:
+            return self.nav.current() == key and self.state() != "iconic"
+        except Exception:  # noqa: BLE001
+            return True
 
     def _graph(self):
         c = self.cv
@@ -6850,13 +7024,30 @@ class App(tk.Tk):
         if self.usage:
             fw.on_answer = self.usage.dns_seen
         self.dnsfilter = fw
+        # Let the office reach this DNS server through Windows Firewall (UDP+TCP 53, local subnet only). A blocked
+        # question is not refused, it is silently dropped - every PC then waits a second per new name before its
+        # backup DNS (14 Dec "dns is making internet slow for all"). The rule is removed when the filter stops.
+        threading.Thread(target=self._dns_firewall_rule, args=(True,), daemon=True).start()
         self._verify_internet_or_revert()   # if this PC can't resolve after starting the filter, self-heal
         return True
+
+    def _dns_firewall_rule(self, on):
+        import nd_dnsfilter as DNSF   # (DF is nd_defense here)
+        try:
+            done = DNSF.open_firewall() if on else DNSF.close_firewall()
+        except Exception:  # noqa: BLE001
+            done = False
+        if done:
+            self.q.put(("call", lambda: self._log_event(
+                "info", ("Allowed the office to reach this PC's DNS server in Windows Firewall (rule '%s', UDP/TCP "
+                         "53, local network only)." if on else
+                         "Removed the Windows Firewall rule '%s' (website filter stopped).") % DNSF.FW_RULE, "DNS")))
 
     def dns_filter_stop(self):
         if self.dnsfilter:
             self.dnsfilter.stop()
             self.dnsfilter = None
+            threading.Thread(target=self._dns_firewall_rule, args=(False,), daemon=True).start()
         # Safety net (Rakesh, 9 Dec): if we had pointed the router's DHCP DNS at THIS PC, we must point it back at
         # the router now - otherwise every PC (and this one) keeps asking a resolver that is no longer running and
         # loses all name resolution ("DNS request timed out, Server 192.168.0.20"). Restoring DHCP DNS to the
@@ -7562,19 +7753,36 @@ class App(tk.Tk):
     def _usage_spike_check(self):
         """Once a day: a device using several times its own normal daily amount (nd_usage.insights()'s
         "device_spike" entries) becomes a real alert, not just a line on the Usage tab nobody necessarily
-        visits - the same "far above its own normal" check, just surfaced where problems already get noticed."""
-        if not getattr(self, "usage", None):
+        visits - the same "far above its own normal" check, just surfaced where problems already get noticed.
+        insights() reads weeks of history, so it runs in a worker thread; only the alerts go back to the UI."""
+        store = getattr(self, "usage", None)
+        if not store:
             return
+
+        def work():
+            try:
+                found = [i for i in store.insights() if i.get("kind") == "device_spike"]
+            except Exception:  # noqa: BLE001
+                return
+            if found:
+                self.q.put(("call", lambda: self._usage_spikes_raise(found)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _usage_spikes_raise(self, found):
         now = time.time()
-        for i in self.usage.insights():
-            if i.get("kind") != "device_spike":
-                continue
+        for i in found:
             key = f"usage_spike:{i['dev']}:{i['day']}"
             if key in self.alerts_active:
                 continue
             self.alerts_active[key] = {"title": i["title"], "sev": i["sev"], "first": now, "last": now,
                                        "source": "Usage insights"}
             self._raise_alert(i["sev"], i["title"], [i["text"], i["action"]], "Usage insights")
+
+    def _usage_compact(self):
+        try:
+            self.usage.compact()
+        except Exception:  # noqa: BLE001 - the history stays as it was; tried again in an hour
+            pass
 
     def _endpoint_check(self):
         """New USB-drive copies reported by the LeakWatch agent on the office PCs (nd_endpoint) become alerts -
@@ -8604,7 +8812,9 @@ class App(tk.Tk):
             # traffic snapshot used to raise a critical alert AND let auto-defense cut the device (Rakesh, 11 Dec).
             threat = CF.scan_step(self._portscan_seen.setdefault(ip, {}), n, time.time())
             if threat:
-                self._record_alert("critical", f"{d.get('name') or ip} has been contacting {n} other devices on the "
+                # "NAME (ip)" when named, so the alert log can tell it is the same device as an earlier IP-only one
+                who = f"{d['name']} ({ip})" if d.get("name") and d.get("name") != ip else ip
+                self._record_alert("critical", f"{who} has been contacting {n} other devices on the "
                                                "LAN for over a minute - possible network scan or an intruder spreading",
                                    "Intrusion watch")
                 self._defense_act(threat, ip, d.get("mac", ""), d.get("name") or ip, f"{n} internal hosts",
@@ -9131,8 +9341,12 @@ class App(tk.Tk):
                 self._set_mute(hours, level)
                 w.destroy()
             def trouble():
+                # Troubleshoot the alert this window is showing (the newest line), not just "the newest open alert
+                # in the log" - that one may be unrelated, or there may be none (already auto-fixed, a pop-up-only
+                # warning), and then the button did nothing at all (Rakesh, 14 Dec).
+                latest = self.alert_lines[-1] if self.alert_lines else None
                 show("alerts")
-                self.alerts_tab.open_latest()
+                self.alerts_tab.open_latest(latest[2] if latest else None, latest[1] if latest else "warning")
             ttk.Button(bar, text="Troubleshoot", style="Big.TButton", command=trouble).pack(side="left")
             ttk.Button(bar, text="All alerts / export", command=lambda: show("alerts")).pack(side="left", padx=6)
             ttk.Button(bar, text="Root cause", command=lambda: show("rca")).pack(side="left")
@@ -9713,8 +9927,12 @@ class App(tk.Tk):
             return
         snap = self.dnsfilter.snapshot()
         if snap["queries"]:
+            hit = snap.get("cache_hits", 0) * 100 // max(1, snap["queries"])
+            up = snap.get("upstream_ms")
             self.var_dnsfilter_info.set(f"on - {snap['queries']:,} look-ups from {len(snap['clients'])} "
-                                        f"device(s), {snap['blocked']:,} blocked")
+                                        f"device(s), {snap['blocked']:,} blocked, {hit}% from cache"
+                                        + (f", internet DNS {up:.0f} ms" if up is not None else "")
+                                        + (f", {snap['failed']:,} failed" if snap.get("failed") else ""))
         else:
             self.var_dnsfilter_info.set("on - no device uses this PC as its DNS server yet (set it on the router)")
 
@@ -9978,6 +10196,11 @@ class App(tk.Tk):
                            "done" if res.get("ok", True) else str(res.get("message", "")), ip)
         return res
 
+    # An alert the phone holds can be gone on the PC (merged into a newer row, cleared, or the PC forgotten): say so
+    # instead of a silent "Alert updated" that changed nothing.
+    _ALERT_GONE = ("This alert is no longer on the PC (it was cleared or merged into a newer one). Pull down to "
+                   "refresh the list and open it again.")
+
     PRO_ACTIONS = {"vuln", "capture", "exposure", "hardening", "isolate", "unisolate", "router_reboot", "poweroff",
                    "defense", "defense_config", "defense_arm", "defense_release", "audit"}
 
@@ -10186,6 +10409,8 @@ class App(tk.Tk):
                 return {"ok": False, "message": str(e)}
         if name == "ack_alert":
             # Acknowledge a real but software-unfixable alert (a worn disk being replaced) so it stops re-nagging.
+            if not self.alert_log.get(str(a.get("id"))):
+                return {"ok": False, "message": self._ALERT_GONE}
             self.alert_log.set_status({str(a.get("id"))}, "acknowledged", "acknowledged on the phone")
             self.alert_log.save()
             self._refresh_alerts()
@@ -10294,6 +10519,8 @@ class App(tk.Tk):
             # re-detecting it (Rakesh, 11 Dec: the disk-wear alert kept coming back after chkdsk/DISM, which cannot
             # cure physical wear).
             new = "acknowledged" if st == "acknowledged" else ("fixed" if st == "fixed" else "open")
+            if not self.alert_log.get(str(a.get("id"))):
+                return {"ok": False, "message": self._ALERT_GONE}
             self.alert_log.set_status({str(a.get("id"))}, new, "marked on the phone")
             self.alert_log.save()
             self._refresh_alerts()
@@ -10305,12 +10532,13 @@ class App(tk.Tk):
         if name == "alert_fix":
             x = self.alert_log.get(str(a.get("id")))
             if not x:
-                return {"ok": False, "message": "alert not found"}
+                return {"ok": False, "message": self._ALERT_GONE}
             r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
             fixes = [f for f in r["auto"] if f["where"] in ("router", "router_read")]
             n = int(a.get("n", 0))
             if not 0 <= n < len(fixes):
-                return {"ok": False, "message": "no automatic fix for this alert"}
+                return {"ok": False, "message": "This alert has no automatic router fix - use the steps on this "
+                                            "screen (or the PC repair button, when there is one)."}
             f = fixes[n]
             cmd = f["cmd"]
             if cmd in ("@torrent_guard", "@dhcp_guard"):
@@ -11117,12 +11345,14 @@ class App(tk.Tk):
                 verdict = "check"
             # the PC the alert is about (its text is "PCNAME: ...") and the one-press PC repair for its kind, so the
             # phone's Troubleshoot can show a real "Fix on the PC" button instead of a dead-end (Rakesh, 11 Dec).
-            pc_name = x.get("pc") or ""
-            if not pc_name and ":" in (x.get("text") or ""):
-                head = x["text"].split(":", 1)[0].strip()
-                if head and len(head) <= 40 and " " not in head.strip("- "):
-                    pc_name = head
-            pc_job, pc_job_label = self._ISSUE_FIX.get(r["kind"], (None, None))
+            # The repair is looked up by explain()'s kind AND the agent's own kind the text names (a full disk / slow
+            # PC / file-system error was "pc_health" and got no button - Rakesh, 14 Dec), and only for a PC that
+            # reports: with no PC name the phone used to send no 'pc', which queued the repair on EVERY PC.
+            pc_name = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
+            rep = self._alert_pc_repair(x, r["kind"]) or {}
+            if rep:
+                pc_name = rep["pc"]
+            pc_job, pc_job_label = rep.get("job"), rep.get("label")
             # a flagged risky download isn't a one-press "fix" - it's a keep-or-remove decision, so give the phone
             # both choices for that PC (Rakesh, 12 Dec: chat with the user, then keep or remove).
             pc_choices = []
