@@ -136,6 +136,13 @@ class AgentDropAcceptsWhatTheAgentSends(unittest.TestCase):
             self.assertTrue(AD.valid_name("%s-SOMEPC.json" % kind), kind)
 
 
+try:
+    import NetworkDoctor as _ND
+except Exception:                         # tkinter missing on the headless box - the Windows build has it
+    _ND = None
+
+
+@unittest.skipIf(_ND is None, "tkinter not available")
 class StaleReasons(unittest.TestCase):
     def test_paused_pc_says_paused_not_restart(self):
         import NetworkDoctor as ND
