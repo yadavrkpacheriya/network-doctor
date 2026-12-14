@@ -4878,6 +4878,78 @@ class App(tk.Tk):
         for a in found:
             self._record_alert_plain(a["sev"], a["text"], "Passkey watch")
 
+    # ---- big internet services down (Rakesh, 14 Dec: "whatsapp outage today but it did not notify at morning").
+    # The outage checker (nd_outage) only ran when Tools > Web check was pressed by hand, so nothing ever watched
+    # WhatsApp/Gmail/Teams on its own and an outage never became an alert or a phone push. Now a few tiny probes per
+    # service run every 3 min (1 min while a failure is being confirmed) on a worker thread, from app start - so a
+    # morning outage is caught as soon as the PC is on. One merged alert + phone push when a service goes down
+    # (after 2 failed rounds, and only while the other services work), one "back up" push when it answers again.
+    def _svc_watch_tick(self):
+        st = self._settings()
+        if not st.get("svc_watch", True) or getattr(self, "_svcwatch_busy", False):
+            return
+        self._svcwatch_busy = True
+        import nd_outage as O
+        skip = O.blocked_domains(st.get("blocked_sites"))
+
+        def work():
+            try:
+                res = O.check_services(skip_domains=skip)
+            except Exception:  # noqa: BLE001 - a probe problem must never break the tick
+                res = None
+            self.q.put(("call", lambda r=res: self._svc_watch_apply(r)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _svc_watch_apply(self, res, now=None):
+        """Window thread: feed one round into the watch, raise/push what changed, save the down set."""
+        self._svcwatch_busy = False
+        if not res:
+            return
+        import nd_outage as O
+        st = self._settings()
+        w = getattr(self, "_svcwatch", None)
+        if w is None:
+            w = self._svcwatch = O.ServiceWatch(state=st.get("svc_watch_state") or {})
+        now = time.time() if now is None else now
+        ev = w.update(res, now)
+        self._svcwatch_every = w.next_interval()
+        self._svcwatch_last = {"t": now, "results": res, "event": ev}
+        if ev["new_down"]:
+            title, text = O.down_alert(ev, res)
+            self._log_event("critical", text, "Service outage")
+            try:
+                e = self.alert_log.add("critical", text, "Service outage", self.lip, self.gw)
+                self._pushed_alert_id = e.get("id")   # pushed below with its own title - no second generic buzz
+                self._alerts_touched()
+            except Exception:  # noqa: BLE001
+                pass
+            if self._may_popup("critical"):
+                self._popup("critical", text)
+            self._svc_push(title, text, "high", "rotating_light")
+        if ev["recovered"]:
+            title, text = O.up_message(ev, now)
+            self._log_event("info", text, "Service outage")
+            if not ev["down"]:
+                try:
+                    if self.alert_log.resolve("Service outage:"):
+                        self._alerts_touched()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._svc_push(title, text, "default", "white_check_mark")
+        state = w.to_dict()
+        if st.get("svc_watch_state") != state:
+            st["svc_watch_state"] = state
+            self._save_settings()
+
+    def _svc_push(self, title, text, priority, tag):
+        st = self._settings()
+        topic = st.get("push_topic")
+        if not topic or not st.get("push_enabled", True):
+            return
+        import nd_push as PUSH
+        threading.Thread(target=lambda: PUSH.send(topic, title, text, priority=priority, tag=tag),
+                         daemon=True).start()
+
     def _threatnews_refresh(self):
         """Pull the latest cyber-threat headlines (daily-ish), cache them for both apps, and raise ONE actionable
         security note when a fresh advisory affects a device/service we can see on this network (Rakesh, 28 Nov:
@@ -5622,6 +5694,12 @@ class App(tk.Tk):
                     self._health_log("LAN block", "info", f"Released {e.get('name') or ip} after the time limit.")
         except Exception:
             pass
+        try:   # its own try: a failure in any check above must never stop the outage watch (and the reverse)
+            if time.time() - getattr(self, "_svcwatch_t", 0) > getattr(self, "_svcwatch_every", 0):
+                self._svcwatch_t = time.time()     # WhatsApp/Gmail/Teams... down? every 3 min, 1 min while
+                self._svc_watch_tick()             # confirming a failure; the probes run on a worker thread
+        except Exception:  # noqa: BLE001
+            self._svcwatch_busy = False
         try:
             self._share_label()
         except Exception:
