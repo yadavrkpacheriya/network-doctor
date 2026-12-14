@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.69"
+VERSION = "8.70"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11810,6 +11810,31 @@ class App(tk.Tk):
         self._rhint = (now, hint)
         return hint
 
+    def _claude_report_text(self):
+        """The same 'Send to Claude' bundle the desktop builds, as plain text, for the PHONE to show and copy
+        (Rakesh, 14 Dec). Lists every recurring problem the app couldn't fix itself, with its history - the exact
+        thing to paste to Claude for a permanent fix. Returns '' when nothing needs Claude. Never raises."""
+        try:
+            import nd_issues as ISS
+            items = list(getattr(self.alert_log, "items", []))
+            fleet = ISS.beacon_fleet(items)
+            rows = [r for r in ISS.top_issues(items, days=1, n=20) if ISS.needs_claude(r, fleet)]
+            if not rows:
+                return ""
+            parts = ["# Network Doctor - %d recurring issue(s) needing a permanent fix\n" % len(rows)]
+            for r in rows:
+                note = ""
+                try:
+                    import nd_brain as BR
+                    note = "; ".join(BR.decide(self._brain(), r["title"], r["kind"]).get("why", []))
+                except Exception:  # noqa: BLE001
+                    pass
+                parts.append(ISS.claude_report(r, items, code="", brain_note=note))
+                parts.append("\n---\n")
+            return "\n".join(parts)
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _snapshot(self):
         """Everything the phone app shows. Runs on the phone-link thread: reads data only, never Tk.
 
@@ -11866,6 +11891,13 @@ class App(tk.Tk):
                            "rtt": v.get("rtt"), "downs": v.get("downs", 0)} for v in list(self.watch_state.values())],
                 "pchealth": self._pchealth_snapshot(), "cleaning": self._cleaning_snapshot()}
         snap["checklist"] = list(getattr(self, "_checklist_cache", []))
+        # A ready-to-copy "Send to Claude" bundle for the PHONE (Rakesh, 14 Dec: show the diagnosis on mobile and let
+        # it auto-copy for Claude, like the desktop). Same recurring-issue list the desktop banner uses; built here so
+        # the phone just displays and copies the text. Kept small and cached-cheap; never breaks the snapshot.
+        try:
+            snap["claude_report"] = self._claude_report_text()
+        except Exception:  # noqa: BLE001
+            snap["claude_report"] = ""
         alerts = []
         import nd_pchealth as _PHv
         for x in self.alert_log.recent(80):

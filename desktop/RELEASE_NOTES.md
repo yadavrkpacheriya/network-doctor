@@ -1,3 +1,13 @@
+## Network Doctor 8.70
+
+#### agent version 2.9.19   ·   mobile 1.85.0
+
+### Phone: "Copy for Claude" and a cleaner PCs tab
+
+The phone now carries the same diagnosis bundle the desktop "Send to Claude" produces. In the phone app, Problems & root cause shows a **"Copy for Claude"** button - one tap copies every recurring problem the app couldn't fix itself, ready to paste to Claude from your phone. The "Office PC" tab is renamed **"PCs"** (it already lists every paired PC, not just one).
+
+---
+
 ## Network Doctor 8.69
 
 #### agent version 2.9.19   ·   mobile 1.84.3

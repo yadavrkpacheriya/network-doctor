@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 
 import '../net/model.dart';
@@ -209,7 +210,7 @@ class _PairViewState extends State<PairView> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('Office PC')),
+      appBar: AppBar(title: const Text('PCs')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text('Connect to the Network Doctor PC app', style: t.titleMedium),
         const SizedBox(height: 8),
@@ -841,6 +842,41 @@ class _ProblemsTab extends StatelessWidget {
             '${scan == null ? 'no scan yet' : 'last scan ${scan['finished'] ?? scan['started'] ?? ''}'}',
             style: t.bodySmall),
         const SizedBox(height: 8),
+        // Copy the diagnosis for Claude, like the desktop "Send to Claude" (Rakesh, 14 Dec: show diagnosis on mobile
+        // and auto-copy for Claude). The desktop snapshot carries a ready-made bundle of the recurring problems the
+        // app couldn't fix; here we just show it and copy it so IT can paste it to Claude from the phone.
+        if ((s['claude_report'] as String?)?.trim().isNotEmpty ?? false)
+          Card(
+            color: const Color(0xFFFFF3E0),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  const Icon(Icons.auto_awesome, color: Color(0xFFB35C00)),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Problems that need a permanent fix',
+                      style: t.titleSmall?.copyWith(color: const Color(0xFFB35C00)))),
+                ]),
+                const SizedBox(height: 6),
+                const Text('These recurring problems need a root-cause fix. Copy them and paste to Claude.'),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.copy),
+                    label: const Text('Copy for Claude'),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: (s['claude_report'] as String?) ?? ''));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                            content: Text('Copied. Open Claude and paste to get a permanent fix.')));
+                      }
+                    },
+                  ),
+                ),
+              ]),
+            ),
+          ),
         // Fixer summary & appearance patterns across all PCs (Rakesh, 10 Dec: Root cause not even available on
         // mobile). Mirrors the desktop Root cause 'Fixer summary & patterns'.
         if (fx.isNotEmpty) ...[
