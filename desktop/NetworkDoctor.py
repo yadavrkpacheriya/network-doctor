@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.90"
+VERSION = "8.91"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1726,6 +1726,8 @@ class App(tk.Tk):
         mm.add_command(label="Fix stale / old-agent PCs (one-click command)...", command=self._stale_fix_command)
         mm.add_command(label="Back up all PCs now", command=self._backup_all)
         mm.add_command(label="Restore files", command=self._restore_rescued)
+        mm.add_separator()
+        mm.add_command(label="Export full device details (Excel .xlsx)...", command=self._export_device_details)
         mm.add_separator()
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
@@ -8364,6 +8366,96 @@ class App(tk.Tk):
                             ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"],
                             d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])])
         self.var_status.set(f"Saved {p}")
+
+    def _export_device_details(self):
+        """Save a permanent .xlsx with the FULL device details of every PC that has reported - the same columns
+        as the hand-made USER LIST sheet (user, dept, designation, system name, specs, OS, serial, product id,
+        warranty), read straight from the agents' reports + each PC's tag (Rakesh, 15 Dec). Built with the
+        lightweight nd_xlsx writer - a real Excel file, no extra dependency."""
+        import nd_xlsx
+        from tkinter import filedialog, messagebox
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            reports = EP.read_reports(folder)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read the PC reports: %s" % e)
+            return
+        if not reports:
+            messagebox.showinfo(APP, "No PC has reported yet. Install the agent on the PCs first (Setup > Deploy "
+                                "the PC agent), then try again.")
+            return
+        tags = T.tags_of(self.db)
+        # one row per PC (newest report wins - read_reports is newest-first, so keep the first per hostname)
+        seen, rows = set(), []
+        for d in reports:
+            host = (d.get("hostname") or "").strip()
+            if not host or host.upper() in seen:
+                continue
+            seen.add(host.upper())
+            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+            # tag (owner/dept/...) is keyed by the PC's adapter MAC
+            tag = {}
+            for a in (d.get("adapters") or []):
+                m = core.norm_mac(str((a or {}).get("mac") or ""))
+                if m and tags.get(m):
+                    tag = tags[m]
+                    break
+            ram = hw.get("ram_total_gb") or hw.get("ram_gb")
+            rows.append([
+                tag.get("name", "") or hw.get("logged_on", "") or d.get("user", ""),   # User Name
+                tag.get("dept", ""),                                                    # Department
+                tag.get("kind", "") or tag.get("owner", ""),                            # Designation (role)
+                host,                                                                   # System User Name (PC name)
+                (str(hw.get("maker", "")) + " " + str(hw.get("model", ""))).strip(),    # System (make+model)
+                ("%g GB" % hw.get("disk_gb")) if hw.get("disk_gb") else "",             # Storage
+                hw.get("graphics", ""),                                                 # Graphics Card
+                ("%g GB" % ram) if ram else "",                                         # Installed RAM
+                hw.get("cpu", ""),                                                      # Processor
+                hw.get("model", ""),                                                    # Device Name (model)
+                hw.get("machine_id", ""),                                               # Device ID
+                hw.get("product_id", ""),                                               # Product ID
+                hw.get("system_type", ""),                                              # System Type
+                hw.get("pen_touch", ""),                                                # Pen & Touch
+                hw.get("os_name", "") or d.get("os", ""),                               # Windows Edition
+                hw.get("win_version", ""),                                              # Version (e.g. 23H2)
+                hw.get("installed_on", ""),                                             # Installed On
+                hw.get("os_build", "") or hw.get("os_version", ""),                     # OS Build
+                hw.get("serial", ""),                                                   # Serial Number
+                tag.get("purchase_date", ""),                                           # Warranty Start (from tag)
+                tag.get("warranty_until", ""),                                          # Warranty End (from tag)
+                d.get("ip", ""),                                                        # Current IP
+                d.get("agent", ""),                                                     # Agent version
+                d.get("time", ""),                                                      # Last reported
+            ])
+        rows.sort(key=lambda r: str(r[3]).upper())   # by PC name
+        headers = ["User Name", "Department", "Designation", "System User Name", "System", "Storage",
+                   "Graphics Card", "Installed RAM", "Processor", "Device Name", "Device ID", "Product ID",
+                   "System Type", "Pen & Touch", "Windows Edition", "Version", "Installed On", "OS Build",
+                   "Serial Number", "Warranty Start Date", "Warranty END Date", "Current IP", "Agent",
+                   "Last reported"]
+        import datetime as _dt
+        os.makedirs(core.REPORT_DIR, exist_ok=True)
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
+        p = filedialog.asksaveasfilename(initialdir=core.REPORT_DIR,
+                                         initialfile="device_details_%s.xlsx" % stamp,
+                                         defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
+        if not p:
+            return
+
+        def work():
+            nd_xlsx.write(p, headers, rows, sheet="Device Details")
+            return len(rows)
+
+        def done(n):
+            self.var_status.set("Saved %d PC(s) to %s" % (n, p))
+            if messagebox.askyesno(APP, "Saved details for %d PC(s) to:\n%s\n\nColumns with no value are fields "
+                                   "that PC hasn't reported yet (or warranty dates, which you fill in by tagging "
+                                   "the PC). Open the file now?" % (n, p)):
+                try:
+                    os.startfile(p)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._run_bg(work, done=done, busy="Building the Excel file...")
 
     def elevate(self):
         if core.IS_STORE:

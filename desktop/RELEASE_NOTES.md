@@ -1,6 +1,16 @@
+## Network Doctor 8.91
+
+#### agent version 2.9.22   ·   mobile 1.91.0
+
+### Save every PC's full details as an Excel file
+
+Computers > More > "Export full device details (Excel .xlsx)" saves one permanent Excel file with every reporting PC on its own row and all the columns from your device sheet: user, department, PC name, make and model, processor, RAM, storage, graphics, system type, pen & touch, Windows edition, version (like 23H2), build, product ID, device ID and serial number - plus warranty start/end, which come from what you've tagged on each PC. To fill the new fields, the agent now also reads the Windows version, build, product ID, graphics card, system type and install date from each PC, so the next report completes the sheet. (Warranty dates aren't on the PC itself - tag them once per PC and they carry into every future export.)
+
+---
+
 ## Network Doctor 8.90
 
-#### agent version 2.9.21   ·   mobile 1.91.0
+#### agent version 2.9.22   ·   mobile 1.91.0
 
 ### Every reachable PC now gets the agent by itself
 

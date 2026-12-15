@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.21"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.22"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3392,6 +3392,26 @@ function Send-Details {
     $bios = Get-CimInstance Win32_BIOS
     $cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
     $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
+    # Extra inventory fields for the asset sheet (Rakesh, 15 Dec: wants the full Device Details per PC in Excel):
+    # Windows edition/version/build/product-id/installed-on from the registry, graphics card + system type + a
+    # Pen & Touch line, so Network Doctor's export matches the hand-made USER LIST sheet. All best-effort.
+    $cv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    $winVer = ""; $winBuild = ""; $productId = ""; $installedOn = ""
+    try {
+        $r = Get-ItemProperty -Path $cv -ErrorAction SilentlyContinue
+        $winVer   = [string]($r.DisplayVersion); if (-not $winVer) { $winVer = [string]$r.ReleaseId }
+        $winBuild = (("{0}.{1}" -f [string]$r.CurrentBuildNumber, [string]$r.UBR)).Trim('.')
+        $productId = [string]$r.ProductId
+        if ($r.InstallDate) { $installedOn = ([DateTimeOffset]::FromUnixTimeSeconds([int64]$r.InstallDate)).LocalDateTime.ToString("yyyy-MM-dd") }
+    } catch {}
+    $gpu = ""
+    try { $gpu = ((Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", ") } catch {}
+    $sysType = [string]$cs.SystemType      # e.g. "x64-based PC"
+    $penTouch = ""
+    try {
+        $dt = (Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)touch screen|touchscreen|pen|digitizer|HID-compliant touch' } | Select-Object -First 1)
+        $penTouch = if ($dt) { "Pen and/or touch input available" } else { "No pen or touch input" }
+    } catch {}
     $ads = foreach ($a in @(Get-NetAdapter -Physical)) {
         [pscustomobject]@{ name = $a.Name; desc = $a.InterfaceDescription; mac = $a.MacAddress;
             permanent = $a.PermanentAddress; status = [string]$a.Status;
@@ -3444,6 +3464,8 @@ function Send-Details {
              disk_gb=[math]::Round(([double]$disk.Size)/1GB); disk_free_gb=[math]::Round(([double]$disk.FreeSpace)/1GB);
              disks=$disks;
              os_name=[string]$osi.Caption; os_version=[string]$osi.Version; last_boot=[string]$osi.LastBootUpTime;
+             win_version=$winVer; os_build=$winBuild; product_id=$productId; installed_on=$installedOn;
+             graphics=$gpu; system_type=$sysType; pen_touch=$penTouch; ram_total_gb=[math]::Round(([double]$cs.TotalPhysicalMemory)/1GB,1);
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
