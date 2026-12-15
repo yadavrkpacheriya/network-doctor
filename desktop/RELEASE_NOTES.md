@@ -1,3 +1,17 @@
+## Network Doctor 8.74
+
+#### agent version 2.9.19   ·   mobile 1.85.0
+
+### Fixed issues stop re-appearing right after a fix
+
+When an issue was fixed, the agent sometimes re-reported the same condition a minute or two later — before the fix actually took effect — and it flipped back to "open". Fixed alerts now get a short settling window: an echo within 30 minutes is counted but kept fixed; only a repeat after that re-opens it (fix didn't hold).
+
+### Torrent alert says the file type honestly
+
+Torrent / peer-to-peer traffic is encrypted, so the app cannot tell whether the download is a movie, a video, or a large office file. The alert now says this plainly instead of leaving it blank.
+
+---
+
 ## Network Doctor 8.73
 
 #### agent version 2.9.19   ·   mobile 1.85.0

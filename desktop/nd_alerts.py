@@ -477,7 +477,10 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
         return _fix(2, "torrent", f"Torrent download on {ip or 'a device'}",
                     "A torrent program (uTorrent, BitTorrent, qBittorrent, Transmission...) downloads and uploads "
                     "to hundreds of strangers. It fills the internet line for everyone, brings malware and pirated "
-                    "files, and port 51413 / 6881 traffic is what ISPs and copyright notices look for.",
+                    "files, and port 51413 / 6881 traffic is what ISPs and copyright notices look for. "
+                    "What the file is (a movie, a video, a large document) CANNOT be seen - torrent traffic is "
+                    "encrypted, so no monitor can read the file name; the How-much line below shows the size so you "
+                    "can judge how big the download is.",
                     "Block torrents on the router (button below) and remove the torrent program from that PC.",
                     ["Press 'Block torrents on the router': torrent traffic and torrent websites are blocked for "
                      "every device (Undo is in Security > Network guard).",
@@ -1268,11 +1271,27 @@ class AlertLog:
                 if x.get("status") == "acknowledged":
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     return x
+                # A FIXED alert gets a GRACE PERIOD after the fix: a fix (especially an auto-fix on the router, like
+                # blocking a torrent or binding a conflicting IP) takes a little while to take effect, and the agent
+                # often re-reports the same condition once or twice in the meantime. Re-opening on that immediate
+                # echo made fixed issues look like they came straight back (Rakesh, 14-15 Dec). So within 30 min of
+                # being fixed, we keep it fixed and just bump the count; only a recurrence AFTER the grace period
+                # means the fix did not hold, and then it re-opens.
+                if x.get("status") == "fixed":
+                    fixed_t = x.get("fixed_t") or x.get("last") or 0
+                    if 0 <= now - fixed_t < 1800:   # still settling - leave it fixed, just count the echo
+                        x["last"], x["count"] = now, x.get("count", 1) + 1
+                        return x
+                    # Past the grace window: if the problem recurs SOON after (within the hour) the fix did not hold,
+                    # so re-open the same row. A recurrence long after is a fresh incident - fall through to a new row.
+                    if now - x["last"] < 3600:
+                        x["last"], x["count"] = now, x.get("count", 1) + 1
+                        x["text"], x["status"] = text[:600], "open"
+                        return x
+                    continue
                 if x.get("status") == "open" or now - x["last"] < 3600:
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     x["text"] = text[:600]      # keep the row on the most recent wording of the same problem
-                    if x.get("status") == "fixed":
-                        x["status"] = "open"
                     return x
             # unique id: the ms timestamp, nudged up if two alerts land in the same millisecond
             base = int(now * 1000)

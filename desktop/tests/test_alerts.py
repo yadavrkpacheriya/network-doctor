@@ -56,6 +56,24 @@ class Recipes(unittest.TestCase):
 
 
 class Log(unittest.TestCase):
+    def test_fixed_alert_has_a_grace_period(self):
+        # Rakesh, 14-15 Dec: fixed issues kept re-appearing because the agent re-reports the same condition right
+        # after a fix (before the fix takes effect). A fixed alert must stay fixed during a short grace window.
+        import time
+        d = tempfile.mkdtemp()
+        log = AL.AlertLog(os.path.join(d, "alerts.json"))
+        now = time.time()
+        txt = "192.168.0.156: Torrent / peer-to-peer download (1.2.3.4 port 51413)"
+        e = log.add("warning", txt, now=now)
+        log.set_status({e["id"]}, "fixed", "auto")           # stamps fixed_t = real now
+        # the test's set_status stamps real time, so drive the grace window off that
+        log.items[0]["fixed_t"] = now
+        e2 = log.add("warning", txt, now=now + 120)           # echo 2 min later
+        self.assertEqual(e2["status"], "fixed")              # stays fixed during grace
+        self.assertEqual(len(log.items), 1)
+        e3 = log.add("warning", txt, now=now + 2500)          # ~42 min later - fix did not hold
+        self.assertEqual(e3["status"], "open")               # re-opens (same row, recent)
+
     def test_dedupe_resolve_save_export(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "alerts.json")
