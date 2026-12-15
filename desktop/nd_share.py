@@ -395,9 +395,13 @@ class ShareServer:
         return self._send(h, 200, {"result": "thanks"})
 
     def _agent(self, h, client):
-        """A PC agent delivering a piece of a report file. LAN only, key required, body capped before reading."""
+        """A PC agent delivering a piece of a report file. The report KEY is the authentication, so this accepts
+        both LAN agents and REMOTE agents reporting over an HTTPS tunnel/public endpoint (Rakesh, 15 Dec: remote
+        laptops must report from outside the office). A wrong/absent key is rejected whatever the source. The body
+        is capped before reading. (Off-LAN is allowed ONLY here, with a valid key - every other endpoint keeps its
+        own LAN/pairing rules.)"""
         key = h.headers.get("X-ND-Report", "")
-        if not self.agent_fn or not _lan_only(client) or not key \
+        if not self.agent_fn or not key \
                 or not hmac.compare_digest(key, self.store.get("report_key", "")):
             self._drain(h)
             return self._send(h, 403, {"error": "not accepted"})
@@ -421,11 +425,12 @@ class ShareServer:
         """Hand a PC agent the newest agent files over this same LAN port - the update route that does not
         need the Windows share. The share has never worked here: even on the IT PC itself
         \\\\RAKESH-IT\\LeakLog is unreachable, so no agent could ever see a new version (Rakesh, 1 Dec).
-        Same gate as a report upload: LAN only, report key required. ?f= names one published file; with no
+        Same gate as a report upload: the report key is the authentication, so LAN agents AND remote agents (over
+        an HTTPS tunnel) can self-update - otherwise a remote laptop would be stuck on its installed version
+        (Rakesh, 15 Dec). A wrong/absent key is rejected whatever the source. ?f= names one published file; with no
         ?f= it answers the version, so an agent asks one tiny question before downloading anything."""
         key = h.headers.get("X-ND-Report", "")
-        if not _lan_only(client) or not key \
-                or not hmac.compare_digest(key, self.store.get("report_key", "")):
+        if not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
             return self._send(h, 403, {"error": "not accepted"})
         try:
             import nd_agent

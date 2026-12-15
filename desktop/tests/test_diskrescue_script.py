@@ -940,11 +940,13 @@ class UpdatesNoLongerNeedTheWindowsShare(unittest.TestCase):
         self.assertIn('path == "/api/agent-dist"', src)
         self.assertIn("def _agent_dist", src)
 
-    def test_that_route_needs_the_report_key_and_the_lan(self):
+    def test_that_route_needs_the_report_key(self):
+        # The report KEY authenticates this route (same as a report upload), so LAN and remote (tunnel) agents can
+        # both self-update. The key check is the gate; source IP is not (Rakesh, 15 Dec: remote reporting).
         src = open("nd_share.py", encoding="utf-8").read()
         body = src.split("def _agent_dist", 1)[1].split("\n    def ", 1)[0]
-        self.assertIn("_lan_only(client)", body)
         self.assertIn("hmac.compare_digest", body)
+        self.assertIn('X-ND-Report', body)
 
     def test_the_agent_falls_back_to_http_when_the_share_has_no_version(self):
         self.assertIn("return (Update-Over-Http)", self.ps1)

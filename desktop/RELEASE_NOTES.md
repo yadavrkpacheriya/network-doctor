@@ -1,3 +1,13 @@
+## Network Doctor 9.18
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Remote reporting actually works end-to-end now
+
+A remote laptop reporting over the internet (through an HTTPS tunnel / public address) was being refused by the PC because the reporting and update routes only accepted connections from the office network. They now accept a remote agent as long as it has the correct report key - which is the real security check - so laptops outside the office can both report their data and self-update. Office PCs are unchanged, and a connection without the right key is still rejected from anywhere. This is what makes the "Remote reporting" setup (Setup > Remote reporting) work from any location.
+
+---
+
 ## Network Doctor 9.17
 
 #### agent version 2.9.30   ·   mobile 1.91.0
