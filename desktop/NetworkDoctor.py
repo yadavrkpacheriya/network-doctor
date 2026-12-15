@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.98"
+VERSION = "8.99"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1951,6 +1951,13 @@ class App(tk.Tk):
             state = ("QUARANTINED" if r.get("contained") == "full"
                      else "Limited block" if r.get("contained") == "limited"
                      else r["worst"].title() if r["worst"] != "ok" else "OK")
+            # A PC that is stale but still reachable on the LAN has a STOPPED agent (so no usage, no self-update,
+            # no reports) - make that actionable right in the State column instead of a bland "OK" (Rakesh, 15 Dec:
+            # MAYANK used daily but no data and not updating). An off/asleep PC keeps its normal state.
+            if r.get("stale"):
+                reason = (getattr(self, "_stale_reason", {}) or {}).get(r.get("pc"), "")
+                if "agent isn't reporting" in reason or "restart the agent" in reason:
+                    state = "Agent stopped - right-click to fix"
             def pct(v):
                 return (str(v) + "%") if v not in ("", None) else "-"
             def gb(v):
@@ -1970,7 +1977,7 @@ class App(tk.Tk):
             # Disk health is only reported by the current agent. A blank one on an OLD-agent PC isn't a bug - that
             # PC just hasn't the newer agent yet; say so instead of a bare "-" (Rakesh, 14 Dec: "many PCs have no
             # disk health"). A current agent that still shows blank means the disk genuinely didn't report SMART.
-            dh = r.get("disk_status") or ("update agent" if r.get("agent_old") else "-")
+            dh = r.get("disk_status") or ("update agent" if (r.get("agent_old") or r.get("stale")) else "-")
             label = r["pc"]
             if rename:
                 label = "%s  (was %s - right-click)" % (r["pc"], rename.get("old", ""))
@@ -2376,8 +2383,11 @@ class App(tk.Tk):
         menu.add_separator()
         # Update THIS PC's agent automatically (direct push, else drop the setup into its Startup folder so it
         # installs itself at next login) - no command to run on the PC (Rakesh, 15 Dec: no manual cmds).
-        menu.add_command(label="Update this PC's agent now",
-                         command=lambda p=pc: self._update_pc_agent(p))
+        # If the agent is stopped/stale, re-installing it also RESTARTS it (so usage + reports come back) - say so.
+        row_now = (self._livepcs_rows or {}).get(pc) or {}
+        upd_label = ("Fix / restart this PC's agent now (brings back usage & reports)"
+                     if row_now.get("stale") else "Update this PC's agent now")
+        menu.add_command(label=upd_label, command=lambda p=pc: self._update_pc_agent(p))
         menu.add_command(label="Open full details window", command=self._livepcs_open_window)
         try:
             menu.tk_popup(e.x_root, e.y_root)
@@ -2468,10 +2478,12 @@ class App(tk.Tk):
         def done(results):
             r = (results or [{}])[0]
             if r.get("ok"):
-                messagebox.showinfo(APP, "%s can't take a direct update (very old agent on a workgroup PC), so the "
-                                    "setup was placed in its Startup folder. It installs agent %s by itself at its "
-                                    "next login or reboot - nothing to run on that PC. After that it self-updates."
-                                    % (pc, nd_agent.AGENT_VERSION))
+                messagebox.showinfo(APP, "%s can't take a direct update (workgroup PC), so the setup was placed in "
+                                    "its Startup folder. It installs and STARTS agent %s by itself at its next login "
+                                    "or reboot - nothing to run on that PC. After that it self-updates and reports "
+                                    "usage again.\n\nThis PC stays logged in, so to bring it back now just ask the "
+                                    "user to restart it (or sign out and back in) once - then it starts reporting "
+                                    "within ~2 minutes." % (pc, nd_agent.AGENT_VERSION))
             else:
                 messagebox.showwarning(APP, "%s could not be updated remotely: %s\n\nThis PC has Windows File & "
                                        "Printer Sharing fully off, so nothing can reach it over the network. It will "

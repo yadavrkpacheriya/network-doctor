@@ -1,3 +1,13 @@
+## Network Doctor 8.99
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### A PC with a stopped agent now says so - and one click fixes it
+
+A PC that is used every day but shows no usage data and won't update almost always has one cause: its agent has stopped running, so it can't report, update, or collect usage. Until now the list just showed "STALE" with no clear action. Now, if a PC is reachable on the office network but silent, its **State says "Agent stopped - right-click to fix"** and the agent column shows "update agent". Right-click it and choose **"Fix / restart this PC's agent now"** - Network Doctor re-installs the agent into the PC's Startup folder (no command to type on that PC), which also restarts it. Because a PC that stays logged in won't pick that up until it restarts, the message now tells you to have the user restart or sign out/in once; then it starts reporting within about 2 minutes.
+
+---
+
 ## Network Doctor 8.98
 
 #### agent version 2.9.25   ·   mobile 1.91.0
