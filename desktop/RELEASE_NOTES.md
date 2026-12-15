@@ -1,6 +1,16 @@
+## Network Doctor 8.93
+
+#### agent version 2.9.23   ·   mobile 1.91.0
+
+### DPDP compliance check for every PC
+
+Computers > More > "DPDP compliance check" sorts every PC into three groups: OK (its security safeguards are in place), Needs a fix (a safeguard is off and can be switched on - disk encryption, antivirus, firewall, Windows Update or screen auto-lock), and Replace/upgrade (the PC runs a Windows that no longer gets security updates, like Windows 10 after October 2025). It shows each PC with a yes/no for every check and what to do, and exports to Excel for your records. The agent now also reports whether the drive is encrypted, the firewall is on and the screen locks itself, so the check uses real data. (This is an internal readiness aid for the DPDP Act's "reasonable security safeguards", not legal advice.)
+
+---
+
 ## Network Doctor 8.92
 
-#### agent version 2.9.22   ·   mobile 1.91.0
+#### agent version 2.9.23   ·   mobile 1.91.0
 
 ### Check warranty in one click
 

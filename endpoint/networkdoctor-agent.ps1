@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.22"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.23"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3427,6 +3427,24 @@ function Send-Details {
         [pscustomobject]@{ name = $_.Name; mb = [math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum)/1MB) }
     } | Sort-Object mb -Descending | Select-Object -First 8)
     $av = (@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct) | ForEach-Object { $_.displayName }) -join '; '
+    # Security posture for the DPDP device cross-check (Rakesh, 15 Dec): is the system drive encrypted, is the
+    # firewall on, does the screen lock itself. All best-effort - a blank means "unknown", never "fail".
+    $encrypted = ""
+    try {
+        $bv = Get-CimInstance -Namespace root/cimv2/security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue |
+              Where-Object { $_.DriveLetter -eq $env:SystemDrive }
+        if ($bv) { $encrypted = if ([int]$bv.ProtectionStatus -eq 1) { "on" } else { "off" } }
+    } catch {}
+    $fw = ""
+    try {
+        $profs = Get-NetFirewallProfile -ErrorAction SilentlyContinue
+        if ($profs) { $fw = if (($profs | Where-Object { -not $_.Enabled }).Count -eq 0) { "on" } else { "partial" } }
+    } catch {}
+    $lock = ""
+    try {
+        $sc = Get-ItemProperty "HKCU:\Control Panel\Desktop" -Name ScreenSaveActive, ScreenSaverIsSecure, ScreenSaveTimeOut -ErrorAction SilentlyContinue
+        if ($sc -and [int]$sc.ScreenSaveActive -eq 1 -and [int]$sc.ScreenSaverIsSecure -eq 1 -and [int]$sc.ScreenSaveTimeOut -le 900) { $lock = "on" } else { $lock = "off" }
+    } catch {}
     $prn = (@(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' }) | ForEach-Object { $_.Name }) -join '; '
     # Per-disk HEALTH for the fleet "Disks to replace" view (Rakesh, 11 Dec: show every PC's real disk health % so
     # worn disks can be replaced in one batch). SSD "health %" = 100 - life-used; an HDD has no wear counter, so its
@@ -3467,6 +3485,7 @@ function Send-Details {
              win_version=$winVer; os_build=$winBuild; product_id=$productId; installed_on=$installedOn;
              graphics=$gpu; system_type=$sysType; pen_touch=$penTouch; ram_total_gb=[math]::Round(([double]$cs.TotalPhysicalMemory)/1GB,1);
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
+             encrypted=$encrypted; firewall=$fw; screen_lock=$lock;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.92"
+VERSION = "8.93"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1754,6 +1754,8 @@ class App(tk.Tk):
         mm.add_command(label="Restore files", command=self._restore_rescued)
         mm.add_separator()
         mm.add_command(label="Export full device details (Excel .xlsx)...", command=self._export_device_details)
+        mm.add_command(label="DPDP compliance check (which PCs are safe / need fixing / replace)...",
+                       command=self._dpdp_check)
         mm.add_separator()
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
@@ -8451,6 +8453,94 @@ class App(tk.Tk):
                             ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"],
                             d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])])
         self.var_status.set(f"Saved {p}")
+
+    def _dpdp_check(self):
+        """A DPDP (India Digital Personal Data Protection Act) device-readiness cross-check: for every reporting PC,
+        show whether its basic security safeguards are in place (OK), can be switched on (FIX: encrypt disk,
+        antivirus, firewall, Windows Update, screen lock), or the PC needs replacing/upgrading because its OS is
+        out of security support (REPLACE). Reads the agents' reports; offers an Excel export (Rakesh, 15 Dec)."""
+        import nd_dpdp
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            reports = EP.read_reports(folder)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read the PC reports: %s" % e)
+            return
+        seen, items = set(), []
+        for d in reports:
+            host = (d.get("hostname") or "").strip()
+            if not host or host.upper() in seen:
+                continue
+            seen.add(host.upper())
+            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+            a = nd_dpdp.assess(hw)
+            items.append((host, a, hw))
+        if not items:
+            messagebox.showinfo(APP, "No PC has reported yet. Install the agent on the PCs first, then try again.")
+            return
+        order = {"REPLACE": 0, "FIX": 1, "OK": 2}
+        items.sort(key=lambda it: (order.get(it[1]["verdict"], 3), it[0]))
+        s = nd_dpdp.summary([a for _, a, _ in items])
+
+        w = tk.Toplevel(self)
+        w.title("%s - DPDP device compliance check" % APP)
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w.geometry("%dx%d+%d+%d" % (min(1100, sw - 80), min(720, sh - 120), 50, 40))
+            w.minsize(760, 480)
+        except Exception:  # noqa: BLE001
+            w.geometry("1000x700")
+        head = ("%d PC(s) checked:   %d OK   ·   %d need a fix   ·   %d should be replaced/upgraded.\n"
+                "DPDP needs 'reasonable security safeguards' on devices holding personal data. This checks the "
+                "ones a PC can report: supported Windows, disk encryption, antivirus, firewall, Windows Update and "
+                "screen auto-lock. It is an internal aid, not legal advice." % (len(items), s["OK"], s["FIX"], s["REPLACE"]))
+        tk.Label(w, text=head, justify="left", anchor="w", wraplength=1040, padx=12, pady=10).pack(fill="x")
+        cols = ("verdict", "os", "enc", "av", "fw", "wu", "lock", "why")
+        heads = ("Status", "Windows", "Encrypted", "Antivirus", "Firewall", "Updates", "Screen lock", "What to do")
+        tv = make_tree(w, cols, heads, (90, 230, 85, 90, 80, 80, 90, 360), first=("PC", 150), sr=True)
+        tv.tag_configure("REPLACE", background="#fde8e8", foreground="#b42318")
+        tv.tag_configure("FIX", background="#fef3c7")
+        tv.tag_configure("OK", background="#e9f9ef", foreground="#047857")
+
+        def mark(v):
+            return {"pass": "yes", "fail": "NO", "unknown": "?"}[v]
+        rows_for_xlsx = []
+        for host, a, hw in items:
+            c = a["checks"]
+            why = a["os_text"] if a["verdict"] == "REPLACE" else "; ".join(a["fixes"][:2]) if a["fixes"] else "All good"
+            tv.insert("", "end", text=host, tags=(a["verdict"],),
+                      values=(a["verdict"], a["os_text"][:34], mark(c["encrypted"]),
+                              "yes" if c["antivirus"] == "pass" else mark(c["antivirus"]),
+                              mark(c["firewall"]), mark(c["windows_update"]), mark(c["screen_lock"]), why))
+            rows_for_xlsx.append([host, a["verdict"], a["os_text"], mark(c["encrypted"]),
+                                  "yes" if c["antivirus"] == "pass" else mark(c["antivirus"]),
+                                  mark(c["firewall"]), mark(c["windows_update"]), mark(c["screen_lock"]),
+                                  "; ".join(a["reasons"]), "; ".join(a["fixes"])])
+        bar = ttk.Frame(w, padding=(10, 8))
+        bar.pack(fill="x")
+
+        def export():
+            import nd_xlsx
+            import datetime as _dt
+            os.makedirs(core.REPORT_DIR, exist_ok=True)
+            p = filedialog.asksaveasfilename(initialdir=core.REPORT_DIR,
+                                             initialfile="dpdp_check_%s.xlsx" % _dt.datetime.now().strftime("%Y%m%d-%H%M"),
+                                             defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
+            if not p:
+                return
+            hdr = ["PC", "Status", "Windows", "Encrypted", "Antivirus", "Firewall", "Updates", "Screen lock",
+                   "Why", "What to do"]
+            nd_xlsx.write(p, hdr, rows_for_xlsx, sheet="DPDP check")
+            self.var_status.set("Saved DPDP check to %s" % p)
+            try:
+                os.startfile(p)
+            except Exception:  # noqa: BLE001
+                pass
+        ttk.Button(bar, text="Export to Excel (.xlsx)", command=export).pack(side="left")
+        ttk.Label(bar, text="  Tip: 'FIX' PCs are fixed by Fix everything + turning on BitLocker; 'REPLACE' PCs run "
+                  "an unsupported Windows.", foreground="#64748b").pack(side="left", padx=8)
 
     def _export_device_details(self):
         """Save a permanent .xlsx with the FULL device details of every PC that has reported - the same columns
