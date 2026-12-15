@@ -311,3 +311,25 @@ def test_single_file_enabler_also_removes_previous_agent():
     t = D.single_file_enabler(r"\\IT\share", "AGENT", "FIX", secret="x")
     assert "Removing any previous agent" in t
     assert "schtasks /Delete /TN %%~T /F" in t
+
+
+def test_enabler_writes_https_report_url_for_remote_users():
+    """A public https:// endpoint (remote users) must be accepted and written into report.txt alongside the key,
+    so a remote laptop's agent reports over the internet (Rakesh, 15 Dec)."""
+    import nd_deploy as D
+    key = "A" * 20
+    t = D.enabler_script(r"\\IT\share", report_urls=("http://192.168.0.70:8787", "https://nd.example.com"),
+                         report_key=key)
+    assert "https://nd.example.com" in t
+    assert "192.168.0.70:8787" in t          # LAN URL kept first
+    assert key in t
+
+
+def test_report_url_rejects_unsafe_values():
+    import nd_deploy as D
+    assert D._REPORT_URL.match("https://nd.example.com")
+    assert D._REPORT_URL.match("https://nd.example.com/report")
+    assert D._REPORT_URL.match("http://10.0.0.5:8787")
+    assert not D._REPORT_URL.match("https://a b.com")       # space
+    assert not D._REPORT_URL.match("ftp://x.com")           # scheme
+    assert not D._REPORT_URL.match("https://x.com/a&b")     # shell metachar

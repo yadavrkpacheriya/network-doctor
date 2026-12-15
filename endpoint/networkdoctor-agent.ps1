@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.29"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.30"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -176,13 +176,26 @@ function Send-Passkey($mins = 90) {
 # >>> SYNC-HTTP
 $RepUrls = @(); $RepKey = ""; $RepGood = ""; $RepWait = 0; $RepPass = 0; $RepFails = 0
 $script:SyncMark = @{}                                          # .sync mark path -> its value (see Sync-Http)
+# Enable TLS 1.2/1.3 for HTTPS reporting (remote users). Windows PowerShell 5.x defaults to TLS 1.0, which modern
+# HTTPS endpoints refuse - without this an https:// report URL would silently fail (Rakesh, 15 Dec: remote users).
+# The certificate is still FULLY validated (we never disable the cert check), so a fake endpoint can't impersonate
+# the office and harvest the key or the data.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor
+        [Net.SecurityProtocolType]::Tls12 -bor ([Net.SecurityProtocolType]3072)   # 3072 = Tls13 on older .NET enums
+} catch {}
 try {
     $rf = $env:ND_REPORT_FILE                                       # (set only by the automatic test)
     if (-not $rf) { $rf = Join-Path $env:ProgramData "NetworkDoctor\report.txt" }
     if (Test-Path -LiteralPath $rf) {
         $rl = @(Get-Content -LiteralPath $rf -TotalCount 2)
         if ($rl.Count -ge 2) {
-            $RepUrls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^http://[A-Za-z0-9_.\-]+(:\d+)?$' })
+            # Accept http:// (office LAN) AND https:// (remote users reporting over the internet to a public
+            # HTTPS endpoint - Rakesh, 15 Dec: 10-30 remote laptops). A domain name is allowed too, not just an IP,
+            # so a Cloudflare-Tunnel / reverse-proxy hostname works. The agent tries the URLs in order, so put the
+            # LAN URL first and the public HTTPS URL second: office PCs use the fast LAN path, remote PCs fall
+            # through to the public one.
+            $RepUrls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^https?://[A-Za-z0-9_.\-]+(:\d+)?$' })
             $RepKey = $rl[1].Trim()
         }
     }

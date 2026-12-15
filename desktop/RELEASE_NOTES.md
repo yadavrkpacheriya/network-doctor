@@ -1,3 +1,15 @@
+## Network Doctor 9.09
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Get data from laptops OUTSIDE the office (remote reporting)
+
+Laptops used away from the office could only report when they were on the office network. Now you can set a **public HTTPS address** under **Setup → "Remote reporting"**, and remote laptops report their details and usage over the internet to that address. The agent tries the fast office network first and only falls through to the public address when it can't reach the office - so one agent works both in-office and remote, with no change for the PCs that stay in the building. The connection uses HTTPS with your report key, and the certificate is fully checked so no one can impersonate your office. A "Test" button confirms the address reaches this PC before you deploy to all the laptops.
+
+Setting up the public address itself (a secure tunnel or reverse proxy to this PC) is a one-time step - ask and you'll get the exact instructions for your setup.
+
+---
+
 ## Network Doctor 9.08
 
 #### agent version 2.9.29   ·   mobile 1.91.0

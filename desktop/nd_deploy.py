@@ -88,8 +88,11 @@ def _tr_escape(cmd):
     return cmd.replace('"', '\\"')
 
 
-# what may be written into report.txt by a batch `echo`: nothing a command line could misread
-_REPORT_URL = re.compile(r"^http://[A-Za-z0-9_.\-]{1,63}(:\d{1,5})?$")
+# what may be written into report.txt by a batch `echo`: nothing a command line could misread. Allows http:// (LAN)
+# and https:// (remote users to a public endpoint), an optional port, and an optional simple path (for a tunnel
+# like https://nd.example.com/report). Only url-safe characters - no space or shell metacharacter - so the batch
+# `echo` that writes report.txt can never be misread (Rakesh, 15 Dec: remote reporting over HTTPS).
+_REPORT_URL = re.compile(r"^https?://[A-Za-z0-9_.\-]{1,255}(:\d{1,5})?(/[A-Za-z0-9_.\-/]{0,64})?$")
 _REPORT_KEY = re.compile(r"^[A-Za-z0-9_\-]{16,64}$")
 
 

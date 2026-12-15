@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.08"
+VERSION = "9.09"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5538,6 +5538,29 @@ class App(tk.Tk):
                           "instead of the router, and needs administrator rights plus Npcap (Tools > \"Setup "
                           "check - what is missing\" has 'Get Npcap'). Site-wide whitelist/blocklist (above), "
                           "connected devices and usage already work on any router too, without any of this.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(2, 6))
+        # Remote reporting: a public HTTPS endpoint so laptops OUTSIDE the office still report usage + details
+        # (Rakesh, 15 Dec: 10-30 remote users). The agent tries the LAN first, then this - so one agent works both
+        # in-office and remote. Must be https:// for safety (the key + data travel over the internet).
+        rr = nd_tabs.section_card(f, "Remote reporting - get data from laptops OUTSIDE the office (over the internet)",
+                                  "#b45309")
+        self.var_pubrep = tk.StringVar(value=str(st.get("public_report_url") or ""))
+        ttk.Label(rr, text="Public HTTPS address:").pack(side="left", padx=(6, 2))
+        ttk.Entry(rr, textvariable=self.var_pubrep, width=42).pack(side="left")
+        ttk.Button(rr, text="Save", command=self._save_public_report).pack(side="left", padx=4)
+        ttk.Button(rr, text="Test", command=self._test_public_report).pack(side="left", padx=4)
+        ttk.Button(rr, text="Clear", command=lambda: (self.var_pubrep.set(""), self._save_public_report())).pack(
+            side="right")
+        self.var_pubrep_info = tk.StringVar(value=("saved: " + st.get("public_report_url")) if st.get(
+            "public_report_url") else "not set - remote laptops report only when on the office network")
+        ttk.Label(f, textvariable=self.var_pubrep_info, foreground="#9a3412").pack(anchor="w", padx=8)
+        ttk.Label(f, text="For laptops used outside the office, give an HTTPS address that reaches this PC's "
+                          "reporting port from the internet - e.g. a Cloudflare Tunnel (https://nd.yourdomain.com) "
+                          "or your office's public IP behind an HTTPS reverse proxy. Use https:// only: the report "
+                          "key and the usage data travel over the internet. Office PCs keep using the fast local "
+                          "network automatically; only laptops that can't reach it fall through to this. The remote "
+                          "laptop then needs the agent installed once (make the 1-file setup below and run it on "
+                          "that laptop). Ask me for the exact tunnel setup steps.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(2, 6))
         dep = nd_tabs.section_card(f, "Deploy the PC agent to all computers (save one admin login, install "
                                       "everywhere - no visiting each PC)", "#0f766e")
@@ -11412,6 +11435,64 @@ class App(tk.Tk):
             self._endpoint_t = 0
         return code, ans
 
+    def _save_public_report(self):
+        """Save the public HTTPS reporting address for remote laptops. Rejects anything that isn't a valid
+        https:// (or http:// for a test) URL, so a bad value can never reach the agent's report.txt."""
+        from tkinter import messagebox
+        url = (self.var_pubrep.get() or "").strip().rstrip("/")
+        st = self._settings()
+        if not url:
+            st["public_report_url"] = ""
+            self._save_settings()
+            self.var_pubrep_info.set("not set - remote laptops report only when on the office network")
+            return
+        if not DP._REPORT_URL.match(url):
+            messagebox.showwarning(APP, "That address isn't valid. Use a full URL like "
+                                   "https://nd.yourdomain.com (letters, numbers, dots, hyphens; https:// is "
+                                   "strongly recommended for the internet).")
+            return
+        if url.lower().startswith("http://"):
+            if not messagebox.askyesno(APP, "This is a plain http:// address, so the report key and all usage "
+                                       "data would travel over the internet UNENCRYPTED - anyone in between can "
+                                       "read them. Use https:// instead.\n\nSave it anyway?"):
+                return
+        st["public_report_url"] = url
+        self._save_settings()
+        self.var_pubrep_info.set("saved: " + url)
+        self.var_status.set("Remote reporting address saved. New 1-file setups will include it; existing agents "
+                            "pick it up at their next self-update.")
+
+    def _test_public_report(self):
+        """Check that the public address actually reaches this PC's reporting endpoint, so you find a wrong
+        tunnel/port NOW, not after deploying to 30 laptops."""
+        from tkinter import messagebox
+        import urllib.request
+        url = (self.var_pubrep.get() or "").strip().rstrip("/")
+        if not DP._REPORT_URL.match(url):
+            messagebox.showwarning(APP, "Enter a valid https:// address first.")
+            return
+        key = self._settings().setdefault("share", {}).get("report_key", "")
+
+        def work():
+            try:
+                req = urllib.request.Request(url + "/api/agent?name=__ping__.json&replace=1", data=b"",
+                                             headers={"X-ND-Report": key}, method="POST")
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    return (True, r.status)
+            except Exception as e:  # noqa: BLE001
+                return (False, str(e)[:160])
+
+        def done(res):
+            ok, info = res
+            if ok:
+                messagebox.showinfo(APP, "Reached the reporting endpoint through %s (HTTP %s). Remote agents "
+                                    "pointed here will report." % (url, info))
+            else:
+                messagebox.showwarning(APP, "Could not reach %s:\n%s\n\nCheck that the tunnel/port-forward points "
+                                       "to this PC's port %d, and that it's HTTPS. The office firewall must allow "
+                                       "it in." % (url, info, SH.HTTP_PORT))
+        self._run_bg(work, done=done, busy="Testing the remote reporting address...")
+
     def _agent_report_route(self):
         """(addresses, key) the 1-file setup writes into the agent's report.txt: this PC's LAN address and its
         name, on the phone-link port. Also makes sure that port is listening from now on (reports_enabled), even
@@ -11436,6 +11517,12 @@ class App(tk.Tk):
             u = f"http://{host}:{SH.HTTP_PORT}" if host else ""
             if u and DP._REPORT_URL.match(u) and u not in urls:
                 urls.append(u)
+        # A public HTTPS endpoint for REMOTE users, set in Setup > Remote reporting. Added LAST so office PCs use
+        # the fast LAN route first and only remote PCs (which can't reach the LAN URLs) fall through to it (Rakesh,
+        # 15 Dec: remote laptops must report over the internet).
+        pub = str(st.get("public_report_url") or "").strip()
+        if pub and DP._REPORT_URL.match(pub) and pub not in urls:
+            urls.append(pub)
         return urls, st.setdefault("share", {}).get("report_key", "")
 
     def _ensure_share(self):
