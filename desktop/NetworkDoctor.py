@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.89"
+VERSION = "8.90"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5319,21 +5319,24 @@ class App(tk.Tk):
         self.var_dep_label = tk.StringVar(value="office-admin")
         self.var_dep_user = tk.StringVar()
         self.var_dep_pw = tk.StringVar()
+        # Credential fields stay on one row; the action buttons go into a WRAPPING bar below so none is clipped
+        # on a narrow window ("Allow agent removal" was showing as "Allo") (Rakesh, 15 Dec).
+        credrow = tk.Frame(dep, bg=nd_theme.CARD)
+        credrow.pack(fill="x")
         for lbl, var, w, show in (("Label", self.var_dep_label, 12, ""), ("Admin user", self.var_dep_user, 14, ""),
                                   ("Password", self.var_dep_pw, 14, "*")):
-            ttk.Label(dep, text=lbl + ":").pack(side="left", padx=(6, 2))
-            ttk.Entry(dep, textvariable=var, width=w, show=show).pack(side="left")
-        ttk.Button(dep, text="Save login", command=self._agent_cred_save).pack(side="left", padx=4)
-        ttk.Button(dep, text="Install / update agent on all PCs", command=self._agent_deploy_all).pack(side="left", padx=4)
-        ttk.Button(dep, text="Make 1-file setup (copy to any PC, double-click)",
-                   command=self._make_enabler).pack(side="left", padx=4)
-        ttk.Button(dep, text="Queue setup on all reachable PCs (auto-runs at next login)",
-                   command=self._push_enabler_startup).pack(side="left", padx=4)
-        ttk.Button(dep, text="Allow agent removal (tamper-off)",
-                   command=self._allow_agent_removal).pack(side="left", padx=4)
+            ttk.Label(credrow, text=lbl + ":").pack(side="left", padx=(6, 2))
+            ttk.Entry(credrow, textvariable=var, width=w, show=show).pack(side="left")
+        ttk.Button(credrow, text="Save login", command=self._agent_cred_save).pack(side="left", padx=4)
+        depbar = nd_tabs.ButtonBar(dep, pady=(4, 2), bg=nd_theme.CARD)
+        depbar.add("Install / update agent on all PCs", self._agent_deploy_all)
+        depbar.add("Make 1-file setup (copy to any PC, double-click)", self._make_enabler)
+        depbar.add("Queue setup on all reachable PCs (auto-runs at next login)", self._push_enabler_startup)
+        depbar.add("Allow agent removal (tamper-off)", self._allow_agent_removal)
         self.var_autodeploy = tk.BooleanVar(value=bool(self._settings().get("auto_deploy_agent", False)))
-        ttk.Checkbutton(dep, text="Auto-install on permanent PCs (skip guests)", variable=self.var_autodeploy,
-                        command=self._toggle_autodeploy).pack(side="left", padx=10)
+        chk = ttk.Checkbutton(depbar.frame, text="Auto-install on permanent PCs (skip guests)",
+                              variable=self.var_autodeploy, command=self._toggle_autodeploy)
+        depbar._btns.append(chk)
         self.var_dep_info = tk.StringVar(value=self._agent_cred_summary())
         ttk.Label(f, textvariable=self.var_dep_info, foreground="#0f766e").pack(anchor="w", padx=8)
         ttk.Label(f, text="Saves an encrypted Windows admin login and installs the agent on every online PC over "
@@ -6087,15 +6090,38 @@ class App(tk.Tk):
                                              "network path was not found", "system error 5")):
                     if r.get("ip") and r["ip"] not in dead:
                         newly_dead.append(r["ip"])
+            # For every PC the direct push COULDN'T install (workgroup / remote-UAC), automatically drop the
+            # one-file setup into its Startup folder instead - that needs only write access, so it reaches these
+            # PCs, and they install the current agent by themselves at next login. This is what finally gets the
+            # old/stale PCs current with no command and no per-PC visit (Rakesh, 15 Dec: proper fix for ALL not-
+            # updated PCs). Only PCs with sharing fully off (can't even be written to) are left for a USB copy.
+            failed = [{"ip": r.get("ip"), "name": r.get("name") or r.get("ip")}
+                      for r in results if not r.get("ok") and r.get("ip")]
+            startup_ok = 0
+            if failed:
+                try:
+                    enabler = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
+                                                     nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
+                                                     *self._agent_report_route(),
+                                                     agent_version=nd_agent.AGENT_VERSION)
+                    sres = DP.push_enabler_to_startup(failed, creds, enabler)
+                    startup_ok = sum(1 for r in sres if r.get("ok"))
+                    # A PC where we SUCCESSFULLY dropped the Startup setup is on its way to current - don't also
+                    # mark its share dead (it will self-update and start reporting), so drop those from newly_dead.
+                    done_ips = {r.get("ip") for r in sres if r.get("ok")}
+                    newly_dead = [ip for ip in newly_dead if ip not in done_ips]
+                except Exception:  # noqa: BLE001
+                    pass
             if newly_dead:
                 dead |= set(newly_dead)
                 self._settings()["deploy_dead_share_ips"] = sorted(dead)
                 self.q.put(("call", lambda: self._log_event(
-                    "info", "Stopped auto-deploy retries on %d PC(s) with no reachable admin share "
-                            "(they need the one-time installer instead)." % len(newly_dead), "Agent")))
-            if ok:
-                self.q.put(("call", lambda: self._log_event(
-                    "info", f"Auto-installed the agent on {ok} permanent PC(s) (guests skipped).", "Agent")))
+                    "info", "%d PC(s) have File & Printer Sharing fully off - they need the one-file setup copied "
+                            "once by USB/AnyDesk." % len(newly_dead), "Agent")))
+            if ok or startup_ok:
+                self.q.put(("call", lambda o=ok, s=startup_ok: self._log_event(
+                    "info", "Auto-agent: installed on %d PC(s) directly, set %d more to self-install at next login "
+                            "(guests skipped)." % (o, s), "Agent")))
         except Exception:  # noqa: BLE001
             return
 

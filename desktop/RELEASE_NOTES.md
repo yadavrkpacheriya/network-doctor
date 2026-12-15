@@ -1,3 +1,17 @@
+## Network Doctor 8.90
+
+#### agent version 2.9.21   ·   mobile 1.91.0
+
+### Every reachable PC now gets the agent by itself
+
+The automatic agent install (Setup > "Auto-install on permanent PCs") now also handles the PCs the direct push can't reach: it drops the one-file setup into each one's Startup folder, so they install the current agent by themselves at next login - no command, no visit. With this switched on, old and stale PCs come current on their own as soon as they are next online. Only PCs with Windows File & Printer Sharing switched fully off still need a one-time USB/AnyDesk copy, and the app names those.
+
+### Deploy buttons no longer cut off
+
+On Setup > "Deploy the PC agent", the row of buttons (including "Allow agent removal", which showed as "Allo") now wraps onto a second line when the window is narrow, so every button shows in full.
+
+---
+
 ## Network Doctor 8.89
 
 #### agent version 2.9.21   ·   mobile 1.91.0

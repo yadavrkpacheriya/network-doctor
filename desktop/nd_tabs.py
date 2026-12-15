@@ -162,11 +162,11 @@ class ButtonBar:
     buttons are never clipped (Rakesh, 15 Dec: "Cameras NOT recor..." cut off). Use: bar = ButtonBar(parent);
     bar.add(text, command); it lays itself out and reflows on resize."""
 
-    def __init__(self, parent, pad=3, pady=(6, 6)):
+    def __init__(self, parent, pad=3, pady=(6, 6), bg=None):
         import tkinter as _tk
         from tkinter import ttk as _ttk
         self._ttk = _ttk
-        self.frame = _tk.Frame(parent, bg=TH.PANEL)
+        self.frame = _tk.Frame(parent, bg=bg or TH.PANEL)
         self.frame.pack(fill="x", pady=pady)
         self._pad = pad
         self._btns = []
