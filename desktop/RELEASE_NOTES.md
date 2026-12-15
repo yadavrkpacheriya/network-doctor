@@ -1,3 +1,15 @@
+## Network Doctor 9.05
+
+#### agent version 2.9.28   ·   mobile 1.91.0
+
+### Inventory: readable disk details, firmware, and last Windows update
+
+The Inventory **Disks** column was showing raw code (like `{'smart': 'Healthy', ...}`). It now reads in plain words - for example "Samsung SSD 500GB - Good; ST1000 HDD 1000GB - Replace (55% health, 10 bad sectors)". The **Firmware** column now shows each PC's BIOS/firmware version (it was blank before), and a new **Last Windows update** column shows the date each PC last took a Windows update. PCs fill these in as they update to agent 2.9.28.
+
+Where to find the rest: the **DPDP compliance check** (which PCs are safe / need fixing / need replacing, including OS support, activation, updates, TPM and Secure Boot) is under **Computers → More ▾ → "DPDP compliance check"**, and a full per-PC export is under **Computers → More ▾ → "Export full device details"**.
+
+---
+
 ## Network Doctor 9.04
 
 #### agent version 2.9.27   ·   mobile 1.91.0

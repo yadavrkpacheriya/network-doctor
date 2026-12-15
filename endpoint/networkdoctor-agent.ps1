@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.27"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.28"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3486,11 +3486,17 @@ function Send-Details {
         $autologin = if ($wl -and [int]($wl.AutoAdminLogon) -eq 1 -and $wl.DefaultPassword) { "on" } else { "off" }
     } catch {}
     # security updates current: any update installed in the last ~45 days = patched recently; else behind.
-    $updates = ""
+    $updates = ""; $lastUpdate = ""
     try {
         $last = (Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1).InstalledOn
-        if ($last) { $updates = if (((Get-Date) - $last).TotalDays -le 45) { "current" } else { "behind" } }
+        if ($last) {
+            $updates = if (((Get-Date) - $last).TotalDays -le 45) { "current" } else { "behind" }
+            $lastUpdate = $last.ToString("yyyy-MM-dd")      # the actual last-update date, shown in Inventory
+        }
     } catch {}
+    # Firmware / BIOS version - shown in the Inventory "Firmware" column (Rakesh, 15 Dec: firmware was blank).
+    $biosVer = ""
+    try { $biosVer = (@($bios.SMBIOSBIOSVersion, $bios.Version) | Where-Object { $_ } | Select-Object -First 1) -join " " } catch {}
     $prn = (@(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' }) | ForEach-Object { $_.Name }) -join '; '
     # Recent DOWNLOADS so IT can see if staff downloaded movies / big / risky files (Rakesh, 15 Dec). We list each
     # user's Downloads folder: the newest files in the last 30 days, with size + a category (video / audio /
@@ -3561,6 +3567,7 @@ function Send-Details {
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              encrypted=$encrypted; firewall=$fw; screen_lock=$lock;
              tpm=$tpm; secure_boot=$secureboot; activated=$activated; auto_login=$autologin; updates=$updates;
+             last_update=$lastUpdate; bios=$biosVer; firmware=$biosVer;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top; downloads=@($downloads) }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');

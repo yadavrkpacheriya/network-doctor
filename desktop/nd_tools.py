@@ -1171,12 +1171,60 @@ HW_FIELDS = (("maker", "Maker"), ("model", "Model"), ("serial", "Serial no."), (
 HW_LONG = {"software": 14000, "driver_problems": 1500, "printers": 800, "disks": 600, "monitors": 400}
 
 
+def disks_text(disks):
+    """Turn the agent's list of disk dicts into one readable line, e.g.
+    'Samsung SSD 500GB - Good (2% used); ST1000 HDD 1000GB - Replace (10 bad sectors)'. Accepts the new list form
+    (agent 2.8.7+) or an already-plain string (older agents). Never dumps raw Python (Rakesh, 15 Dec: Disks column
+    showed {'smart':...})."""
+    if isinstance(disks, str):
+        return disks
+    if not isinstance(disks, list):
+        return ""
+    parts = []
+    for k in disks:
+        if not isinstance(k, dict):
+            parts.append(str(k)); continue
+        name = str(k.get("name") or "Disk").strip()
+        media = str(k.get("media") or "").strip()
+        size = k.get("size_gb")
+        verdict = str(k.get("verdict") or k.get("smart") or "").strip()
+        pct = k.get("health_pct")
+        detail = []
+        if pct not in (None, "") and verdict and verdict.lower() != "good":
+            try:
+                detail.append("%d%% health" % int(pct))
+            except (ValueError, TypeError):
+                pass
+        re_err = k.get("read_errors")
+        if re_err not in (None, "", 0, "0"):
+            detail.append("%s bad sector(s)" % re_err)
+        wear = k.get("wear")
+        if wear not in (None, "", 0, "0"):
+            detail.append("%s%% worn" % wear)
+        seg = name
+        if media:
+            seg += " " + media
+        if size not in (None, ""):
+            seg += " %sGB" % size
+        if verdict:
+            seg += " - " + verdict
+        if detail:
+            seg += " (" + ", ".join(detail) + ")"
+        parts.append(seg)
+    return "; ".join(parts)
+
+
 def clean_hw(hw):
     """Hardware details reported by the PC script, as short strings (WMI dates made readable)."""
     if not isinstance(hw, dict):
         return {}
     out = {}
+    # The 'disks' field is a list of dicts from agent 2.8.7+ - render it to readable text, not a raw dump.
+    if hw.get("disks") is not None:
+        out["disks"] = disks_text(hw.get("disks"))[:HW_LONG.get("disks", 600)]
     for k, _ in HW_FIELDS + (("installed", ""), ("os_version", "")):
+        if k == "disks":
+            continue
         v = hw.get(k)
         if v is None or v == "":
             continue
@@ -1200,7 +1248,8 @@ INV_COLS = (("name", "Name", 150), ("ip", "IP", 110), ("mac", "MAC", 135), ("ven
             ("printers", "Printers", 160), ("flag_text", "Needs attention", 200), ("router_port", "Router port", 80),
             ("owner", "Owner", 130), ("purchase_date", "Purchase date", 100),
             ("warranty_until", "Warranty until", 100), ("last_seen", "Last seen", 115),
-            ("firmware", "Firmware", 110), ("device_name", "Name on the device", 140),
+            ("firmware", "Firmware", 110), ("last_update", "Last Windows update", 120),
+            ("device_name", "Name on the device", 140),
             ("login_check", "Login check", 190), ("notes", "Notes", 200))
 # columns of the Excel sheet that are read back by "Import" (the rest comes from the scan / the PC itself)
 INV_EDITABLE = ("name", "dept", "location", "owner", "serial", "purchase_date", "warranty_until", "router_port",
@@ -1249,7 +1298,11 @@ def _inv_sweep(row, got, state):
     for k in ("model", "serial"):
         if not row.get(k) and data.get(k):
             row[k] = str(data[k])
-    row["firmware"] = str(data.get("firmware") or data.get("version") or "")
+    # A camera/switch reports its firmware here; a PC already has its BIOS version from hw (set in _inv_row) - don't
+    # overwrite a PC's firmware with an empty sweep value (Rakesh, 15 Dec: Firmware column was blank for PCs).
+    sweep_fw = str(data.get("firmware") or data.get("version") or "")
+    if sweep_fw or not row.get("firmware"):
+        row["firmware"] = sweep_fw or row.get("firmware", "")
     row["device_name"] = str(data.get("name") or data.get("identity") or "")
     if state:
         word = {"OK": "OK", "LOGIN REFUSED": "LOGIN REFUSED"}.get(state.get("status"), state.get("status", ""))
@@ -1285,6 +1338,13 @@ def _inv_row(mac, d, h, t, rep, lease):
             row[k] = hw.get(k, "")
     for k in ("model", "serial", "cpu", "ram_gb", "disk_gb", "disk_free_gb"):
         row[k] = hw.get(k, "")
+    # A PC reports its BIOS/firmware version and the date of its last Windows update - surface both so the
+    # Inventory Firmware / Last-update columns aren't blank (Rakesh, 15 Dec). Disks come as a list -> readable text.
+    if hw.get("firmware") or hw.get("bios"):
+        row["firmware"] = str(hw.get("firmware") or hw.get("bios") or "")
+    row["last_update"] = str(hw.get("last_update", "") or "")
+    if hw.get("disks") is not None:
+        row["disks"] = disks_text(hw.get("disks"))
     if not row["serial"]:
         row["serial"] = t.get("serial", "")      # typed by hand for devices that cannot report one (cameras...)
     if not row.get("vendor") and hw.get("maker"):

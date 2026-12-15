@@ -51,5 +51,32 @@ class PcsWithDetails(unittest.TestCase):
         self.assertEqual(sum(1 for r in rows if T.pc_has_details(r)), 2)
 
 
+class DisksAndFirmware(unittest.TestCase):
+    def test_disks_list_becomes_readable_text_not_a_raw_dict(self):
+        # Rakesh, 15 Dec: Disks column showed {'smart': 'Healthy', ...}. Must be plain words.
+        d = [{"name": "Samsung SSD 870", "media": "SSD", "size_gb": 500, "verdict": "Good"},
+             {"name": "ST1000", "media": "HDD", "size_gb": 1000, "health_pct": 55, "read_errors": 10,
+              "verdict": "Replace"}]
+        txt = T.disks_text(d)
+        self.assertNotIn("{", txt)
+        self.assertNotIn("'smart'", txt)
+        self.assertIn("Samsung SSD 870", txt)
+        self.assertIn("Good", txt)
+        self.assertIn("Replace", txt)
+        self.assertIn("bad sector", txt)
+
+    def test_disks_accepts_old_plain_string_and_none(self):
+        self.assertEqual(T.disks_text("SSD 256GB"), "SSD 256GB")
+        self.assertEqual(T.disks_text(None), "")
+
+    def test_clean_hw_renders_disks_and_keeps_firmware_and_last_update(self):
+        hw = {"disks": [{"name": "WD Blue", "media": "SSD", "size_gb": 250, "verdict": "Good"}],
+              "firmware": "1.12.0", "bios": "1.12.0", "last_update": "2026-11-30"}
+        out = T.clean_hw(hw)
+        self.assertNotIn("{", out["disks"])
+        self.assertIn("WD Blue", out["disks"])
+        self.assertEqual(out.get("last_update"), "2026-11-30")
+
+
 if __name__ == "__main__":
     unittest.main()
