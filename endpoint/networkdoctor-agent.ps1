@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.26"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.27"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4232,6 +4232,7 @@ function Update-Self {
 $BgName    = "NetworkDoctor Agent"
 $BootName  = "NetworkDoctor Agent Boot"
 $WdName     = "NetworkDoctor Agent Watchdog"
+$KeepName   = "NetworkDoctor Agent KeepAlive"   # re-launches the background agent every 5 min (mutex = no duplicate)
 $FixName   = "NetworkDoctor Fix"
 $AgentPath = Join-Path $DST "networkdoctor-agent.ps1"
 $LaunchVbs = Join-Path $DST "nd-launch.vbs"
@@ -4351,6 +4352,16 @@ function Self-Heal {
             if (-not (Task-UsesHiddenLauncher $WdName)) {
                 schtasks /Create /TN $WdName /TR ("wscript.exe //B //Nologo `"$wdVbs`"") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 10 2>$null | Out-Null
             }
+        }
+        # KEEP-ALIVE (Rakesh, 15 Dec: "no agent should stop until PC is off"). The background agent ran only at
+        # logon/boot, so if its loop ever died mid-session (a crash, antivirus, or a user ending the task) it stayed
+        # dead - the PC showed "Agent stopped" for days while powered on, with no usage and no self-update. This task
+        # LAUNCHES the background agent every 5 minutes as SYSTEM. It is safe to fire even when the agent is already
+        # running, because the agent holds a single global mutex (Global\NetworkDoctorAgentBG) and any extra copy
+        # exits instantly (WaitOne(0) -> exit). So: agent alive -> the launch is a no-op; agent dead -> it revives
+        # within 5 minutes, no reboot, no logon needed. This makes the agent self-restarting for good.
+        if (-not (Task-UsesHiddenLauncher $KeepName)) {
+            schtasks /Create /TN $KeepName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 5 2>$null | Out-Null
         }
         # the folder lock-down (standard users: read+execute only). Re-applying it rewrites the ACL of every file in
         # the agent folder, so it is done at the first check, then hourly - and at once if the lock was undone

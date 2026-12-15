@@ -1,3 +1,13 @@
+## Network Doctor 9.04
+
+#### agent version 2.9.27   ·   mobile 1.91.0
+
+### The agent never stops while the PC is on
+
+Until now the agent started only when a PC logged in or booted. If its background process ever died in between - a crash, antivirus killing it, or someone ending the task - it stayed dead until the next logon or restart, so a PC used every day could show "Agent stopped" for days with no usage data and no self-update (you saw this on MAYANK, PJ, VIPIN-PC and others). Now a keep-alive check runs every 5 minutes as the system account and relaunches the agent if it isn't running. It's safe to run even when the agent is alive - a built-in lock means only one copy ever runs - so from now on the agent revives itself within 5 minutes and only stops when the PC is actually switched off. PCs pick this up as they update to agent 2.9.27 (automatically, within a couple of minutes of this release; a PC whose agent is already dead revives at its next login, then stays up on its own).
+
+---
+
 ## Network Doctor 9.03
 
 #### agent version 2.9.26   ·   mobile 1.91.0
