@@ -51,15 +51,31 @@ class Assess(unittest.TestCase):
         self.assertEqual(a["checks"]["encrypted"], "unknown")
 
     def test_win10_without_tpm_flags_replace_as_hardware(self):
-        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "none"}, today=TODAY)
-        self.assertEqual(a["verdict"], "REPLACE")
-        self.assertTrue(any("no TPM 2.0" in f for f in a["fixes"]))
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "none",
+                      "cpu": "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"}, today=TODAY)
+        self.assertEqual(a["verdict"], "REPLACE")        # supported CPU but no TPM 2.0 -> still replace
+        self.assertTrue(any("TPM" in f for f in a["fixes"]))
 
-    def test_win10_with_tpm2_is_upgradeable(self):
+    def test_win10_with_tpm2_and_modern_cpu_is_upgrade(self):
         a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0",
-                      "secure_boot": "on"}, today=TODAY)
-        self.assertEqual(a["verdict"], "REPLACE")
+                      "secure_boot": "on", "cpu": "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"}, today=TODAY)
+        self.assertEqual(a["verdict"], "UPGRADE")        # can upgrade to Win11 in place - keep the PC
         self.assertTrue(a["win11_capable"])
+
+    def test_win10_old_cpu_is_replace_even_with_tpm(self):
+        # 4th-gen Intel cannot run Win11 whatever the TPM says -> hardware replace.
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0",
+                      "secure_boot": "on", "cpu": "Intel(R) Core(TM) i5-4590 CPU @ 3.30GHz"}, today=TODAY)
+        self.assertEqual(a["verdict"], "REPLACE")
+        self.assertFalse(a["win11_capable"])
+        self.assertEqual(a["checks"]["cpu_win11"], "fail")
+
+    def test_cpu_generation_detection(self):
+        self.assertEqual(D.cpu_win11_ready("Intel(R) Core(TM) i7-11700")[0], "yes")
+        self.assertEqual(D.cpu_win11_ready("Intel(R) Core(TM) i5-7200U")[0], "no")
+        self.assertEqual(D.cpu_win11_ready("AMD Ryzen 5 3600")[0], "yes")
+        self.assertEqual(D.cpu_win11_ready("AMD Ryzen 7 1700")[0], "no")
+        self.assertEqual(D.cpu_win11_ready("")[0], "unknown")
 
     def test_autologin_and_unactivated_fail_on_supported_os(self):
         a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "auto_login": "on",
@@ -76,12 +92,15 @@ class Assess(unittest.TestCase):
         self.assertEqual(a["verdict"], "OK")
 
     def test_summary_counts(self):
-        res = [D.assess({"os_name": "Windows 10", "os_version": "10.0.19045"}, today=TODAY),
+        res = [D.assess({"os_name": "Windows 10", "os_version": "10.0.19045", "tpm": "none",
+                         "cpu": "Intel(R) Core(TM) i5-4590"}, today=TODAY),        # old CPU, no TPM -> REPLACE
+               D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0", "secure_boot": "on",
+                         "cpu": "Intel(R) Core(TM) i5-8250U"}, today=TODAY),        # modern + TPM -> UPGRADE
                D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "encrypted": "off"}, today=TODAY),
                D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "encrypted": "on",
                          "firewall": "on", "windows_update": "on", "screen_lock": "on"}, today=TODAY)]
         s = D.summary(res)
-        self.assertEqual((s["REPLACE"], s["FIX"], s["OK"]), (1, 1, 1))
+        self.assertEqual((s["REPLACE"], s["UPGRADE"], s["FIX"], s["OK"]), (1, 1, 1, 1))
 
 
 if __name__ == "__main__":

@@ -1,3 +1,21 @@
+## Network Doctor 9.06
+
+#### agent version 2.9.29   ·   mobile 1.91.0
+
+### A clear OK / Fix / Upgrade / Replace verdict for every PC
+
+The DPDP check now gives a definitive answer instead of leaving things as "?":
+
+- It checks the **CPU generation** - the real reason a PC can or can't run Windows 11 (Intel 8th-gen or newer, AMD Ryzen 2000 or newer) - alongside TPM 2.0 and Secure Boot, and shows a **"Win11 CPU"** column saying yes / no.
+- The verdict is now one of four: **OK** (safe), **FIX** (turn on a safeguard like BitLocker or screen lock), **UPGRADE** (out-of-support Windows but the PC can run Windows 11 - upgrade in place, keep the PC), or **REPLACE** (the CPU or TPM can't run Windows 11 - new PC needed). So you know exactly which PCs to upgrade and which to replace.
+- This **verdict also shows in the Computers list** in a new "DPDP" column, so you can see each PC's status at a glance without opening the check.
+
+The remaining "?" marks are simply PCs whose agent is too old to report those fields (activation, encryption, TPM, etc.) - they fill in automatically as those PCs come back online and update their agent.
+
+Also fixed the blank band that sometimes appeared between the toolbar buttons and the computer list.
+
+---
+
 ## Network Doctor 9.05
 
 #### agent version 2.9.28   ·   mobile 1.91.0

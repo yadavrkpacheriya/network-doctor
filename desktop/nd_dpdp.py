@@ -31,6 +31,42 @@ def _ver(os_version):
     return tuple(nums + [0] * (3 - len(nums)))
 
 
+def cpu_win11_ready(cpu):
+    """Is this CPU on Microsoft's Windows 11 supported list? ('yes'|'no'|'unknown', human text).
+    Microsoft requires, broadly: Intel Core 8th gen or newer (and Celeron/Pentium Gold from the same era),
+    AMD Ryzen 2000 or newer (Zen+), or any modern workstation/server chip. This reads the CPU NAME the PC
+    reports and checks the generation - the single biggest reason a PC can't take Windows 11 (Rakesh, 15 Dec:
+    a PC below 8th-gen can't run Win11, say so clearly)."""
+    import re
+    c = (cpu or "").strip()
+    if not c:
+        return "unknown", ""
+    low = c.lower()
+    # Intel Core iX-NNNN(X): the first digit(s) before the last 3 are the generation (i5-8250U -> 8, i7-11700 -> 11,
+    # i5-520M -> 5). 8th gen or newer = supported.
+    m = re.search(r"\bi[3579][\- ]?(\d{3,5})[a-z]*\b", low)
+    if m:
+        num = m.group(1)
+        gen = int(num[:-3]) if len(num) >= 4 else int(num[0])   # 8250->8, 11700->11, 520->5
+        if gen >= 8:
+            return "yes", "Intel Core %dth-gen - supports Windows 11" % gen
+        return "no", "Intel Core %dth-gen - too old for Windows 11 (needs 8th-gen or newer)" % gen
+    # AMD Ryzen N xxxx: Ryzen 2000+ (Zen+) is supported; Ryzen 1000 is not.
+    m = re.search(r"ryzen\s+\d+\s+(\d{4})", low)
+    if m:
+        series = int(m.group(1))
+        if series >= 2000:
+            return "yes", "AMD Ryzen %d - supports Windows 11" % series
+        return "no", "AMD Ryzen %d - too old for Windows 11 (needs Ryzen 2000 or newer)" % series
+    # Known-too-old families, whatever the number
+    if re.search(r"\b(core2|core 2|pentium 4|celeron [dn]|atom|core i[3579]-[12][0-9]{2}[a-z]?\b)", low):
+        return "no", "This CPU is older than Windows 11 supports"
+    # Modern Xeon / Threadripper / Core Ultra - treat as capable
+    if "core ultra" in low or re.search(r"xeon.*(gold|silver|platinum|w-)", low) or "threadripper" in low:
+        return "yes", "%s - supports Windows 11" % c
+    return "unknown", ""
+
+
 def os_support(os_name, os_version, today=None):
     """('supported'|'eol'|'unknown', human text). Windows 11 = build >= 22000; Windows 10 reached EOL 14 Oct 2025."""
     today = today or datetime.date.today()
@@ -141,7 +177,20 @@ def assess(hw, today=None):
     checks["tpm"] = "pass" if tpm == "2.0" else ("unknown" if tpm in ("", None) else "fail")
     sb = (hw.get("secure_boot") or "").lower()
     checks["secure_boot"] = "pass" if sb == "on" else ("unknown" if sb == "" else "fail")
-    win11_capable = (checks["tpm"] == "pass" and checks["secure_boot"] != "fail")
+    # Windows-11 capability = CPU on Microsoft's supported list AND TPM 2.0 AND Secure Boot not disabled. The CPU
+    # generation is the one check that usually decides it (Rakesh, 15 Dec: below 8th-gen can't run Win11).
+    cpu_rdy, cpu_text = cpu_win11_ready(hw.get("cpu"))
+    checks["cpu_win11"] = {"yes": "pass", "no": "fail", "unknown": "unknown"}[cpu_rdy]
+    if cpu_rdy == "no":
+        win11_capable = False                      # CPU too old -> definitely cannot upgrade in place
+    elif cpu_rdy == "yes" and checks["tpm"] == "pass" and checks["secure_boot"] != "fail":
+        win11_capable = True                       # all three green -> definitely capable
+    elif cpu_rdy == "yes" and tpm in ("", "old", "present"):
+        win11_capable = None                       # CPU fine but TPM unclear -> needs a BIOS check (maybe-upgradeable)
+    else:
+        win11_capable = (checks["tpm"] == "pass" and checks["secure_boot"] != "fail" and cpu_rdy != "no")
+    checks["win11_capable"] = ("pass" if win11_capable is True else
+                               "fail" if win11_capable is False else "unknown")
 
     # Verdict:
     #  REPLACE - OS out of security support. If it also lacks TPM 2.0, it probably can't even upgrade to Win11,
@@ -154,23 +203,32 @@ def assess(hw, today=None):
                          ("activated", "updates_current", "encrypted", "firewall", "windows_update",
                           "screen_lock", "no_autologin"))
     if checks["os_supported"] == "fail":
-        verdict = "REPLACE"
-        if tpm and tpm != "2.0":
-            fixes.insert(0, "This PC has no TPM 2.0, so it likely cannot upgrade to Windows 11 - plan to replace it.")
+        # OS out of support. Now split by whether the PC can actually run Windows 11:
+        #   win11_capable True  -> UPGRADE (upgrade Windows 11 in place, keep the PC)
+        #   win11_capable False -> REPLACE (CPU/TPM too old; new PC needed)
+        #   win11_capable None  -> UPGRADE? (CPU is fine but TPM/Secure Boot need turning on in BIOS - check first)
+        if win11_capable is True:
+            verdict = "UPGRADE"
+            fixes.insert(0, "Upgrade this PC to Windows 11 - it meets the requirements (%s)." % cpu_text)
+        elif win11_capable is False:
+            verdict = "REPLACE"
+            why = cpu_text if cpu_rdy == "no" else "no TPM 2.0"
+            fixes.insert(0, "Replace this PC - it cannot run Windows 11 (%s)." % why)
         else:
-            fixes.insert(0, "Upgrade this PC to a supported Windows (11)" +
-                         (" - it looks Windows-11 capable." if win11_capable else ", or replace it if it cannot run Windows 11."))
+            verdict = "UPGRADE"
+            fixes.insert(0, "Likely upgradeable to Windows 11 (%s), but turn on TPM 2.0 / Secure Boot in its BIOS "
+                            "first, then run the Windows 11 check." % (cpu_text or "CPU looks supported"))
     elif safeguard_fail:
         verdict = "FIX"
     else:
         verdict = "OK"
     return {"verdict": verdict, "checks": checks, "reasons": reasons, "fixes": fixes, "os_text": text,
-            "win11_capable": win11_capable}
+            "win11_capable": win11_capable, "cpu_win11_text": cpu_text}
 
 
 def summary(assessments):
     """Count verdicts across a list of assess() results."""
-    out = {"OK": 0, "FIX": 0, "REPLACE": 0}
+    out = {"OK": 0, "FIX": 0, "UPGRADE": 0, "REPLACE": 0}
     for a in assessments:
         out[a["verdict"]] = out.get(a["verdict"], 0) + 1
     return out

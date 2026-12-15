@@ -187,14 +187,27 @@ class ButtonBar:
             return
         self._w = width
         row = col = used = 0
+        maxrow = 0
         for b in self._btns:
             w = b.winfo_reqwidth() + self._pad * 2
             if used + w > width and col > 0:
                 row += 1
                 col = used = 0
             b.grid(row=row, column=col, sticky="w", padx=self._pad, pady=2)
+            maxrow = max(maxrow, row)
             col += 1
             used += w
+        # Only the rows actually used may take height - otherwise an earlier wider layout can leave the frame
+        # reserving height for rows that are now empty, which shows as a blank band between the buttons and the
+        # list below (Rakesh, 15 Dec: white space between the menu and the list). Zero every higher row.
+        try:
+            total = self.frame.grid_size()[1]
+            for r in range(maxrow + 1):
+                self.frame.grid_rowconfigure(r, minsize=0, weight=0)
+            for r in range(maxrow + 1, total):
+                self.frame.grid_rowconfigure(r, minsize=0, weight=0)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def section_card(parent, title, color="#475569", pady=(0, 10)):

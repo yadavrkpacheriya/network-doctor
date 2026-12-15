@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.05"
+VERSION = "9.06"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1790,10 +1790,10 @@ class App(tk.Tk):
         a.pack(fill="both", expand=True, pady=(0, 0))
         self.livepcs_tv = make_tree(
             a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
-                "agent", "live", "alerts", "state"),
+                "agent", "live", "alerts", "dpdp", "state"),
             ("IP", "CPU %", "RAM free", "RAM", "Disk free", "Disk", "Disk health", "Ethernet",
-             "Agent", "Live", "Alerts", "State"),
-            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 58, 120), first=("PC", 150), sr=True)
+             "Agent", "Live", "Alerts", "DPDP", "State"),
+            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 58, 86, 120), first=("PC", 150), sr=True)
         for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
@@ -1978,13 +1978,16 @@ class App(tk.Tk):
             # PC just hasn't the newer agent yet; say so instead of a bare "-" (Rakesh, 14 Dec: "many PCs have no
             # disk health"). A current agent that still shows blank means the disk genuinely didn't report SMART.
             dh = r.get("disk_status") or ("update agent" if (r.get("agent_old") or r.get("stale")) else "-")
+            # DPDP verdict per PC (OK / FIX / UPGRADE / REPLACE) right in the list, so you can see at a glance which
+            # PCs need a fix, an OS upgrade, or a hardware replacement (Rakesh, 15 Dec: final result in the list).
+            dpdp = self._dpdp_verdict_for(r.get("pc", ""))
             label = r["pc"]
             if rename:
                 label = "%s  (was %s - right-click)" % (r["pc"], rename.get("old", ""))
             tv.insert("", "end", iid=r["pc"], text=label,
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), dh,
-                              r.get("eth") or "-", agent, fresh, alerts, state),
+                              r.get("eth") or "-", agent, fresh, alerts, dpdp, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
@@ -2587,6 +2590,19 @@ class App(tk.Tk):
         dev = {"mac": mac, "name": pc, "ip": ((self.db.get("pc_reports") or {}).get(pc) or {}).get("ip", ""),
                "tag": dict((self.db.get("tags") or {}).get(mac, {}))}
         nd_tabs.TagDialog(self, [dev])
+
+    def _dpdp_verdict_for(self, pc):
+        """The one-word DPDP verdict (OK / FIX / UPGRADE / REPLACE) for a PC, for the Computers list. Blank if the
+        PC hasn't reported enough yet (old agent)."""
+        rep = (self.db.get("pc_reports") or {}).get(pc) or {}
+        hw = rep.get("hw") if isinstance(rep.get("hw"), dict) else {}
+        if not hw:
+            return "-"
+        try:
+            import nd_dpdp
+            return nd_dpdp.assess(hw).get("verdict", "-")
+        except Exception:  # noqa: BLE001
+            return "-"
 
     def _pc_hw_field(self, pc, field):
         """One hardware field (serial, maker...) for a PC from its latest report."""
@@ -8614,8 +8630,8 @@ class App(tk.Tk):
         if not items:
             messagebox.showinfo(APP, "No PC has reported yet. Install the agent on the PCs first, then try again.")
             return
-        order = {"REPLACE": 0, "FIX": 1, "OK": 2}
-        items.sort(key=lambda it: (order.get(it[1]["verdict"], 3), it[0]))
+        order = {"REPLACE": 0, "UPGRADE": 1, "FIX": 2, "OK": 3}
+        items.sort(key=lambda it: (order.get(it[1]["verdict"], 4), it[0]))
         s = nd_dpdp.summary([a for _, a, _ in items])
 
         w = tk.Toplevel(self)
@@ -8626,16 +8642,20 @@ class App(tk.Tk):
             w.minsize(760, 480)
         except Exception:  # noqa: BLE001
             w.geometry("1000x700")
-        head = ("%d PC(s) checked:   %d OK   ·   %d need a fix   ·   %d should be replaced/upgraded.\n"
+        head = ("%d PC(s) checked:   %d OK   ·   %d need a fix   ·   %d can upgrade to Win11   ·   %d must be "
+                "replaced.\n"
                 "DPDP needs 'reasonable security safeguards' on devices holding personal data. This checks the "
-                "ones a PC can report: supported Windows, disk encryption, antivirus, firewall, Windows Update and "
-                "screen auto-lock. It is an internal aid, not legal advice." % (len(items), s["OK"], s["FIX"], s["REPLACE"]))
+                "ones a PC can report: supported Windows, Windows-11 capability (CPU + TPM 2.0 + Secure Boot), disk "
+                "encryption, antivirus, firewall, Windows Update and screen auto-lock. It is an internal aid, not "
+                "legal advice." % (len(items), s["OK"], s["FIX"], s.get("UPGRADE", 0), s["REPLACE"]))
         tk.Label(w, text=head, justify="left", anchor="w", wraplength=1040, padx=12, pady=10).pack(fill="x")
-        cols = ("verdict", "os", "act", "upd", "enc", "av", "fw", "lock", "nolog", "tpm", "sb", "why")
-        heads = ("Status", "Windows", "Activated", "Updates", "Encrypted", "Antivirus", "Firewall",
+        cols = ("verdict", "os", "win11", "act", "upd", "enc", "av", "fw", "lock", "nolog", "tpm", "sb", "why")
+        heads = ("Status", "Windows", "Win11 CPU", "Activated", "Updates", "Encrypted", "Antivirus", "Firewall",
                  "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "What to do")
-        tv = make_tree(w, cols, heads, (84, 210, 72, 70, 76, 80, 68, 80, 86, 66, 82, 300), first=("PC", 140), sr=True)
+        tv = make_tree(w, cols, heads, (92, 190, 90, 72, 70, 76, 80, 68, 80, 86, 66, 82, 280), first=("PC", 140),
+                       sr=True)
         tv.tag_configure("REPLACE", background="#fde8e8", foreground="#b42318")
+        tv.tag_configure("UPGRADE", background="#ffedd5", foreground="#9a3412")
         tv.tag_configure("FIX", background="#fef3c7")
         tv.tag_configure("OK", background="#e9f9ef", foreground="#047857")
 
@@ -8644,13 +8664,15 @@ class App(tk.Tk):
         rows_for_xlsx = []
         for host, a, hw in items:
             c = a["checks"]
-            why = a["os_text"] if a["verdict"] == "REPLACE" else "; ".join(a["fixes"][:2]) if a["fixes"] else "All good"
+            why = "; ".join(a["fixes"][:2]) if a["fixes"] else "All good"
             av = "yes" if c["antivirus"] == "pass" else mark(c["antivirus"])
+            win11 = mark(c.get("win11_capable", "unknown"))
             tv.insert("", "end", text=host, tags=(a["verdict"],),
-                      values=(a["verdict"], a["os_text"][:30], mark(c["activated"]), mark(c["updates_current"]),
+                      values=(a["verdict"], a["os_text"][:28], win11, mark(c["activated"]), mark(c["updates_current"]),
                               mark(c["encrypted"]), av, mark(c["firewall"]), mark(c["screen_lock"]),
                               mark(c["no_autologin"]), mark(c["tpm"]), mark(c["secure_boot"]), why))
-            rows_for_xlsx.append([host, a["verdict"], a["os_text"], mark(c["activated"]), mark(c["updates_current"]),
+            rows_for_xlsx.append([host, a["verdict"], a["os_text"], win11, a.get("cpu_win11_text", ""),
+                                  mark(c["activated"]), mark(c["updates_current"]),
                                   mark(c["encrypted"]), av, mark(c["firewall"]), mark(c["windows_update"]),
                                   mark(c["screen_lock"]), mark(c["no_autologin"]), mark(c["tpm"]),
                                   mark(c["secure_boot"]), "; ".join(a["reasons"]), "; ".join(a["fixes"])])
@@ -8666,8 +8688,9 @@ class App(tk.Tk):
                                              defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
             if not p:
                 return
-            hdr = ["PC", "Status", "Windows", "Activated", "Updates current", "Encrypted", "Antivirus", "Firewall",
-                   "Windows Update", "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "Why", "What to do"]
+            hdr = ["PC", "Status", "Windows", "Win11 capable", "CPU / Win11", "Activated", "Updates current",
+                   "Encrypted", "Antivirus", "Firewall", "Windows Update", "Screen lock", "No auto-login",
+                   "TPM 2.0", "Secure Boot", "Why", "What to do"]
             nd_xlsx.write(p, hdr, rows_for_xlsx, sheet="DPDP check")
             self.var_status.set("Saved DPDP check to %s" % p)
             try:
