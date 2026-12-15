@@ -51,6 +51,12 @@ android {
         versionName = flutter.versionName
         // flutter_local_notifications 19.x with desugaring can exceed the 64k method limit on older devices.
         multiDexEnabled = true
+        // Google Play forbids an app downloading & installing its own APK (REQUEST_INSTALL_PACKAGES) outside
+        // Play. So the Play bundle build (CI sets ND_PLAY=1) strips that permission via this manifest
+        // placeholder - Play updates the app itself. The sideloaded / office-pushed APK keeps it, so its
+        // built-in "Update now" installer still works (Rakesh, 15 Dec).
+        val playBuild = System.getenv("ND_PLAY") == "1"
+        manifestPlaceholders["installPackagesNode"] = if (playBuild) "remove" else "merge"
     }
 
     buildTypes {

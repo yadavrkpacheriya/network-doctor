@@ -33,8 +33,10 @@ class AboutScreen extends StatelessWidget {
           ),
         ]),
         const SizedBox(height: 12),
-        const UpdateCard(),
-        const SizedBox(height: 12),
+        // The in-app GitHub-APK updater is hidden in Google Play builds (--dart-define=ND_PLAY=true): Play
+        // delivers updates itself and forbids self-install. Sideloaded / office-pushed APKs still show it.
+        if (!kPlayBuild) const UpdateCard(),
+        if (!kPlayBuild) const SizedBox(height: 12),
         // Pro activation card hidden for now (Rakesh, 15 Dec): ship the free app to the stores first, revisit a paid
         // tier once downloads grow. Keeping ProCard/ProScreen in the codebase so it can be switched back on later.
         // const ProCard(),

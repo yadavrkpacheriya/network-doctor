@@ -7,6 +7,12 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// True in the Google Play build (CI builds the .aab with --dart-define=ND_PLAY=true). Play delivers
+/// updates itself and forbids an app installing its own APK, so the in-app GitHub updater is compiled
+/// out there and REQUEST_INSTALL_PACKAGES is stripped from the Play manifest. Sideloaded / office-pushed
+/// APKs leave this false and keep the self-updater.
+const bool kPlayBuild = bool.fromEnvironment('ND_PLAY');
+
 /// Checks GitHub for a newer Android version ("mobile-vX.Y.Z" releases with NetworkDoctor-Android.apk).
 const releasesApi = 'https://api.github.com/repos/yadavrkpacheriya/network-doctor/releases?per_page=30';
 const releasesPage = 'https://github.com/yadavrkpacheriya/network-doctor/releases?q=mobile&expanded=true';

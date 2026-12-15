@@ -123,8 +123,14 @@ jobs:
 
       - name: Build Play Store bundle (.aab)
         if: env.KS_B64 != ''
+        env:
+          # ND_PLAY=1 makes Gradle strip REQUEST_INSTALL_PACKAGES from the bundle manifest; the matching
+          # --dart-define compiles out the in-app self-updater. Play updates the app itself and forbids
+          # self-install, so the Play build carries neither (Rakesh, 15 Dec). The APK build above has no
+          # ND_PLAY, so sideloaded / office-pushed installs keep the updater.
+          ND_PLAY: "1"
         run: |
-          flutter build appbundle --release
+          flutter build appbundle --release --dart-define=ND_PLAY=true
           cp build/app/outputs/bundle/release/app-release.aab build/NetworkDoctor-Android.aab
 
       - uses: actions/upload-artifact@v4
