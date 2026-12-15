@@ -184,6 +184,18 @@ def reboot(ip, user, pw, port=PORT, timeout=6, connect=socket.create_connection)
         return "restarting"
 
 
+def reachable(ip, port=PORT, timeout=1.0):
+    """True if the recorder's TCP port opens within `timeout` seconds. A cheap pre-check so a dead or moved
+    recorder (e.g. one whose IP changed) is ruled out in ~1s instead of making every credential attempt sit on
+    the full 6s connect timeout - which is what froze the UI ("Not Responding") when a camera/NVR went offline."""
+    try:
+        s = socket.create_connection((ip, port), timeout)
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
 def read_info(ip, user, pw, port=PORT, timeout=6, connect=socket.create_connection):
     """Login + what the device says about itself: {"serial","model","firmware","name"} (missing parts are '')."""
     with DvrIp(ip, port, timeout, connect) as c:

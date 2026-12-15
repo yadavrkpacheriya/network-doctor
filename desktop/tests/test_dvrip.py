@@ -209,3 +209,15 @@ def test_harvest_prefers_longest_ip_bearing_list():
     }
     rows = D._harvest_channels(tree)
     assert len(rows) == 3 and rows[2]["ip"] == "192.168.0.13"
+
+
+def test_reachable_fast_false_on_dead_host():
+    # A recorder that is offline or whose IP changed must be ruled out in about a second, not sit through the full
+    # 6s connect timeout for every credential - that stacking froze the UI into "Not Responding" (Rakesh, 15 Dec).
+    import time
+    import nd_dvrip as D
+    t0 = time.time()
+    # 192.0.2.0/24 is TEST-NET-1 (RFC 5737): guaranteed unroutable, so the connect fails quickly.
+    ok = D.reachable("192.0.2.1", port=34567, timeout=1.0)
+    assert ok is False
+    assert time.time() - t0 < 3.0   # well under one full 6s DVRIP timeout

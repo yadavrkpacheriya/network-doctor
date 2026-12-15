@@ -1,3 +1,13 @@
+## Network Doctor 8.79
+
+#### agent version 2.9.19   ·   mobile 1.90.0
+
+### "Not Responding" freeze fixed when a camera or NVR goes offline
+
+When a recorder went offline or its IP changed (for example, a camera that moved from .28), the app tried every saved and default login against the dead address, each waiting the full 6-second connect timeout. Stacked up across the recorders, this froze the window into "Not Responding". The app now does a fast one-second reachability check first and skips a recorder instantly if its port doesn't open - so an offline or moved camera no longer hangs the app. The permanent cure for a recorder that keeps changing IP is still a fixed-IP (DHCP reservation) on the router by its MAC.
+
+---
+
 ## Network Doctor 8.78
 
 #### agent version 2.9.19   ·   mobile 1.90.0

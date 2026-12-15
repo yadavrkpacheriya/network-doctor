@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.78"
+VERSION = "8.79"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3907,6 +3907,11 @@ class App(tk.Tk):
         login, then the saved camera vault, then common defaults - using the same read_info the sweep uses."""
         import nd_dvrip as DV
         import nd_camhealth as H
+        # Fast pre-check: if the recorder's port doesn't even open in ~1s, it's offline or its IP changed - don't
+        # sit through a 6s connect timeout for every saved + default credential (that stacking is what froze the
+        # UI into "Not Responding" when .28 went offline). Rule it out instantly instead. (Rakesh, 15 Dec)
+        if not DV.reachable(ip):
+            return None
         settings = self._settings()
         mac = next((d.get("mac", "") for d in (getattr(self, "devices", []) or []) if d.get("ip") == ip), "")
         tries = []
