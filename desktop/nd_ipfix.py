@@ -28,6 +28,21 @@ def norm_mac(m):
     return (m or "").upper().replace("-", ":")
 
 
+def is_random_mac(m):
+    """True if the MAC is locally-administered (the '02' bit in the first octet is set) - i.e. a RANDOM /
+    rotating MAC, as phones and some cameras use for privacy. Such a MAC can change at any time, so it must
+    never be chosen as the device that keeps a reserved IP: binding it would just make the conflict return
+    once it rotates (Rakesh, 15 Dec: same IP conflict comes back again and again)."""
+    m = norm_mac(m)
+    if not _MAC.fullmatch(m):
+        return False
+    try:
+        first = int(m.split(":")[0], 16)
+    except ValueError:
+        return False
+    return bool(first & 0x02)
+
+
 def free_ips(used, base, want=12, lo=2, hi=254):
     """Unused addresses in a /24, so a new static IP never clashes. `used` is the IPs already on the network
     (devices + leases + ARP); `base` is the first three octets, e.g. '192.168.1'. Skips .1 (the gateway) by
@@ -140,10 +155,17 @@ def choose_keeper(ip, macs, leases, tags=None):
         return tagged[0], "tagged 'Default device for its IP'"
     if len(tagged) > 1:
         return None, "more than one device is tagged default - cannot choose"
+    # Never let a RANDOM / rotating MAC keep a reserved IP: it changes, so binding it just makes the conflict
+    # come back. If exactly one claimant has a STABLE (real, non-random) MAC, that one keeps the IP - the
+    # rotating device moves to another address (Rakesh, 15 Dec: conflict recurs on a 7A:.. random MAC).
+    stable = [m for m in macs if not is_random_mac(m)]
+    random_present = any(is_random_mac(m) for m in macs)
+    if random_present and len(stable) == 1:
+        return stable[0], "keeps the IP because the other device uses a random/rotating MAC"
     held = lease_holder(ip, leases)
-    if held and held in macs:
+    if held and held in macs and not is_random_mac(held):
         return held, "the router already leases this IP to it"
-    if held and not macs:
+    if held and not macs and not is_random_mac(held):
         return held, "the router already leases this IP to it"
     if len(macs) == 1:
         return macs[0], "only one device claims this IP"

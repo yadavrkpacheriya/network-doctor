@@ -1,3 +1,15 @@
+## Network Doctor 9.00
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### IP conflicts that kept coming back on phones/cameras are now fixed for good
+
+Some IP conflicts returned every day no matter how often you cleared them. The cause: the other device used a **random (rotating) MAC** - the kind phones and some cameras use for privacy - and the auto-fix was reserving the IP for that rotating identity, which then changed, freeing the IP and bringing the clash straight back. Now Network Doctor recognises a random MAC and never gives it a reserved IP: when a steady device (like a reserved PC or camera) clashes with a device on a rotating MAC, the **steady device keeps the IP** and the rotating one is moved to another address - so the conflict stops returning. An explicit "Default device for its IP" tag still always wins if you set one. (Example: 192.168.0.89 reserved for RUBI-QC vs a device on a 7A:.. random MAC.)
+
+Note: the permanent fix is written on the router, so it needs your **router login saved** (Setup > Router login) with write rights. If it isn't saved, the alert now tells you that's the one thing to add.
+
+---
+
 ## Network Doctor 8.99
 
 #### agent version 2.9.25   ·   mobile 1.91.0

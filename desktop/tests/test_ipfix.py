@@ -6,9 +6,10 @@ import nd_ipfix as F
 import nd_routeros as RO
 from sim import FakeRouter, router_socket, RouterOS_against
 
-A = "AA:BB:CC:00:00:64"   # a camera
-B = "AA:BB:CC:00:00:65"   # the other device
+A = "40:ED:00:00:00:64"   # a camera (real OUI, stable MAC)
+B = "40:ED:00:00:00:65"   # the other device (stable MAC)
 IP = "192.168.0.64"
+RAND = "7A:49:DC:40:D9:2A"  # a random / rotating (locally-administered) MAC, e.g. a phone
 
 
 class ChooseKeeper(unittest.TestCase):
@@ -30,6 +31,32 @@ class ChooseKeeper(unittest.TestCase):
     def test_two_tagged_is_ambiguous(self):
         who, _ = F.choose_keeper(IP, [A, B], [], tags={A: {"priority": True}, B: {"priority": True}})
         self.assertIsNone(who)
+
+    def test_random_mac_is_detected(self):
+        self.assertTrue(F.is_random_mac(RAND))
+        self.assertTrue(F.is_random_mac("7a:49:dc:40:d9:2a"))   # lower-case, locally-administered
+        self.assertFalse(F.is_random_mac(A))                    # real OUI
+        self.assertFalse(F.is_random_mac("40:ED:00:83:0F:7D"))  # RUBI-QC
+        self.assertFalse(F.is_random_mac("not-a-mac"))
+
+    def test_stable_device_keeps_ip_over_random_even_if_random_holds_lease(self):
+        # The recurring real case: a reserved PC/camera (stable MAC) vs a phone/camera on a rotating MAC that
+        # currently holds the lease. The stable device must keep the IP, or the conflict returns when the MAC
+        # rotates. (Rakesh, 15 Dec: 192.168.0.89 RUBI-QC vs V2111 7A:.. coming back again and again.)
+        who, why = F.choose_keeper(IP, [A, RAND], [{"address": IP, "mac-address": RAND}], tags={})
+        self.assertEqual(who, A)
+        self.assertIn("random", why)
+
+    def test_random_mac_alone_still_keeps_its_ip(self):
+        # Only one device claims the IP and it happens to be random - nothing to move it to, so it keeps it.
+        who, _ = F.choose_keeper(IP, [RAND], [{"address": IP, "mac-address": RAND}], tags={})
+        self.assertEqual(who, RAND)
+
+    def test_tag_beats_the_random_guard(self):
+        # An explicit 'Default device for its IP' tag always wins, even on a random MAC the office chose to keep.
+        who, why = F.choose_keeper(IP, [A, RAND], [], tags={RAND: {"priority": True}})
+        self.assertEqual(who, RAND)
+        self.assertIn("tagged", why)
 
 
 class PermanentPlan(unittest.TestCase):
