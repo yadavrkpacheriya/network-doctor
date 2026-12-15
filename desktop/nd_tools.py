@@ -28,7 +28,7 @@ KIND_CAT = {"Router": core.CAT_NET, "Switch": core.CAT_NET, "Access point": core
             "Other": core.CAT_UNK}
 GEAR_KINDS = {"Router", "Switch", "Access point"}
 TAG_FIELDS = ["name", "dept", "location", "kind", "parent", "router_port", "switch_port", "notes", "watch",
-              "priority", "owner", "serial", "purchase_date", "warranty_until"]
+              "priority", "owner", "serial", "purchase_date", "warranty_until", "machine_id"]
 CSV_HEAD = ["MAC", "Name", "Department", "Location", "Type", "Connected to (MAC)", "Router port", "Switch port",
             "Notes", "Watch (alert if down)", "Current IP", "Vendor", "Owner / handled by", "Serial number",
             "Purchase date", "Warranty until"]
@@ -89,6 +89,50 @@ def set_tag(db, mac, **fields):
             db.setdefault("labels", {}).pop(mac, None)
         if not t:
             tags_of(db).pop(mac, None)
+
+
+# Tag fields that describe the physical machine and must follow it across a rename / new network card
+# (everything except name/notes, which are per-report, and machine_id itself).
+_CARRY_FIELDS = ["dept", "location", "kind", "owner", "serial", "purchase_date", "warranty_until", "watch", "priority"]
+
+
+def carry_pc_tag(db, machine_id, cur_macs, host):
+    """A PC reported under a stable machine_id. If that machine was already tagged (owner/dept/serial/etc.)
+    under an OLD name or an old network card, copy those details onto its CURRENT adapter MAC(s) and set the
+    name to the current hostname - so renaming a PC (Sanju's PC -> FANAIR) keeps all its tag details instead
+    of leaving them orphaned on the old MAC (Rakesh, 15 Dec). Returns True if anything was carried."""
+    machine_id = (machine_id or "").strip()
+    cur_macs = [m for m in (cur_macs or []) if m]
+    if not machine_id or not cur_macs:
+        return False
+    with core.DB_LOCK:
+        tags = tags_of(db)
+        # The richest existing tag for this machine (most filled-in carry fields wins), under any MAC.
+        prior = None
+        prior_score = -1
+        for mac, t in tags.items():
+            if (t.get("machine_id") or "").strip() != machine_id:
+                continue
+            score = sum(1 for f in _CARRY_FIELDS if t.get(f))
+            if score > prior_score:
+                prior, prior_score = t, score
+        changed = False
+        for mac in cur_macs:
+            t = tags.setdefault(mac, {})
+            if (t.get("machine_id") or "") != machine_id:
+                t["machine_id"] = machine_id
+                changed = True
+            if prior is not None and prior is not t:
+                for f in _CARRY_FIELDS:
+                    if prior.get(f) and not t.get(f):
+                        t[f] = prior[f]
+                        changed = True
+            # the current hostname is the live name after a rename
+            if host and t.get("name") != host:
+                t["name"] = host
+                db.setdefault("labels", {})[mac] = host
+                changed = True
+    return changed
 
 
 # search words like "dept:accounts" look only in that field

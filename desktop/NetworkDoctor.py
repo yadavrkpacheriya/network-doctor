@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.80"
+VERSION = "8.81"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -10609,10 +10609,17 @@ class App(tk.Tk):
                 mac = core.norm_mac(str(a.get(key) or ""))
                 if mac and not core.is_bad_mac(mac) and mac not in macs:
                     macs.append(mac)
+        # Carry the PC's tag (owner/dept/serial/purchase...) across a rename or a new network card, keyed on the
+        # agent's stable machine_id, and set the name to the current hostname (Rakesh, 15 Dec: Sanju's PC renamed
+        # to FANAIR but its tag details did not follow). Falls back to the old behaviour when no machine_id.
+        mid = str((data.get("hw") or {}).get("machine_id") or data.get("machine_id") or "")
+        if mid:
+            T.carry_pc_tag(self.db, mid, macs, host)
         for mac in macs:
             t = tags.get(mac, {})
-            T.set_tag(self.db, mac, name=None if t.get("name") else host,
-                      notes=None if t.get("notes") else f"user {user}" if user else None)
+            if not mid:
+                T.set_tag(self.db, mac, name=None if t.get("name") else host)
+            T.set_tag(self.db, mac, notes=None if t.get("notes") else f"user {user}" if user else None)
         links = []
         for a in data.get("adapters") or []:
             if isinstance(a, dict) and str(a.get("status", "")).lower() == "up" and not a.get("wifi"):

@@ -1,3 +1,13 @@
+## Network Doctor 8.81
+
+#### agent version 2.9.19   ·   mobile 1.91.0
+
+### A renamed PC keeps all its tag details
+
+When a PC is renamed (for example Sanju's PC renamed to FANAIR), the app now moves its full tag - owner, department, type, serial number, purchase date and warranty - onto the new name automatically, instead of showing the new name with blank details. It recognises the same physical machine by a stable machine ID that survives a rename or even a new network card, so the details follow the PC wherever its name or card changes. The old name retires on its own as before.
+
+---
+
 ## Network Doctor 8.80
 
 #### agent version 2.9.19   ·   mobile 1.90.0

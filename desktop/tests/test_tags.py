@@ -120,3 +120,30 @@ class UndoFor(_ut.TestCase):
         s = ('/ip firewall mangle add chain=forward comment="ND: X"\n'
              '/ip firewall mangle add chain=forward comment="ND: X"')
         self.assertEqual(T.undo_for(s).count("remove"), 1)
+
+
+def test_carry_pc_tag_follows_rename():
+    """A PC renamed (or given a new network card) keeps its tag details via the stable machine_id."""
+    db = {}
+    T.set_tag(db, "AA:BB:CC:DD:EE:01", name="Sanju", owner="Sanju Kumar", dept="Accounts",
+              serial="SN123", purchase_date="2024-05-10", machine_id="M1")
+    assert T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:01"], "FANAIR") is True
+    t = T.tags_of(db)["AA:BB:CC:DD:EE:01"]
+    assert t["name"] == "FANAIR"
+    assert t["owner"] == "Sanju Kumar" and t["dept"] == "Accounts"
+    assert t["serial"] == "SN123" and t["purchase_date"] == "2024-05-10"
+    # labels (used by the scan engine for the display name) are updated too
+    assert db["labels"]["AA:BB:CC:DD:EE:01"] == "FANAIR"
+
+
+def test_carry_pc_tag_new_network_card():
+    """Rename plus a different adapter MAC: details move to the new MAC, keyed on machine_id."""
+    db = {}
+    T.set_tag(db, "AA:BB:CC:DD:EE:01", name="Sanju", owner="Sanju Kumar", serial="SN123", machine_id="M1")
+    T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:99"], "FANAIR")
+    t = T.tags_of(db)["AA:BB:CC:DD:EE:99"]
+    assert t["name"] == "FANAIR" and t["owner"] == "Sanju Kumar" and t["serial"] == "SN123"
+
+
+def test_carry_pc_tag_safe_without_machine_id():
+    assert T.carry_pc_tag({}, "", ["AA:BB:CC:DD:EE:01"], "X") is False
