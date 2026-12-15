@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.24"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.25"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3478,6 +3478,34 @@ function Send-Details {
         if ($last) { $updates = if (((Get-Date) - $last).TotalDays -le 45) { "current" } else { "behind" } }
     } catch {}
     $prn = (@(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' }) | ForEach-Object { $_.Name }) -join '; '
+    # Recent DOWNLOADS so IT can see if staff downloaded movies / big / risky files (Rakesh, 15 Dec). We list each
+    # user's Downloads folder: the newest files in the last 30 days, with size + a category (video / audio /
+    # archive / installer / document / other). Names and sizes only - never the file contents. Capped so a huge
+    # folder can't bloat the report.
+    $downloads = @()
+    try {
+        $vidExt = '\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|mpg|mpeg|3gp|ts)$'
+        $audExt = '\.(mp3|wav|flac|aac|m4a|wma|ogg)$'
+        $arcExt = '\.(zip|rar|7z|tar|gz|iso)$'
+        $insExt = '\.(exe|msi|apk|bat|cmd|ps1|torrent)$'
+        $docExt = '\.(pdf|docx?|xlsx?|pptx?|csv|txt)$'
+        $since = (Get-Date).AddDays(-30)
+        foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+            $dl = Join-Path $u.FullName 'Downloads'
+            if (-not (Test-Path -LiteralPath $dl)) { continue }
+            foreach ($fobj in @(Get-ChildItem -LiteralPath $dl -File -Recurse -ErrorAction SilentlyContinue |
+                                Where-Object { $_.LastWriteTime -gt $since } |
+                                Sort-Object LastWriteTime -Descending | Select-Object -First 40)) {
+                $n = $fobj.Name.ToLower()
+                $cat = if ($n -match $vidExt) { 'video' } elseif ($n -match $audExt) { 'audio' }
+                       elseif ($n -match $arcExt) { 'archive' } elseif ($n -match $insExt) { 'installer' }
+                       elseif ($n -match $docExt) { 'document' } else { 'other' }
+                $downloads += [pscustomobject]@{ user=$u.Name; name=$fobj.Name; mb=[math]::Round($fobj.Length/1MB,1);
+                    cat=$cat; when=$fobj.LastWriteTime.ToString('yyyy-MM-dd HH:mm') }
+            }
+        }
+        $downloads = @($downloads | Sort-Object { $_.when } -Descending | Select-Object -First 80)
+    } catch {}
     # Per-disk HEALTH for the fleet "Disks to replace" view (Rakesh, 11 Dec: show every PC's real disk health % so
     # worn disks can be replaced in one batch). SSD "health %" = 100 - life-used; an HDD has no wear counter, so its
     # health is Good unless Windows' own SMART says otherwise or it has uncorrected read errors. Read-only.
@@ -3519,7 +3547,7 @@ function Send-Details {
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              encrypted=$encrypted; firewall=$fw; screen_lock=$lock;
              tpm=$tpm; secure_boot=$secureboot; activated=$activated; auto_login=$autologin; updates=$updates;
-             cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
+             cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top; downloads=@($downloads) }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
                last_care=[string]$script:LastCare; agent=$AgentVersion } | ConvertTo-Json -Depth 5

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.95"
+VERSION = "8.96"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2371,6 +2371,8 @@ class App(tk.Tk):
                          command=lambda p=pc: self._livepcs_tag(p))
         menu.add_command(label="Check warranty online (copies serial)",
                          command=lambda p=pc: self._check_warranty(p))
+        menu.add_command(label="See downloaded files (movies / big / risky)",
+                         command=lambda p=pc: self._show_downloads(p))
         menu.add_separator()
         # Update THIS PC's agent automatically (direct push, else drop the setup into its Startup folder so it
         # installs itself at next login) - no command to run on the PC (Rakesh, 15 Dec: no manual cmds).
@@ -2575,6 +2577,78 @@ class App(tk.Tk):
         webbrowser.open(warranty_url(maker, serial))
         self.var_status.set("Opened the %s warranty page - serial %s copied, paste it if the page asks."
                             % (maker or "manufacturer", serial))
+
+    def _pc_downloads(self, pc):
+        """The recent-downloads list the agent reported for this PC (newest first). Empty if its agent is old
+        (pre-2.9.25) or nobody downloaded anything in the last 30 days."""
+        rep = (self.db.get("pc_reports") or {}).get(pc) or {}
+        hw = rep.get("hw") if isinstance(rep.get("hw"), dict) else {}
+        dl = hw.get("downloads")
+        return dl if isinstance(dl, list) else []
+
+    def _show_downloads(self, pc):
+        """Show every file downloaded on this PC in the last 30 days - user, name, category (video/audio/
+        archive/installer/document/other), size and when - so IT can spot movies or big/risky files (Rakesh,
+        15 Dec). Names and sizes only; never file contents. Includes an Excel export."""
+        from tkinter import messagebox
+        rows = self._pc_downloads(pc)
+        if not rows:
+            rep = (self.db.get("pc_reports") or {}).get(pc) or {}
+            has_rep = bool(rep)
+            if has_rep and "downloads" not in (rep.get("hw") or {}):
+                messagebox.showinfo(APP, "%s is still on an older agent that doesn't report downloads yet. It will "
+                                    "self-update within a few minutes (or right-click > 'Update this PC's agent "
+                                    "now'); then open this again." % pc)
+            else:
+                messagebox.showinfo(APP, "No downloads in the last 30 days on %s - nothing in anyone's Downloads "
+                                    "folder, or the PC hasn't reported since its agent updated." % pc)
+            return
+        win = tk.Toplevel(self)
+        win.title("Downloads on %s - last 30 days" % pc)
+        win.configure(bg=nd_theme.TH.BG)
+        win.minsize(760, 420)
+        top = tk.Frame(win, bg=nd_theme.TH.BG); top.pack(fill="x", padx=12, pady=(10, 4))
+        vids = sum(1 for r in rows if r.get("cat") == "video")
+        tk.Label(top, bg=nd_theme.TH.BG, fg=nd_theme.TH.FG, font=("Segoe UI", 11, "bold"),
+                 text="%d downloaded file%s  -  %d video%s"
+                      % (len(rows), "" if len(rows) == 1 else "s", vids, "" if vids == 1 else "s")).pack(side="left")
+        cols = ("when", "user", "cat", "mb", "name")
+        heads = {"when": "When", "user": "User", "cat": "Type", "mb": "Size MB", "name": "File name"}
+        wrap = tk.Frame(win, bg=nd_theme.TH.BG); wrap.pack(fill="both", expand=True, padx=12, pady=6)
+        tv = ttk.Treeview(wrap, columns=cols, show="headings", height=16)
+        for c in cols:
+            tv.heading(c, text=heads[c])
+            tv.column(c, width={"when": 130, "user": 110, "cat": 80, "mb": 80, "name": 360}.get(c, 120),
+                      anchor=("e" if c == "mb" else "w"))
+        tv.tag_configure("video", foreground="#c0392b")      # movies stand out
+        tv.tag_configure("installer", foreground="#b9770e")
+        tv.tag_configure("archive", foreground="#b9770e")
+        for r in rows:
+            cat = str(r.get("cat", ""))
+            tv.insert("", "end", values=(r.get("when", ""), r.get("user", ""), cat, r.get("mb", ""),
+                                         r.get("name", "")), tags=(cat,))
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=tv.yview); tv.configure(yscrollcommand=sb.set)
+        tv.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+        bar = nd_tabs.ButtonBar(win, pad=3, pady=(4, 10))
+        bar.pack(fill="x", padx=12)
+        bar.add("Export to Excel", lambda: self._export_downloads(pc, rows))
+        bar.add("Close", win.destroy)
+
+    def _export_downloads(self, pc, rows):
+        from tkinter import messagebox
+        import os, nd_xlsx
+        path = os.path.join(os.path.expanduser("~"), "Downloads", "downloads-%s.xlsx" % pc)
+        header = ["When", "User", "Type", "Size MB", "File name"]
+        data = [[r.get("when", ""), r.get("user", ""), r.get("cat", ""), r.get("mb", ""), r.get("name", "")]
+                for r in rows]
+
+        def work():
+            nd_xlsx.write(path, header, data, widths=[18, 16, 12, 10, 50], sheet="Downloads")
+            return path
+
+        def done(p):
+            messagebox.showinfo(APP, "Saved %d rows to %s" % (len(rows), p))
+        self._run_bg(work, done=done, busy="Saving downloads list...")
 
     def _copy_serial(self, pc):
         from tkinter import messagebox
@@ -5289,30 +5363,33 @@ class App(tk.Tk):
         # Remote access from outside the office (Rakesh, 9 Dec: "mobile not connecting from outside"). Tailscale
         # gives this PC a fixed 100.x address that works from anywhere and never changes, so the phone saves it
         # once. One button installs + signs in; the status shows the address, which the phone adopts by itself.
-        rm = nd_tabs.section_card(f, "Remote access from anywhere (use the app outside the office)", "#0f766e")
+        # ONE "Remote access" card with the two ways to reach the PC from outside, so they aren't two look-alike
+        # sections (Rakesh, 15 Dec: "remote access from anywhere and without Tailscale look the same - merge them").
+        # Direct (router port-forward) is the recommended, nothing-on-phone way; Tailscale is the fallback for an
+        # office without a fixed public IP.
+        rm = nd_tabs.section_card(f, "Remote access - use the app from outside the office", "#0f766e")
         self.var_remote_info = tk.StringVar(value="checking...")
-        ttk.Button(rm, text="Turn on remote access", command=self._remote_access_setup).pack(side="left")
-        ttk.Label(rm, textvariable=self.var_remote_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
-        ttk.Button(rm, text="How it works", command=self._remote_access_help).pack(side="right")
-        ttk.Label(f, text="This keeps the PC reachable from your phone anywhere - over an encrypted private "
-                          "link, not open to the internet. The phone picks up the address automatically the next "
-                          "time it connects on the office Wi-Fi; after that it works from outside too. The PC "
-                          "must stay on for remote access to work.", foreground="#667085", wraplength=1100,
-                  justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        ttk.Label(rm, text="Recommended - Direct (no Tailscale, nothing on the phone):",
+                  font=("Segoe UI", 9, "bold"), foreground="#0f766e").pack(anchor="w")
+        drbar = nd_tabs.ButtonBar(rm, pady=(2, 2), bg=nd_theme.CARD)
+        drbar.add("Turn on direct remote access", self._direct_remote_setup)
+        drbar.add("Turn off", self._direct_remote_undo)
+        ttk.Label(rm, text="Opens ONE port on your router straight to this PC, so the phone reaches the office from "
+                  "anywhere - no Tailscale, no VPN, nothing to switch on. Safe: the app still needs your phone's "
+                  "saved key, and the router admin/API stay closed. Needs the router login saved below and a fixed "
+                  "public IP.", foreground="#667085", wraplength=1040, justify="left").pack(anchor="w", pady=(0, 6))
+        ttk.Separator(rm, orient="horizontal").pack(fill="x", pady=4)
+        ttk.Label(rm, text="Alternative - Tailscale (for an office without a fixed public IP):",
+                  font=("Segoe UI", 9, "bold"), foreground="#b45309").pack(anchor="w")
+        tsbar = nd_tabs.ButtonBar(rm, pady=(2, 2), bg=nd_theme.CARD)
+        tsbar.add("Turn on remote access (Tailscale)", self._remote_access_setup)
+        tb = ttk.Label(rm, textvariable=self.var_remote_info, font=("Segoe UI", 10, "bold"))
+        tsbar._btns.append(tb)
+        tsbar.add("How it works", self._remote_access_help)
+        ttk.Label(rm, text="Keeps the PC reachable over an encrypted private link (not open to the internet). Use "
+                  "this only if Direct can't be used. The PC must stay on.", foreground="#667085",
+                  wraplength=1040, justify="left").pack(anchor="w", pady=(0, 6))
         self.after(800, self._remote_access_refresh)
-        # Direct remote access WITHOUT Tailscale and with nothing on the phone (Rakesh, 9 Dec: "I need access
-        # without Tailscale as I told you before"). Forwards one router port to this PC; the phone adopts the
-        # public address by itself and connects from anywhere. The app's saved key is still required.
-        dr = nd_tabs.section_card(f, "Remote access without Tailscale (nothing to install on the phone)", "#b45309")
-        ttk.Button(dr, text="Turn on direct remote access", command=self._direct_remote_setup).pack(side="left")
-        ttk.Button(dr, text="Turn off", command=self._direct_remote_undo).pack(side="left", padx=6)
-        ttk.Label(f, text="The simplest way: this opens ONE port on your router straight to this PC, so the phone "
-                          "reaches the office from anywhere with no Tailscale, no VPN and nothing to switch on. It "
-                          "stays safe because the app always requires your phone's saved key - the open port can't "
-                          "be used without it, and the router admin and API stay closed. Needs the router login "
-                          "saved in Setup and a fixed public IP. The phone picks up the address automatically the "
-                          "next time it connects on office Wi-Fi.", foreground="#667085", wraplength=1100,
-                  justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # Direct VPN to the office over the fixed public IP - no Tailscale, no PC (Rakesh, 9 Dec). Sets up an
         # L2TP/IPsec VPN on the router the hacker-safe way and shows the phone connection details once.
         vp = nd_tabs.section_card(f, "Phone VPN - connect from anywhere without the PC (fixed public IP)", "#7c3aed")

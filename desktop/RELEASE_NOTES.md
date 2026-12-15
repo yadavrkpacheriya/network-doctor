@@ -1,3 +1,15 @@
+## Network Doctor 8.96
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### See what staff downloaded, and one clear "Remote access" card
+
+Right-click any PC in the live list and choose **"See downloaded files (movies / big / risky)"** to see every file downloaded on it in the last 30 days - who downloaded it, the type (video / audio / archive / installer / document), its size, and when. Movies and installers stand out in colour so you can spot a staff member pulling down films or large files at a glance. Export the list to Excel with one click. (Only file names and sizes are read - never the contents.) PCs need agent 2.9.25, which installs itself within a few minutes.
+
+Remote access used to show two cards that both said "from anywhere", which was confusing. They are now **one "Remote access" card**: the recommended direct method on top, and Tailscale as the alternative below - same options, no duplication.
+
+---
+
 ## Network Doctor 8.95
 
 #### agent version 2.9.24   ·   mobile 1.91.0
