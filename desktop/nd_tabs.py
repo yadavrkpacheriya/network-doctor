@@ -186,28 +186,30 @@ class ButtonBar:
         if not force and self._w == width:
             return
         self._w = width
+        # Fully clear the grid first, so no phantom row keeps its height from an earlier (narrower) layout - that
+        # phantom height was the blank band between the buttons and the list (Rakesh, 14-15 Dec). grid_propagate(1)
+        # makes the frame shrink to exactly the rows now in use.
+        try:
+            self.frame.grid_propagate(True)
+            total_cols = self.frame.grid_size()[0]
+            total_rows = self.frame.grid_size()[1]
+            for b in self._btns:
+                b.grid_forget()
+            for r in range(total_rows):
+                self.frame.grid_rowconfigure(r, minsize=0, weight=0)
+            for c in range(total_cols):
+                self.frame.grid_columnconfigure(c, minsize=0, weight=0)
+        except Exception:  # noqa: BLE001
+            pass
         row = col = used = 0
-        maxrow = 0
         for b in self._btns:
             w = b.winfo_reqwidth() + self._pad * 2
             if used + w > width and col > 0:
                 row += 1
                 col = used = 0
             b.grid(row=row, column=col, sticky="w", padx=self._pad, pady=2)
-            maxrow = max(maxrow, row)
             col += 1
             used += w
-        # Only the rows actually used may take height - otherwise an earlier wider layout can leave the frame
-        # reserving height for rows that are now empty, which shows as a blank band between the buttons and the
-        # list below (Rakesh, 15 Dec: white space between the menu and the list). Zero every higher row.
-        try:
-            total = self.frame.grid_size()[1]
-            for r in range(maxrow + 1):
-                self.frame.grid_rowconfigure(r, minsize=0, weight=0)
-            for r in range(maxrow + 1, total):
-                self.frame.grid_rowconfigure(r, minsize=0, weight=0)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def section_card(parent, title, color="#475569", pady=(0, 10)):

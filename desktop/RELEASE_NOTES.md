@@ -1,3 +1,13 @@
+## Network Doctor 9.13
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Remove the blank band above the computer list
+
+The toolbar buttons wrap onto a second row when the window is narrow and back to one row when it's wide. When they moved back up, the toolbar kept reserving the taller height, leaving an empty band between the buttons and the computer list that shrank the space for the list. The toolbar now shrinks back to exactly the rows it's actually using, so the list starts right under the buttons and gets the full height.
+
+---
+
 ## Network Doctor 9.12
 
 #### agent version 2.9.30   ·   mobile 1.91.0
