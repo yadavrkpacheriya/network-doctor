@@ -269,13 +269,13 @@ class PcLink {
     throw PcError(reason.isEmpty ? 'PC answered ${r.statusCode}' : reason);
   }
 
-  static Future<Map<String, dynamic>> state(PairedPc pc) async {
+  static Future<Map<String, dynamic>> state(PairedPc pc, {Duration timeout = const Duration(seconds: 20)}) async {
     if (pc.host == 'demo') {
       return Map<String, dynamic>.from(jsonDecode(await rootBundle.loadString('assets/demo_state.json')) as Map);
     }
     try {
       final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data',
-          timeout: const Duration(seconds: 20));
+          timeout: timeout);
       if (r.statusCode != 200) _raiseHttp(r, pc.name);
       final data = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       await _cacheState(pc, data);          // keep the last good view so we can show it when nothing answers

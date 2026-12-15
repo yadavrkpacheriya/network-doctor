@@ -35,8 +35,10 @@ class AboutScreen extends StatelessWidget {
         const SizedBox(height: 12),
         const UpdateCard(),
         const SizedBox(height: 12),
-        const ProCard(),
-        const SizedBox(height: 12),
+        // Pro activation card hidden for now (Rakesh, 15 Dec): ship the free app to the stores first, revisit a paid
+        // tier once downloads grow. Keeping ProCard/ProScreen in the codebase so it can be switched back on later.
+        // const ProCard(),
+        // const SizedBox(height: 12),
         const TelemetryCard(),
         const SizedBox(height: 16),
         const Text('Finds the devices on your Wi-Fi, sorts them into categories, and lets you ping them and open '

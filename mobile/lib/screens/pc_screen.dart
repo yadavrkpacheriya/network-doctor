@@ -270,6 +270,8 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
   Timer? _ka;                  // keep-alive: a cheap /api/hello every 3s so the link never idles out
   bool _slowConnect = false;   // first connect is taking a while - show a hint + Retry instead of a bare spinner
   Timer? _slowTimer;
+  bool _everConnected = false; // becomes true after the first successful /api/state
+  int _firstTries = 0;         // auto-retry counter for the very first connect, so a startup blip self-heals
   TabController? _tabs;        // captured from DefaultTabController so a notification tap can jump to Alerts
   bool _wantAlerts = false;    // a notification was tapped - jump to the Alerts tab once the controller is ready
 
@@ -355,7 +357,12 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
     if (_loading) return;
     _loading = true;
     try {
-      final s = await PcLink.state(widget.pc);
+      // Before the first successful connect, use a short per-address budget so a dead LAN/remote address fails fast
+      // and the fallback (and the auto-retry below) kicks in quickly, instead of the old 20s silent spin that was
+      // the daily "Still connecting..." complaint. After we've connected once, give polls the full budget so a
+      // large /api/state transfer is never mistaken for a disconnect.
+      final s = await PcLink.state(widget.pc,
+          timeout: _everConnected ? const Duration(seconds: 20) : const Duration(seconds: 7));
       // The PC advertises a stable remote address (its Tailscale IP). Adopt it automatically when we have none yet,
       // or when the saved one is an expiring Cloudflare quick-tunnel address - so remote access keeps working
       // without the user pasting a new address each time.
@@ -370,6 +377,8 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
           _err = '';
           _fails = 0;
           _slowConnect = false;
+          _everConnected = true;
+          _firstTries = 0;
         });
       }
     } on PcError catch (e) {
@@ -385,6 +394,16 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
           PcLink.preferRemote(widget.pc, true);
           _loading = false;
           _load();
+          return;
+        }
+        // FIRST-CONNECT AUTO-RETRY (Rakesh, 15 Dec: "Still connecting..." sticks daily). The PC agent may still be
+        // starting, the Wi-Fi may have just reassociated, or the LAN IP may have just changed. Instead of parking on
+        // an error (or an endless spinner) on the very first attempt, retry a few times with a short backoff - most
+        // of these clear within a few seconds and the user never sees a failure.
+        if (!_everConnected && _firstTries < 4) {
+          _firstTries++;
+          _loading = false;
+          Future.delayed(Duration(milliseconds: 800 * _firstTries), () { if (mounted) _load(); });
           return;
         }
         // A single failed poll is usually just a Wi-Fi blip, not a real disconnect. Count consecutive

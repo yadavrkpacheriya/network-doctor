@@ -1,3 +1,17 @@
+## Network Doctor 8.75
+
+#### agent version 2.9.19   ·   mobile 1.87.0
+
+### Phone app: "Still connecting to the PC..." no longer sticks
+
+The first connection to the PC now fails fast (a 7-second budget per address instead of up to 20) and **auto-retries up to 4 times** with a short backoff, so a PC agent that is still starting, a Wi-Fi that just reconnected, or a changed LAN IP clears on its own without the daily stuck spinner. If it still can't connect after the retries, it shows the real reason instead of spinning forever. After the first successful connect, data polls keep the full budget so a large data load is never mistaken for a disconnect.
+
+### Phone app: Pro activation hidden for now
+
+The in-app Pro activation card is hidden while the free app goes to the stores first; it can be switched back on later.
+
+---
+
 ## Network Doctor 8.74
 
 #### agent version 2.9.19   ·   mobile 1.86.0
