@@ -70,6 +70,31 @@ class Assess(unittest.TestCase):
         self.assertFalse(a["win11_capable"])
         self.assertEqual(a["checks"]["cpu_win11"], "fail")
 
+    def test_upgrade_pc_with_low_ram_and_hdd_gets_smooth_use_advice(self):
+        # Win11-capable but 4 GB RAM + HDD -> UPGRADE, plus clear "add RAM / add SSD" advice so it won't hang.
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0", "secure_boot": "on",
+                      "cpu": "Intel Core i5-8250U", "ram_gb": 4, "disks": [{"media": "HDD"}]}, today=TODAY)
+        self.assertEqual(a["verdict"], "UPGRADE")
+        self.assertEqual(a["checks"]["ram_ok"], "fail")
+        self.assertEqual(a["checks"]["ssd_ok"], "fail")
+        self.assertTrue(any("8 GB" in f for f in a["fixes"]))
+        self.assertTrue(any("SSD" in f for f in a["fixes"]))
+        self.assertTrue(a["smooth_fixes"])
+
+    def test_upgrade_pc_with_good_ram_and_ssd_has_no_smooth_warnings(self):
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0", "secure_boot": "on",
+                      "cpu": "Intel Core i5-8250U", "ram_gb": 16, "disks": [{"media": "SSD"}],
+                      "disk_free_gb": 120}, today=TODAY)
+        self.assertEqual(a["verdict"], "UPGRADE")
+        self.assertEqual(a["checks"]["ram_ok"], "pass")
+        self.assertEqual(a["checks"]["ssd_ok"], "pass")
+        self.assertEqual(a["smooth_fixes"], [])
+
+    def test_min_requirements_text_is_present(self):
+        a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631"}, today=TODAY)
+        self.assertIn("TPM 2.0", a["min_requirements"])
+        self.assertIn("8 GB", a["min_requirements"])
+
     def test_cpu_generation_detection(self):
         self.assertEqual(D.cpu_win11_ready("Intel(R) Core(TM) i7-11700")[0], "yes")
         self.assertEqual(D.cpu_win11_ready("Intel(R) Core(TM) i5-7200U")[0], "no")

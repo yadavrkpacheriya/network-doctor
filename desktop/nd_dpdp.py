@@ -192,6 +192,42 @@ def assess(hw, today=None):
     checks["win11_capable"] = ("pass" if win11_capable is True else
                                "fail" if win11_capable is False else "unknown")
 
+    # --- Will it run SMOOTHLY, not just boot? Meeting Microsoft's bare minimum (4 GB RAM, 64 GB disk) makes
+    # Windows 11 install, but a PC with 4 GB and a worn HDD will hang constantly and kill productivity (Rakesh,
+    # 15 Dec). So we also give a practical recommendation: 8 GB+ RAM and an SSD for smooth use. These never change
+    # the DPDP safeguard verdict - they are upgrade advice attached to UPGRADE PCs.
+    ram = None
+    try:
+        ram = float(hw.get("ram_gb") or hw.get("ram_total_gb") or 0)
+    except (TypeError, ValueError):
+        ram = None
+    checks["ram_ok"] = "unknown" if not ram else ("pass" if ram >= 8 else "fail")
+    # SSD vs HDD, from the reported disks (media field) or the disks text.
+    has_ssd = None
+    disks = hw.get("disks")
+    if isinstance(disks, list) and disks:
+        media = " ".join(str((d or {}).get("media", "")).lower() for d in disks if isinstance(d, dict))
+        if "ssd" in media:
+            has_ssd = True
+        elif "hdd" in media and "ssd" not in media:
+            has_ssd = False
+    checks["ssd_ok"] = "unknown" if has_ssd is None else ("pass" if has_ssd else "fail")
+    # free disk space for the upgrade (Win11 needs ~64 GB; keep ~20 GB free to install comfortably)
+    free = None
+    try:
+        free = float(hw.get("disk_free_gb") or 0)
+    except (TypeError, ValueError):
+        free = None
+
+    smooth_fixes = []
+    if checks["ram_ok"] == "fail":
+        smooth_fixes.append("Add RAM to at least 8 GB (it has %g GB) - 4 GB will hang on Windows 11." % ram)
+    if checks["ssd_ok"] == "fail":
+        smooth_fixes.append("Replace the hard disk with an SSD - an HDD makes Windows 11 feel very slow.")
+    if free is not None and 0 < free < 25:        # only when a real low value was reported (0 = not reported)
+        smooth_fixes.append("Free up disk space (only %g GB free) - Windows 11 needs about 64 GB and room to "
+                            "install." % free)
+
     # Verdict:
     #  REPLACE - OS out of security support. If it also lacks TPM 2.0, it probably can't even upgrade to Win11,
     #            so it's a hardware replacement; otherwise it can be upgraded in place.
@@ -218,12 +254,21 @@ def assess(hw, today=None):
             verdict = "UPGRADE"
             fixes.insert(0, "Likely upgradeable to Windows 11 (%s), but turn on TPM 2.0 / Secure Boot in its BIOS "
                             "first, then run the Windows 11 check." % (cpu_text or "CPU looks supported"))
+        # For a PC we're going to UPGRADE, add the RAM/SSD/space advice so it runs SMOOTHLY, not just boots. Put it
+        # right after the upgrade line so whoever reads the plan buys RAM/SSD at the same time (Rakesh, 15 Dec:
+        # upgrading Windows without RAM + storage makes the PC hang and kills productivity).
+        if verdict == "UPGRADE" and smooth_fixes:
+            for sf in reversed(smooth_fixes):
+                fixes.insert(1, "For smooth use: " + sf)
     elif safeguard_fail:
         verdict = "FIX"
     else:
         verdict = "OK"
+    # Microsoft Windows 11 minimum requirements, for reference in the UI / export.
+    min_req = "Windows 11 minimum: 64-bit CPU (Intel 8th-gen or AMD Ryzen 2000+), 4 GB RAM, 64 GB storage, TPM 2.0, Secure Boot. For smooth use: 8 GB+ RAM and an SSD."
     return {"verdict": verdict, "checks": checks, "reasons": reasons, "fixes": fixes, "os_text": text,
-            "win11_capable": win11_capable, "cpu_win11_text": cpu_text}
+            "win11_capable": win11_capable, "cpu_win11_text": cpu_text, "smooth_fixes": smooth_fixes,
+            "min_requirements": min_req}
 
 
 def summary(assessments):

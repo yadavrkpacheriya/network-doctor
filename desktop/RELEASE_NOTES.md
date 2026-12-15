@@ -1,3 +1,13 @@
+## Network Doctor 9.07
+
+#### agent version 2.9.29   ·   mobile 1.91.0
+
+### Upgrade advice that keeps PCs fast - RAM and SSD, not just "it boots"
+
+Passing Windows 11's bare minimum isn't enough: a PC with 4 GB RAM and an old hard disk will hang constantly after upgrading, and productivity drops to zero. So the DPDP check now also looks at **RAM** and **disk type** and, for every PC marked **UPGRADE**, adds plain advice - "add RAM to at least 8 GB", "replace the hard disk with an SSD", "free up disk space" - so you buy the right parts at the same time as the upgrade. Two new columns show **RAM 8GB+** and **SSD** at a glance, and the window states the Windows 11 minimum requirements alongside the "for smooth use" recommendation (8 GB+ RAM and an SSD). A PC that already has enough RAM and an SSD gets a clean UPGRADE with no extra warnings.
+
+---
+
 ## Network Doctor 9.06
 
 #### agent version 2.9.29   ·   mobile 1.91.0
