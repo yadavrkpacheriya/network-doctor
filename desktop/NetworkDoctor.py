@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.81"
+VERSION = "8.82"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -606,11 +606,12 @@ class App(tk.Tk):
         self._rec_last = {}
         self._dns_poll_t = 0
         self.devices, self.issues, self.checks = [], [], []
-        self.gw, self.lip = core.detect_network()
-        try:
-            self.net = NT.scan_network_for(self.lip, NT.local_prefix(self.lip))
-        except Exception:
-            self.net = str(ipaddress.ip_network(f"{self.lip}/24", strict=False))
+        # Detecting the real network runs "route print" (a subprocess that can take seconds when the PC is busy),
+        # which used to block BEFORE the window drew - the app showed a blank white screen and felt like it would
+        # not open (Rakesh, 15 Dec). Start with safe defaults so the UI paints instantly; _detect_network_bg()
+        # fills in the real gateway/IP a moment later and updates the Scan box.
+        self.gw, self.lip = None, "192.168.0.1"
+        self.net = "192.168.0.0/24"
         self.threat = M.ThreatIntel()
         self.orgs = M.OrgLookup()
         self.mon = None
@@ -631,6 +632,11 @@ class App(tk.Tk):
         self.alive = True
         self.report_callback_exception = self._ui_error
         self._build()
+        try:
+            self.update_idletasks()      # paint the real UI immediately instead of a blank white window
+        except Exception:  # noqa: BLE001
+            pass
+        self.after(10, self._detect_network_bg)   # find the real gateway/IP off the first paint
         self.after(100, self._poll)
         self.after(2000, self._tick)
         threading.Thread(target=self._bg_load, daemon=True).start()
@@ -652,6 +658,31 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close_button)
         if "--minimized" in sys.argv:  # started automatically at login
             self.after(600, self.iconify)
+
+    def _detect_network_bg(self):
+        """Find the real gateway / local IP off the main thread (route print can take seconds when the PC is
+        busy) and update the Scan box once known, so the window opens instantly instead of waiting on it."""
+        def work():
+            try:
+                gw, lip = core.detect_network()
+                net = NT.scan_network_for(lip, NT.local_prefix(lip))
+            except Exception:  # noqa: BLE001
+                try:
+                    net = str(ipaddress.ip_network(f"{lip}/24", strict=False))
+                except Exception:  # noqa: BLE001
+                    gw, lip, net = None, "192.168.0.1", "192.168.0.0/24"
+            self.q.put(("netdetect", (gw, lip, net)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_netdetect(self, data):
+        gw, lip, net = data
+        self.gw, self.lip, self.net = gw, lip, net
+        try:
+            if not (self._settings().get("scan_nets") or "").strip():
+                self.var_net.set(net)
+            self.var_status.set(f"This PC {lip}, gateway {gw}. Press Scan.")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _ui_error(self, exc, val, tb):
         """Tk prints a failed button/timer callback to stderr - which goes nowhere in a windowed program, so a
@@ -722,7 +753,8 @@ class App(tk.Tk):
         bar.pack(fill="x")
         self.pb = ttk.Progressbar(bar, maximum=100)
         self.pb.pack(fill="x", side="left", expand=True)
-        self.var_status = tk.StringVar(value=f"This PC {self.lip}, gateway {self.gw}. Press Scan.")
+        self.var_status = tk.StringVar(value="Finding your network..." if self.gw is None
+                                        else f"This PC {self.lip}, gateway {self.gw}. Press Scan.")
         ttk.Label(bar, textvariable=self.var_status, width=60, style="CardMuted.TLabel").pack(side="left", padx=12)
         self.var_sum = tk.StringVar(value="")
         ttk.Label(head, textvariable=self.var_sum, padding=(12, 2, 12, 10), style="CardHead.TLabel").pack(fill="x")
@@ -1628,29 +1660,25 @@ class App(tk.Tk):
         self._page_header(f, "livepcs", "All computers - live status, full details, issues and fixes")
         # Toolbar: one PRIMARY action + tidy grouped secondaries, instead of 9 equal buttons in a row that was hard
         # to scan (Rakesh, 12 Dec: compact, categorized, glanceable). Rare actions move into a "More" menu.
-        top = ttk.Frame(f, padding=(0, 6))
-        top.pack(fill="x")
+        top = tk.Frame(f, bg=nd_theme.PANEL)
+        top.pack(fill="x", pady=(6, 0))
         # the count sits on the RIGHT, bold, so the fleet status reads at a glance
         self.livepcs_count = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.livepcs_count, style="CardHead.TLabel").pack(side="right", padx=(10, 2))
         ttk.Button(top, text="↻", width=3, command=lambda: self._livepcs_refresh(clicked=True)).pack(side="right")
-        # primary: the one button that does the most
-        ttk.Button(top, text="Fix everything + update agents", style="Big.TButton",
-                   command=self._livepcs_fix_everything).pack(side="left")
-        # group: scanning
-        ttk.Button(top, text="Quick scan",
-                   command=lambda: self._livepcs_scan_all("quickscan")).pack(side="left", padx=(12, 4))
-        ttk.Button(top, text="Deep scan + clean",
-                   command=lambda: self._livepcs_scan_all("fullscan")).pack(side="left", padx=(0, 4))
-        ttk.Button(top, text="Deleted / quarantined",
-                   command=self._scan_actions_window).pack(side="left", padx=(0, 4))
-        ttk.Button(top, text="Diagnose all agents",
-                   command=self._fleet_diag_window).pack(side="left", padx=(0, 4))
-        # group: view
-        ttk.Button(top, text="Disk health",
-                   command=self._disk_health_window).pack(side="left", padx=(8, 4))
+        # the action buttons sit on the left in a WRAPPING bar, so none is clipped on a narrow window ("Disk health"
+        # was showing as "Disl") - they drop to a second row instead (Rakesh, 15 Dec).
+        barwrap = tk.Frame(top, bg=nd_theme.PANEL)
+        barwrap.pack(side="left", fill="x", expand=True)
+        bar = nd_tabs.ButtonBar(barwrap, pady=(0, 0))
+        bar.add("Fix everything + update agents", self._livepcs_fix_everything, style="Big.TButton")
+        bar.add("Quick scan", lambda: self._livepcs_scan_all("quickscan"))
+        bar.add("Deep scan + clean", lambda: self._livepcs_scan_all("fullscan"))
+        bar.add("Deleted / quarantined", self._scan_actions_window)
+        bar.add("Diagnose all agents", self._fleet_diag_window)
+        bar.add("Disk health", self._disk_health_window)
         # everything else (less frequent) in a compact menu
-        mb = ttk.Menubutton(top, text="More  ▾")
+        mb = ttk.Menubutton(bar.frame, text="More  ▾")
         mm = tk.Menu(mb, tearoff=0)
         mm.add_command(label="Update agents only", command=self._livepcs_update_all)
         mm.add_command(label="Fix stale / old-agent PCs (one-click command)...", command=self._stale_fix_command)
@@ -1659,7 +1687,7 @@ class App(tk.Tk):
         mm.add_separator()
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
-        mb.pack(side="left", padx=(4, 0))
+        bar._btns.append(mb)        # include the More menu in the wrap flow
         # FULL-HEIGHT inventory table - the whole system picture in one view, no half-hidden panel below (Rakesh,
         # 12 Dec). Click a PC name to open its full window (issues, fixes, usage charts); the list stays full-screen
         # and scrolls smoothly. Columns: live load (CPU/RAM/Disk), total RAM & disk, disk health, ethernet, agent,
@@ -3784,15 +3812,13 @@ class App(tk.Tk):
         self._page_header(f, key, title)
         if intro:
             ttk.Label(f, text=intro, foreground="#667085", wraplength=1100, justify="left").pack(anchor="w")
-        act = ttk.Frame(f, padding=(0, 6))
-        act.pack(fill="x")
-        ttk.Button(act, text="Tag (name, dept, owner)...", command=lambda k=key: self._cat_tag(k)).pack(
-            side="left", padx=3)
+        # A wrapping button bar so the right-most actions are never clipped on a narrow window (Rakesh, 15 Dec).
+        bar = nd_tabs.ButtonBar(f)
+        bar.add("Tag (name, dept, owner)...", lambda k=key: self._cat_tag(k))
         for txt, cmd in actions:
-            ttk.Button(act, text=txt, command=cmd).pack(side="left", padx=3)
-        ttk.Button(act, text="Open selected in browser", command=lambda k=key: self._cat_open_web(k)).pack(
-            side="left", padx=3)
-        ttk.Button(act, text="Refresh", command=lambda k=key: self._fill_category(k)).pack(side="left", padx=3)
+            bar.add(txt, cmd)
+        bar.add("Open selected in browser", lambda k=key: self._cat_open_web(k))
+        bar.add("Refresh", lambda k=key: self._fill_category(k))
         tv = make_tree(f, ("ip", "mac", "vendor", "kind", "status", "notes"),
                        ("IP", "MAC address", "Vendor", "Kind", "Status", "Notes"),
                        (120, 150, 180, 120, 100, 260), first=("Name", 230), selectmode="extended", sr=True)
@@ -6971,6 +6997,8 @@ class App(tk.Tk):
                     self._on_update_info(*msg[1:])
                 elif k in ("upd_prog", "upd_err", "upd_ready"):
                     self._on_update_msg(msg)
+                elif k == "netdetect":
+                    self._apply_netdetect(msg[1])
                 elif k == "remote_scan":
                     self.start_scan()
                 elif k == "done":
@@ -12740,7 +12768,80 @@ def selftest(app, out_dir):
     os._exit(1 if errors else 0)
 
 
+def _focus_existing_window():
+    """Bring the already-running Network Doctor window to the front (Windows), so a second click just shows it."""
+    if not core.IS_WIN:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        EnumWindows = user32.EnumWindows
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        found = []
+
+        def _cb(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            n = user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value.startswith(APP):          # "Network Doctor ..."
+                found.append(hwnd)
+                return False
+            return True
+        EnumWindows(EnumWindowsProc(_cb), 0)
+        if found:
+            hwnd = found[0]
+            user32.ShowWindow(hwnd, 9)             # SW_RESTORE (un-minimise)
+            user32.SetForegroundWindow(hwnd)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _single_instance():
+    """Return True if this is the only instance; if another is already running, focus it and return False.
+    Stops a slow first launch from being clicked 2-3 times into several copies (Rakesh, 15 Dec). An
+    updater/admin relaunch legitimately overlaps the closing old copy, so it is allowed through."""
+    if any(a in sys.argv for a in ("--updated-from", "--update-failed", "--relaunch", "--selftest")):
+        return True
+    if core.IS_WIN:
+        try:
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # A global named mutex: created once; a second launch finds it already there (ERROR_ALREADY_EXISTS=183).
+            h = kernel32.CreateMutexW(None, False, "Global\\NetworkDoctorSingleInstance")
+            err = ctypes.get_last_error()
+            if not h:
+                return True                        # could not create the guard - never block startup
+            if err == 183:                         # ERROR_ALREADY_EXISTS
+                _focus_existing_window()
+                return False
+            globals()["_ND_MUTEX"] = h             # keep a reference so the mutex lives for the whole process
+            return True
+        except Exception:  # noqa: BLE001
+            return True                            # never block startup if the guard itself fails
+    # non-Windows: a simple PID lock file
+    try:
+        lock = os.path.join(core.DATA_DIR, "nd.lock")
+        os.makedirs(core.DATA_DIR, exist_ok=True)
+        if os.path.exists(lock):
+            try:
+                pid = int(open(lock).read().strip() or "0")
+                os.kill(pid, 0)                    # raises if that PID is gone
+                return False
+            except (ValueError, ProcessLookupError, PermissionError):
+                pass
+        with open(lock, "w") as f:
+            f.write(str(os.getpid()))
+        return True
+    except Exception:  # noqa: BLE001
+        return True
+
+
 if __name__ == "__main__":
+    if not _single_instance():
+        sys.exit(0)                                # another copy is already running - it was brought to front
     _app = App()
     if "--selftest" in sys.argv:
         _app.after(4000, lambda: selftest(_app, sys.argv[sys.argv.index("--selftest") + 1]

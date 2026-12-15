@@ -1,3 +1,17 @@
+## Network Doctor 8.82
+
+#### agent version 2.9.19   ·   mobile 1.91.0
+
+### Opens faster, no more blank screen or double windows
+
+The app now shows its full window immediately instead of a blank white screen while it starts - finding your network (which could take a few seconds when the PC was busy) now happens in the background after the window is already up. Clicking the icon again while it is still opening no longer launches a second or third copy: if Network Doctor is already running, the existing window is brought to the front instead.
+
+### Menu names and buttons no longer get cut off
+
+The tab names across the top (Home, Cameras, Computers, Setup...) and the action buttons on each page now wrap onto a second row when the window is narrow, so names like "Disk health" and "Cameras NOT recorded on any NVR" are shown in full instead of being clipped at the edge.
+
+---
+
 ## Network Doctor 8.81
 
 #### agent version 2.9.19   ·   mobile 1.91.0

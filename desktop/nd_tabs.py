@@ -157,6 +157,46 @@ def layout_problems(page):
     return out
 
 
+class ButtonBar:
+    """A row of action buttons that WRAPS onto more rows when the window is too narrow, so the right-most
+    buttons are never clipped (Rakesh, 15 Dec: "Cameras NOT recor..." cut off). Use: bar = ButtonBar(parent);
+    bar.add(text, command); it lays itself out and reflows on resize."""
+
+    def __init__(self, parent, pad=3, pady=(6, 6)):
+        import tkinter as _tk
+        from tkinter import ttk as _ttk
+        self._ttk = _ttk
+        self.frame = _tk.Frame(parent, bg=TH.PANEL)
+        self.frame.pack(fill="x", pady=pady)
+        self._pad = pad
+        self._btns = []
+        self._w = -1
+        self.frame.bind("<Configure>", self._reflow)
+
+    def add(self, text, command, **kw):
+        b = self._ttk.Button(self.frame, text=text, command=command, **kw)
+        self._btns.append(b)
+        self.frame.after(1, lambda: self._reflow(force=True))
+        return b
+
+    def _reflow(self, _event=None, force=False):
+        width = self.frame.winfo_width()
+        if width <= 1 or not self._btns:
+            return
+        if not force and self._w == width:
+            return
+        self._w = width
+        row = col = used = 0
+        for b in self._btns:
+            w = b.winfo_reqwidth() + self._pad * 2
+            if used + w > width and col > 0:
+                row += 1
+                col = used = 0
+            b.grid(row=row, column=col, sticky="w", padx=self._pad, pady=2)
+            col += 1
+            used += w
+
+
 def section_card(parent, title, color="#475569", pady=(0, 10)):
     """A titled section with a small COLOURED header bar, so a page of settings is easy to scan instead of a
     wall of same-looking boxes. Returns the body frame - pack the controls into it."""
@@ -3617,6 +3657,27 @@ class SectionNav:
             col += 1
             used += w
 
+    def _reflow_sub(self, _event=None):
+        """Wrap the sub-tab cells onto as many rows as needed so no tab name is clipped on a narrow window."""
+        cells = getattr(self, "_sub_cells", None)
+        if not cells:
+            return
+        width = self.sub.winfo_width()
+        if width <= 1:
+            return
+        if getattr(self, "_reflow_sub_w", -1) == width:
+            return                                  # same width - avoid a Configure feedback loop
+        self._reflow_sub_w = width
+        row = col = used = 0
+        for _key, cell in cells:
+            w = cell.winfo_reqwidth() + 2
+            if used + w > width and col > 0:
+                row += 1
+                col = used = 0
+            cell.grid(row=row, column=col, sticky="w", padx=0, pady=0)
+            col += 1
+            used += w
+
     def section(self, key):
         return next(s for s in SECTIONS if s[0] == key)
 
@@ -3699,10 +3760,10 @@ class SectionNav:
             for w in self.sub.winfo_children():
                 w.destroy()
             self.sub_btn, self.sub_mark = {}, {}
+            self._sub_cells = []                     # (key, cell) in order, for wrapping onto 2+ rows when narrow
             self.sub.configure(bg=TH.PANEL)
             for p, _t in self.visible_subs(sec):
                 cell = tk.Frame(self.sub, bg=TH.PANEL)
-                cell.pack(side="left")
                 b = tk.Label(cell, text=self.labels[p], font=(self.fam, 10), bg=TH.PANEL, fg=TH.MUTED,
                              padx=12, pady=6, cursor="hand2")
                 b.pack(fill="x")
@@ -3712,6 +3773,12 @@ class SectionNav:
                     w.bind("<Button-1>", lambda e, k=p: self.select(k))
                 self.sub_btn[p] = b
                 self.sub_mark[p] = mark
+                self._sub_cells.append((p, cell))
+            # Lay the sub-tabs out with grid so they WRAP to a second row when the window is too narrow, instead of
+            # the right-most tab names being clipped off the window edge (Rakesh, 15 Dec).
+            self.sub.bind("<Configure>", self._reflow_sub)
+            self._reflow_sub_w = -1
+            self.sub.after(1, self._reflow_sub)
             self.cur_sec = sec
         for p, b in self.sub_btn.items():
             on = p == key
