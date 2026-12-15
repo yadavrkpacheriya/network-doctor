@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.79"
+VERSION = "8.80"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8544,14 +8544,32 @@ class App(tk.Tk):
                 # MACs that already have a STATIC lease - don't touch them again
                 static_macs = {(l.get("mac-address") or "").upper()
                                for l in leases if str(l.get("dynamic")).lower() in ("false", "no", "")}
+                known_bind = {}
+                with core.DB_LOCK:
+                    for m, v in (self.db.get("bindings") or {}).items():
+                        if isinstance(v, dict) and v.get("ip"):
+                            known_bind[m.upper()] = v["ip"]
                 for d in list(self.devices):
-                    if not d.get("online"):
-                        continue
                     cat = d.get("category") or ""
                     if cat not in core.FIXED_MAC_CATS:          # only permanent infrastructure, never PCs/phones
                         continue
                     mac = (d.get("mac") or "").upper()
                     ip = d.get("ip") or ""
+                    # An OFFLINE permanent device (e.g. a camera that moved off .28) was previously skipped, so it
+                    # never got pinned and kept drifting to a new IP. Reserve it at its last-known IP instead, so it
+                    # comes back to the same address every time (Rakesh, 15 Dec). Only when we have a stable MAC and a
+                    # remembered IP that nothing else is using right now.
+                    if not d.get("online"):
+                        if not mac or core.is_random_mac(mac):
+                            continue
+                        last = known_bind.get(mac) or ip
+                        if not last:
+                            continue
+                        if any(o.get("online") and (o.get("ip") == last) and (o.get("mac") or "").upper() != mac
+                               for o in self.devices):
+                            skipped += 1                        # another device holds that IP now - don't fight it
+                            continue
+                        ip = last
                     if not mac or not ip:
                         continue
                     if core.is_random_mac(mac):                 # a rotating private MAC can't be pinned

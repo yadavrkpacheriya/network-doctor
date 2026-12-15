@@ -1,3 +1,13 @@
+## Network Doctor 8.80
+
+#### agent version 2.9.19   ·   mobile 1.90.0
+
+### Cameras that keep changing IP are now pinned even while offline
+
+The auto-reserve ("pin permanent devices to a fixed IP") used to skip any device that was offline at that moment, so a camera that had gone offline or moved (like the one on .28) never got a reservation and kept drifting to a new address. It now reserves an offline camera, NVR, switch or printer at its last-known IP too - as long as it has a stable MAC and nothing else is using that address - so it comes back to the same IP every time and the saved login keeps working. Randomised-MAC and manually-fixed devices are still left alone.
+
+---
+
 ## Network Doctor 8.79
 
 #### agent version 2.9.19   ·   mobile 1.90.0
