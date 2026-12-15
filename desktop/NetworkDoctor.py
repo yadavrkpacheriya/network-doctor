@@ -570,6 +570,12 @@ class App(tk.Tk):
         self.title(f"{APP} {VERSION}")
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{min(1360, sw - 40)}x{min(820, sh - 80)}+10+10")
+        # A sensible floor so the window can't be shrunk small enough to push content and buttons out of reach
+        # with no scrollbar (Rakesh, 15 Dec). Kept below small-laptop width so it still fits a 1366x768 screen.
+        try:
+            self.minsize(min(1040, sw - 40), min(620, sh - 80))
+        except Exception:  # noqa: BLE001
+            pass
         if core.IS_WIN:
             if sw < 1400:
                 try:
