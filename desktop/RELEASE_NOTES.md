@@ -1,3 +1,13 @@
+## Network Doctor 8.89
+
+#### agent version 2.9.21   ·   mobile 1.91.0
+
+### The app stays responsive while fixing PCs
+
+The fix-progress bar was reading every PC's report files on the main screen every few seconds, which made the app say "Not Responding" while a fix ran - you couldn't open screenshots or move around. That reading now happens quietly in the background, so the progress bar keeps updating while the rest of the app stays fully usable. "Fix everything" also no longer pauses the window while it works out which PCs to fix.
+
+---
+
 ## Network Doctor 8.88
 
 #### agent version 2.9.21   ·   mobile 1.91.0

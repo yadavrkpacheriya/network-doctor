@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.88"
+VERSION = "8.89"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -686,7 +686,7 @@ class App(tk.Tk):
         then runs back on the UI thread to show the outcome. While it runs, a short busy line is shown. The user
         can keep scrolling, switch menus and use everything else meanwhile."""
         sv = status_var or getattr(self, "var_status", None)
-        if sv is not None:
+        if sv is not None and busy:                  # empty busy => silent (e.g. the repeating fix-progress poll)
             try:
                 sv.set(busy)
             except Exception:  # noqa: BLE001
@@ -702,7 +702,7 @@ class App(tk.Tk):
 
             def finish():
                 if err is not None:
-                    if sv is not None:
+                    if sv is not None and busy:          # stay silent for background polls (busy="")
                         try:
                             sv.set("Could not finish: %s" % err)
                         except Exception:  # noqa: BLE001
@@ -3671,17 +3671,30 @@ class App(tk.Tk):
         self._fix_tick()
 
     def _fix_tick(self):
-        """Update the fix-progress bar: a PC is 'done' once its newest report is newer than when the fix was
-        queued. Clears itself when all are done; flags any that did not report back in ~6 min (possible hang)."""
+        """Update the fix-progress bar. The disk read (newest_report_times scans every report file, which with
+        many PCs + thousands of screenshots is slow) runs OFF the UI thread so the window never freezes while a
+        fix is in progress (Rakesh, 15 Dec: progress bar shows but app is Not Responding). The UI is only touched
+        in the callback _fix_apply()."""
+        watch = getattr(self, "_fix_watch", None)
+        if not watch:
+            return
+        keys = list(watch.keys())
+
+        def work():
+            try:
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                return EP.newest_report_times(folder, keys)
+            except Exception:  # noqa: BLE001
+                return {}
+        self._run_bg(work, done=self._fix_apply, busy="")   # silent: the progress bar already shows state
+
+    def _fix_apply(self, newest):
+        """Runs on the UI thread with the freshly-read report times - fast, no disk work here."""
         import time as _t
         watch = getattr(self, "_fix_watch", None)
         if not watch:
             return
-        try:
-            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
-            newest = EP.newest_report_times(folder, list(watch.keys()))
-        except Exception:  # noqa: BLE001
-            newest = {}
+        newest = newest or {}
         now = _t.time()
         done, pending, stuck = 0, [], []
         for pc, (queued, _label) in list(watch.items()):
@@ -3693,19 +3706,17 @@ class App(tk.Tk):
             else:
                 pending.append(pc)
         total = max(1, getattr(self, "_fix_total", len(watch)))
-        pct = int(100 * done / total)
         try:
-            self.fix_pb["value"] = pct
+            self.fix_pb["value"] = int(100 * done / total)
         except Exception:  # noqa: BLE001
             pass
         elapsed = now - getattr(self, "_fix_watch_started", now)
         if pending:
-            # rough estimate: agents apply within ~2 min; show remaining based on how long it's taken so far
             eta = max(1, int((2 * 60 - min(elapsed, 110)) / 60) + 1)
             self.fix_prog_var.set("Fixing %d PCs:  %d done, %d in progress%s  -  about %d min left"
                                   % (total, done, len(pending),
                                      (", %d need a closer look" % len(stuck)) if stuck else "", eta))
-            self.after(4000, self._fix_tick)
+            self.after(5000, self._fix_tick)        # schedule the NEXT off-thread read; UI stays free meanwhile
         elif stuck and done + len(stuck) >= total:
             self.fix_pb["value"] = 100
             self.fix_prog_var.set("Fixed %d of %d. %d did not report back (may be off, slow, or need a restart): %s"
@@ -3716,8 +3727,9 @@ class App(tk.Tk):
             self.fix_prog_var.set("Done - fixed %d PC(s). The list refreshes as each re-checks itself." % done)
             self._fix_watch = {}
             self.after(8000, lambda: self._fixprog.pack_forget())
+        # _livepcs_refresh already does its heavy read off the UI thread and is self-guarded, so it is safe here.
         try:
-            self._livepcs_refresh()                  # pull the freshest findings so fixed PCs leave the red list
+            self._livepcs_refresh()
         except Exception:  # noqa: BLE001
             pass
 
@@ -3834,48 +3846,42 @@ class App(tk.Tk):
         clears the old agent's false-positive warnings). The fixes reach even PCs the admin share can't, because
         they travel over the same LAN channel the agents already use to report."""
         from tkinter import messagebox
-        # Be honest about what this can actually do on THIS fleet. The 'fix-now' self-fix and the HTTP self-update
-        # only work on agents 2.3.2+; agents still on 2.3.0 have neither (confirmed: no want-reading, no HTTP
-        # update), and the admin-share push fails on standalone PCs. So count both groups and tell the user the
-        # truth instead of silently doing nothing (Rakesh, 3 Dec: "I clicked fix many times but nothing fixed").
-        try:
-            rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
-        except Exception:  # noqa: BLE001
-            rows = []
-        old = [r for r in rows if r.get("agent_old")]
-        modern = [r for r in rows if not r.get("agent_old") and r.get("agent")]
-        msg = ("Fix everything + update agents\n\n"
-               "%d PC(s) on the current agent will run EVERY safe fix within ~2 minutes "
-               "(free CPU/RAM, clean & check disk, fix slow/hang, security hardening, blue-screen repair, "
-               "System Protection on, Windows Update on, agent repaired).\n\n" % len(modern))
-        if old:
-            msg += ("%d PC(s) are still on the OLD agent (2.3.0). Those cannot receive this fix or update "
-                    "themselves - Windows blocks it on standalone PCs. They need the one-time installer run once "
-                    "(UPDATE-Network-Doctor.cmd), after which they self-fix and self-update like the rest.\n\n"
-                    % len(old))
-        msg += "Continue with the PCs that can be fixed now?"
-        if not messagebox.askyesno(APP, msg):
-            return
-        # Queue the full fix for ALL PCs - reaches every 2.3.2+ agent over the LAN. (2.3.0 agents ignore it.)
-        # 2.4.0: this is now the comprehensive fix-all (CPU/RAM, disk, slow, security, blue-screen), not just the
-        # old fix-now self-heal. Agents older than 2.4.0 that don't know fix-all simply ignore it; the follow-up
-        # update push below brings them current so the next click reaches them.
-        self.queue_agent_want("ALL", "fix-all", True)
-        self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) need the "
-                                "one-time installer." % (len(modern), len(old)), "Agent")
-        # Live progress bar over exactly the PCs that CAN apply it (current-agent ones) - not the old ones that
-        # ignore the job, so the bar doesn't wait forever on them (Rakesh, 15 Dec).
-        try:
-            self._fix_track([r.get("pc") for r in modern], "Fix everything")
-        except Exception:  # noqa: BLE001
-            pass
-        if old:
-            self.livepcs_count.set("%d old PC(s) need the one-time installer (UPDATE-Network-Doctor.cmd)."
-                                   % len(old))
-        else:
+        # Read the PC list OFF the UI thread (live_pcs scans every report file - slow with many PCs + screenshots,
+        # and used to freeze the app before the confirm dialog). Everything heavy here runs in the background;
+        # the UI stays usable throughout (Rakesh, 15 Dec: app Not Responding while fixing).
+        def work():
+            try:
+                return EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+            except Exception:  # noqa: BLE001
+                return []
+
+        def after_read(rows):
+            old = [r for r in (rows or []) if r.get("agent_old")]
+            modern = [r for r in (rows or []) if not r.get("agent_old") and r.get("agent")]
+            msg = ("Fix everything + update agents\n\n"
+                   "%d PC(s) on the current agent will run EVERY safe fix within ~2 minutes "
+                   "(free CPU/RAM, clean & check disk, fix slow/hang, security hardening, blue-screen repair, "
+                   "System Protection on, Windows Update on, agent repaired).\n\n" % len(modern))
+            if old:
+                msg += ("%d PC(s) are still on an OLD agent. The app will set them up to install the current agent "
+                        "by themselves at their next login - nothing to run on them.\n\n" % len(old))
+            msg += "Continue?"
+            if not messagebox.askyesno(APP, msg):
+                return
+            # Queue the full fix for all current-agent PCs (reaches every 2.3.2+ agent over the LAN).
+            self.queue_agent_want("ALL", "fix-all", True)
+            self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) will be set "
+                            "up to self-install." % (len(modern), len(old)), "Agent")
+            try:
+                self._fix_track([r.get("pc") for r in modern], "Fix everything")
+            except Exception:  # noqa: BLE001
+                pass
             self.livepcs_count.set("")
-        # Then try the agent push for any PC that CAN take it over the share (skips known-dead shares).
-        self._livepcs_update_all(_from_fix_all=True)
+            # Push / set up the agent on every PC that needs it - runs off the UI thread itself.
+            self._livepcs_update_all(_from_fix_all=True)
+
+        self.var_status.set("Checking which PCs can be fixed... (you can keep using the app)")
+        self._run_bg(work, done=after_read)
 
     def _mac_for_pc(self, ip, name=None):
         """Best MAC we know for a PC, so we can Wake-on-LAN it. Looks in the scanned devices (by IP, then name),

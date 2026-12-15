@@ -682,13 +682,14 @@ class FixEverythingTellsTheTruthOnOldAgents(unittest.TestCase):
     """Rakesh, 3 Dec: 'I clicked fix many times but nothing fixed'. On a fleet of 2.3.0 agents the button can't
     do anything (no want-reading, no HTTP self-update, dead admin share). It must say so, not silently no-op."""
 
-    def test_button_counts_old_vs_current_and_names_the_installer(self):
+    def test_button_counts_old_vs_current_and_sets_up_self_install(self):
         src = open("NetworkDoctor.py", encoding="utf-8").read()
         i = src.index("def _livepcs_fix_everything")
-        block = src[i:i + 2600]
+        block = src[i:src.index("def _mac_for_pc")]
         self.assertIn("agent_old", block)                     # it distinguishes old agents
-        self.assertIn("UPDATE-Network-Doctor.cmd", block)     # points them to the one-time installer
-        self.assertIn("cannot receive this fix", block)       # honest about what won't happen
+        # old PCs are now set up to install the current agent by themselves - no command to run on them
+        self.assertIn("install the current agent", block)
+        self.assertIn("nothing to run on them", block)
 
 
 class UpdateAllPermanentFix(unittest.TestCase):
