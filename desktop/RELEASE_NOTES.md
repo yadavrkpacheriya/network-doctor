@@ -1,3 +1,13 @@
+## Network Doctor 9.16
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### The device CSV export now includes CPU, RAM, Windows & DPDP
+
+The "Export devices (Excel CSV)" button gave only the network details (name, IP, MAC, category) - not each PC's hardware. It now also adds, for every reporting PC, the **CPU, RAM, Windows version, disk size, disk list, firmware/BIOS, and the DPDP verdict (OK/FIX/UPGRADE/REPLACE) with the reason and next step** - all in the one file. Devices that aren't reporting PCs (cameras, phones) just leave those columns blank. So a single export now has both the network view and the compliance/hardware view together.
+
+---
+
 ## Network Doctor 9.15
 
 #### agent version 2.9.30   ·   mobile 1.91.0

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.15"
+VERSION = "9.16"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8670,12 +8670,46 @@ class App(tk.Tk):
         if not p:
             return
         import csv
+        import nd_dpdp
         rates = self.mon.traffic.rates(600) if self.mon and self.mon.last_flow else {}
+        # Build a name -> PC report map so this ONE export also carries each PC's hardware + DPDP verdict (Rakesh,
+        # 15 Dec: CPU/RAM/OS/DPDP were missing from the device CSV). A device that isn't a reporting PC just leaves
+        # these columns blank.
+        reports = (self.db.get("pc_reports") or {})
+        rep_by_name = {}
+        for host, rep in reports.items():
+            if isinstance(rep, dict):
+                rep_by_name[str(host).upper()] = rep
+
+        def pc_cols(d):
+            # match the device to a PC report by computer name or display name
+            for key in (str(d.get("names", {}).get("netbios", "")).upper(), str(d.get("name", "")).upper()):
+                rep = rep_by_name.get(key)
+                if rep:
+                    break
+            else:
+                return [""] * 9
+            hw = rep.get("hw") if isinstance(rep.get("hw"), dict) else {}
+            if not hw:
+                return [""] * 9
+            try:
+                a = nd_dpdp.assess(hw)
+            except Exception:  # noqa: BLE001
+                a = {"verdict": "", "checks": {}}
+            c = a.get("checks", {})
+            disks = T.disks_text(hw.get("disks")) if hasattr(T, "disks_text") else ""
+            return [hw.get("cpu", ""), hw.get("ram_gb", ""), hw.get("os_name", "") or hw.get("os_version", ""),
+                    hw.get("disk_gb", ""), disks, hw.get("bios", "") or hw.get("firmware", ""),
+                    a.get("verdict", ""), a.get("cpu_win11_text", ""),
+                    "; ".join(a.get("fixes", [])[:2])]
+
         with open(p, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow(["Category", "Status", "Name", "IP", "All IPs", "IP type", "IP type evidence", "MAC", "Randomized",
                         "Vendor", "Download (10 min avg)", "Upload (10 min avg)", "Services", "Why category",
-                        "Computer name", "First seen", "Notes"])
+                        "Computer name", "First seen", "Notes",
+                        "CPU", "RAM GB", "Windows", "Disk GB", "Disks", "Firmware/BIOS",
+                        "DPDP verdict", "Win11 CPU", "DPDP - what to do"])
             for d in self.devices:
                 typ, ev = M.ip_type(d, self.mon, self.db, self.raw) if d["online"] else ("", "")
                 r = (rates.get(d["ip"]) or {}) if d["online"] else {}   # no live rate for an offline device
@@ -8683,8 +8717,9 @@ class App(tk.Tk):
                             typ, ev, d["mac"], "yes" if d["random"] else "", d["vendor"],
                             M.fmt_rate(r["down_bps"]) if r else "", M.fmt_rate(r["up_bps"]) if r else "",
                             ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"],
-                            d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])])
-        self.var_status.set(f"Saved {p}")
+                            d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])]
+                           + pc_cols(d))
+        self.var_status.set(f"Saved {p}  (now includes CPU / RAM / Windows / DPDP for reporting PCs)")
 
     def _dpdp_check(self):
         """A DPDP (India Digital Personal Data Protection Act) device-readiness cross-check: for every reporting PC,
