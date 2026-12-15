@@ -1,3 +1,13 @@
+## Network Doctor 9.11
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Status now says whether a closed alert still needs you
+
+Following on from the clearer wording: a closed alert now tells you honestly whether anything is left to do. A false alarm or background network chatter reads **"Reviewed - false alarm"** - there is genuinely nothing to fix. But a real condition that was only set aside so it stops nagging every scan - a slow PC, a worn disk, a low-RAM machine - now reads **"Noted - needs you"**, because "Fix all" can't fix those by itself; they need a person (add RAM, replace the disk) or hardware. This answers the obvious question: "Fix all" only works on alerts marked **Needs action** (open). It auto-fixes the safe ones, marks true false alarms as reviewed, and leaves the "Noted - needs you" ones for you - it was never able to buy RAM or swap a disk. So if something still needs doing, it now says so plainly instead of hiding behind "acknowledged".
+
+---
+
 ## Network Doctor 9.10
 
 #### agent version 2.9.30   ·   mobile 1.91.0

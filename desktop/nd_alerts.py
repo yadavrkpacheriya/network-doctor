@@ -35,8 +35,27 @@ STATUS_LABEL = {
 
 
 def status_label(status):
-    """Plain-words version of a stored alert status, for display only."""
+    """Plain-words version of a stored alert status string, for display only."""
     return STATUS_LABEL.get((status or "").lower(), str(status or "").title())
+
+
+def status_text(x):
+    """Plain-words status for one alert dict, using the CLOSE REASON to be honest about 'acknowledged':
+      - a false alarm / environmental beacon -> 'Reviewed - false alarm' (truly nothing to do)
+      - a real condition set aside to stop re-nagging (slow PC, worn disk, a PC-health finding) ->
+        'Noted - needs you' (Fix all can't fix it automatically; you or hardware must act)
+    This answers 'why didn't Fix all fix the acknowledged ones' - the false ones need no fix, and the real ones
+    aren't an auto-fix: they're closed only so they stop nagging, and still need a person (Rakesh, 15 Dec)."""
+    st = (x.get("status") or "").lower()
+    if st != "acknowledged":
+        return status_label(st)
+    reason = (x.get("closed_reason") or "").lower()
+    src = (x.get("source") or "").lower()
+    false_words = ("false alarm", "environmental", "phone-home storm", "no proof", "unconfirmed", "likely_false")
+    if any(w in reason for w in false_words) and "health" not in src:
+        return "Reviewed - false alarm"
+    # recurring real condition (PC health: slow/disk/RAM) acknowledged to stop nagging - still needs action
+    return "Noted - needs you"
 SEV_PRIO = {"critical": 1, "warning": 3, "info": 4}
 
 # fixes Network Doctor may apply by itself (they only add a reservation or turn on a protection - nothing
@@ -1366,7 +1385,13 @@ class AlertLog:
                     x["status"] = status
                     x["fixed_t"] = time.time() if status == "fixed" else None
                     x["fixed_by"] = by if status == "fixed" else ""
+                    # Keep the CLOSE REASON for any non-open status too, so the UI can tell an acknowledged false
+                    # alarm ("environmental", "false alarm") apart from a real condition that was only set aside to
+                    # stop it re-nagging (a slow PC, a worn disk) - the user asked why "Fix all" doesn't re-fix
+                    # these (Rakesh, 15 Dec). Fix all only touches OPEN alerts; a closed one is out of its scope.
                     if status != "open":
+                        x["closed_reason"] = by
+                        x["closed_t"] = time.time()
                         done.append(x)
         self._closed(done)
 
@@ -1434,7 +1459,7 @@ def export_csv(path, items, names=None):
             w.writerow([_ts(x["t"]), _ts(x["last"]), x.get("count", 1), PRIO[x["prio"]], x["sev"],
                         names.get(x.get("ip"), "") + (f" ({x['ip']})" if x.get("ip") else ""), x["text"], r["why"],
                         r["fix"], " | ".join(f"{i}. {s}" for i, s in enumerate(r["steps"], 1)),
-                        status_label(x.get("status", "")), _ts(x.get("fixed_t"))])
+                        status_text(x), _ts(x.get("fixed_t"))])
 
 
 def export_html(path, items, names=None, title="Network Doctor - alerts"):
@@ -1450,7 +1475,7 @@ def export_html(path, items, names=None, title="Network Doctor - alerts"):
             f"<td><b style='color:{colors[x['prio']]}'>{PRIO[x['prio']]}</b></td><td>{html.escape(dev)}</td>"
             f"<td><b>{html.escape(r['title'])}</b><br><small>{html.escape(x['text'])}</small>"
             f"<p>{html.escape(r['why'])}</p></td><td><b>{html.escape(r['fix'])}</b><ol>{steps}</ol></td>"
-            f"<td>{html.escape(status_label(x.get('status', '')))}<br><small>{_ts(x.get('fixed_t'))}</small></td></tr>")
+            f"<td>{html.escape(status_text(x))}<br><small>{_ts(x.get('fixed_t'))}</small></td></tr>")
     open_n = sum(1 for x in items if x.get("status") == "open")
     doc = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#101828}}table{{border-collapse:collapse;width:100%}}

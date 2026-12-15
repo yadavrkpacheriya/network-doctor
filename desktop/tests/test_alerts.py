@@ -734,3 +734,29 @@ class StatusLabel(_ut.TestCase):
 
     def test_unknown_status_is_title_cased_not_crashing(self):
         self.assertEqual(AL.status_label("snoozed"), "Snoozed")
+
+
+class StatusTextHonesty(_ut.TestCase):
+    def test_environmental_acknowledged_reads_as_false_alarm(self):
+        x = {"status": "acknowledged", "source": "alerts",
+             "closed_reason": "Fix all (fleet-wide phone-home storm - environmental)"}
+        self.assertEqual(AL.status_text(x), "Reviewed - false alarm")
+
+    def test_pc_health_acknowledged_reads_as_needs_you(self):
+        # A slow-PC / disk finding set aside to stop nagging is NOT fixed - Fix all can't auto-fix it, a person must.
+        x = {"status": "acknowledged", "source": "PC health",
+             "closed_reason": "Fix all (no proof of a breach/virus - unconfirmed lead)"}
+        self.assertEqual(AL.status_text(x), "Noted - needs you")
+
+    def test_open_and_fixed_unchanged(self):
+        self.assertEqual(AL.status_text({"status": "open"}), "Needs action")
+        self.assertEqual(AL.status_text({"status": "fixed"}), "Fixed")
+
+    def test_set_status_records_close_reason(self):
+        import tempfile, os
+        log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "a.json"))
+        a = log.add("warning", "SOMEPC: PC is slow", "PC health", "", "")
+        log.set_status([a["id"]], "acknowledged", by="Fix all (no proof - unconfirmed lead)")
+        got = log.get(a["id"])
+        self.assertEqual(got.get("closed_reason"), "Fix all (no proof - unconfirmed lead)")
+        self.assertEqual(AL.status_text(got), "Noted - needs you")
