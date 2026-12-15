@@ -1,3 +1,13 @@
+## Network Doctor 9.10
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Clearer alert status - no more vague "acknowledged"
+
+The Status column used the word "acknowledged", which didn't tell you whether a problem was dealt with or still waiting. It now reads in plain words: **Needs action** (still open, do something), **Fixed** (resolved), **Reviewed - no action** (the app looked at it and it needs no fix - a false alarm, an environmental network beacon, or a handled recurring lead), and **Blocked (contained)** (the device was quarantined). The same clear words appear in the Excel and web exports. Nothing about which alerts are open or fixed changed - only the wording is clearer.
+
+---
+
 ## Network Doctor 9.09
 
 #### agent version 2.9.30   ·   mobile 1.91.0

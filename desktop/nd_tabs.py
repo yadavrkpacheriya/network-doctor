@@ -2577,7 +2577,7 @@ class AlertsTab:
             seen.add(iid)
             tv.insert("", "end", iid=iid, text=time.strftime("%d-%b %H:%M:%S", time.localtime(x["t"])),
                       values=(AL.PRIO[x["prio"]], dev, x["text"], x["fix"], x.get("count", 1),
-                              x.get("status", "")),
+                              AL.status_label(x.get("status", ""))),
                       tags=("fixed",) if x.get("status") == "fixed" else (f"p{x['prio']}",))
             self.rows[iid] = x
             if members:

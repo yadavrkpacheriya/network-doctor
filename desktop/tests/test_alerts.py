@@ -721,3 +721,16 @@ class HangsAreFixable(unittest.TestCase):
             r = AL.explain(text, "warning")
             self.assertEqual(r["kind"], kind, text)
             self.assertLessEqual(r["prio"], 2)        # a hang is a real problem, not a prio-3 note
+
+
+class StatusLabel(_ut.TestCase):
+    def test_plain_words_for_each_status(self):
+        # Rakesh, 15 Dec: "acknowledged" is unclear - show whether it's fixed or pending.
+        self.assertEqual(AL.status_label("open"), "Needs action")
+        self.assertEqual(AL.status_label("fixed"), "Fixed")
+        self.assertEqual(AL.status_label("acknowledged"), "Reviewed - no action")
+        self.assertEqual(AL.status_label("contained"), "Blocked (contained)")
+        self.assertEqual(AL.status_label(""), "Needs action")
+
+    def test_unknown_status_is_title_cased_not_crashing(self):
+        self.assertEqual(AL.status_label("snoozed"), "Snoozed")

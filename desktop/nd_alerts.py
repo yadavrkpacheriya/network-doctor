@@ -20,6 +20,23 @@ import nd_reset as R
 IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 MAC_RE = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
 PRIO = {1: "P1 - fix now", 2: "P2 - fix today", 3: "P3 - this week", 4: "P4 - for information"}
+
+# What each stored status MEANS to the user, in plain words (Rakesh, 15 Dec: "acknowledged" is unclear - say
+# whether it's fixed or pending). The stored value never changes (so history and filters keep working); this is
+# only how it is shown. "acknowledged" was the app's word for "we looked at it and it needs no action" - a false
+# alarm, an environmental beacon, or a handled recurring lead - which is why it is shown as "Reviewed - no action".
+STATUS_LABEL = {
+    "open": "Needs action",            # pending - a real problem still waiting
+    "fixed": "Fixed",                  # resolved by a fix
+    "acknowledged": "Reviewed - no action",   # seen and closed as not needing a fix (false alarm / environmental)
+    "contained": "Blocked (contained)",       # the device was quarantined / its internet cut
+    "": "Needs action",
+}
+
+
+def status_label(status):
+    """Plain-words version of a stored alert status, for display only."""
+    return STATUS_LABEL.get((status or "").lower(), str(status or "").title())
 SEV_PRIO = {"critical": 1, "warning": 3, "info": 4}
 
 # fixes Network Doctor may apply by itself (they only add a reservation or turn on a protection - nothing
@@ -1416,8 +1433,8 @@ def export_csv(path, items, names=None):
             r = explain(x["text"], x["sev"])
             w.writerow([_ts(x["t"]), _ts(x["last"]), x.get("count", 1), PRIO[x["prio"]], x["sev"],
                         names.get(x.get("ip"), "") + (f" ({x['ip']})" if x.get("ip") else ""), x["text"], r["why"],
-                        r["fix"], " | ".join(f"{i}. {s}" for i, s in enumerate(r["steps"], 1)), x.get("status", ""),
-                        _ts(x.get("fixed_t"))])
+                        r["fix"], " | ".join(f"{i}. {s}" for i, s in enumerate(r["steps"], 1)),
+                        status_label(x.get("status", "")), _ts(x.get("fixed_t"))])
 
 
 def export_html(path, items, names=None, title="Network Doctor - alerts"):
@@ -1433,7 +1450,7 @@ def export_html(path, items, names=None, title="Network Doctor - alerts"):
             f"<td><b style='color:{colors[x['prio']]}'>{PRIO[x['prio']]}</b></td><td>{html.escape(dev)}</td>"
             f"<td><b>{html.escape(r['title'])}</b><br><small>{html.escape(x['text'])}</small>"
             f"<p>{html.escape(r['why'])}</p></td><td><b>{html.escape(r['fix'])}</b><ol>{steps}</ol></td>"
-            f"<td>{html.escape(x.get('status', ''))}<br><small>{_ts(x.get('fixed_t'))}</small></td></tr>")
+            f"<td>{html.escape(status_label(x.get('status', '')))}<br><small>{_ts(x.get('fixed_t'))}</small></td></tr>")
     open_n = sum(1 for x in items if x.get("status") == "open")
     doc = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#101828}}table{{border-collapse:collapse;width:100%}}
