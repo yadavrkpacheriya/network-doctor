@@ -5,8 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../main.dart' show appVersion;
+import '../net/license.dart';
 import '../net/telemetry.dart';
 import '../net/update.dart';
+import 'pro_screen.dart';
 
 class AboutScreen extends StatelessWidget {
   const AboutScreen({super.key});
@@ -32,6 +34,8 @@ class AboutScreen extends StatelessWidget {
         ]),
         const SizedBox(height: 12),
         const UpdateCard(),
+        const SizedBox(height: 12),
+        const ProCard(),
         const SizedBox(height: 12),
         const TelemetryCard(),
         const SizedBox(height: 16),
@@ -313,6 +317,53 @@ class _TelemetryCardState extends State<TelemetryCard> {
           ]),
           if (_msg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_msg)),
         ]),
+      ),
+    );
+  }
+}
+
+/// A card on the About screen showing Pro status and opening the Activate Pro screen.
+class ProCard extends StatefulWidget {
+  const ProCard({super.key});
+
+  @override
+  State<ProCard> createState() => _ProCardState();
+}
+
+class _ProCardState extends State<ProCard> {
+  LicenceResult? _s;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final s = await LicenceStore.status();
+    if (mounted) setState(() => _s = s);
+  }
+
+  Future<void> _open() async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const ProScreen()));
+    _load(); // refresh after returning
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final pro = _s?.ok ?? false;
+    return Card(
+      child: ListTile(
+        leading: Icon(pro ? Icons.workspace_premium : Icons.lock_open,
+            color: cs.primary),
+        title: Text(pro ? 'Pro is active' : 'Network Doctor Pro'),
+        subtitle: Text(pro
+            ? (_s!.email.isEmpty ? 'Licensed' : 'Licensed to ${_s!.email}')
+            : 'Tap to activate with a licence key'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _open,
       ),
     );
   }

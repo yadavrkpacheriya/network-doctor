@@ -1,6 +1,10 @@
 ## Network Doctor 8.74
 
-#### agent version 2.9.19   ·   mobile 1.85.0
+#### agent version 2.9.19   ·   mobile 1.86.0
+
+### Phone app: Activate Pro with a licence key
+
+The mobile app now has an **Activate Pro** screen (About → Network Doctor Pro). A customer downloads the free app from the store, and you send them a licence key made on your phone. They paste it in; the app verifies it offline against your public key and unlocks Pro — no server, no account. The key stays valid, so they can re-activate any time, and expiry is honoured.
 
 ### Fixed issues stop re-appearing right after a fix
 
