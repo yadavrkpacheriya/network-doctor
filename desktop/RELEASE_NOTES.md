@@ -1,3 +1,17 @@
+## Network Doctor 9.03
+
+#### agent version 2.9.26   ·   mobile 1.91.0
+
+### Stop false "malware" alerts from the Recycle Bin, and don't nag about full data drives
+
+Two recurring false alarms are fixed:
+
+**Recycle Bin "malware".** Files sitting in the Recycle Bin were being scanned and flagged as possible malware - but a file in the Recycle Bin is already deleted and cannot run, so it is never a live threat. These were harmless WebView2 / Office leftovers (like adblock_snippet.js and some Office .dll files) that someone had deleted, re-reported hundreds of times. The agent no longer scans the Recycle Bin at all, and any such alert already on your list is now marked a false alarm and drops off the banner. (The weekly clean-up still empties the Recycle Bin as before.)
+
+**Full data drives.** A nearly-full drive was alerted the same way whether it was the Windows drive or a data drive. But only the **Windows drive** (usually C:) being full slows the PC - a full D:/E:/F: just means that drive can't take more files. Now a full Windows drive stays a proper alert, while a full data drive is only a quiet note that says plainly it won't slow the PC.
+
+---
+
 ## Network Doctor 9.02
 
 #### agent version 2.9.25   ·   mobile 1.91.0

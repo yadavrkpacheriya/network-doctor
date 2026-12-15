@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.25"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.26"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -360,14 +360,25 @@ function Get-PcHealth {
         $found++
     }
     # Disk space and the disk's own health report.
+    # Disk-space alerts: the SYSTEM drive (where Windows is, usually C:) matters most - a full system drive makes
+    # the PC slow and can break Windows, so it stays a warning/critical. A full DATA drive (D:/E:/F:) does NOT slow
+    # the PC - it only means that drive can't take more files - so it is just a quiet note, never a nagging warning
+    # (Rakesh, 15 Dec: only the Windows drive being full makes a PC slow; don't alert for D:/E:).
+    $sysDrv = ($env:SystemDrive).ToUpper()            # e.g. "C:"
     foreach ($v in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue)) {
         if (-not $v.Size) { continue }
         $pct = [math]::Round(100 * $v.FreeSpace / $v.Size)
         $gb = [math]::Round($v.FreeSpace / 1GB, 1)
         if ($pct -le 10) {
-            Health-Row "disk_space" $(if ($pct -le 5) { "critical" } else { "warning" }) $v.DeviceID `   # 2.9.0: $(...), not (...)
-                       "only $gb GB free ($pct% of the drive)"
-            $found++
+            if ($v.DeviceID.ToUpper() -eq $sysDrv) {
+                Health-Row "disk_space" $(if ($pct -le 5) { "critical" } else { "warning" }) $v.DeviceID `
+                           "only $gb GB free ($pct% of the Windows drive) - a full Windows drive makes the PC slow; free space on it"
+                $found++
+            } else {
+                Health-Row "disk_space_data" "note" $v.DeviceID `
+                           "data drive $($v.DeviceID) is nearly full ($gb GB / $pct% free). This does not slow the PC - it just can't take more files on this drive. Clear old files if you need room."
+                $found++
+            }
         }
     }
     foreach ($d in @(Get-PhysicalDisk -ErrorAction SilentlyContinue |
@@ -3216,9 +3227,12 @@ function Deep-Scan-Drives {
             # "smart" depth skips the body of non-executable, non-document files - it still SEES them (name/ext checks)
             # but does not read big media/archives; "deep" considers every file.
             if ($depth -ne "deep" -and -not ($SCAN_EXE_EXT -contains $ext -or $SCAN_SCRIPT_EXT -contains $ext -or $SCAN_DOC_MAGIC.ContainsKey($ext))) { continue }
-            # never touch Windows' own folder or our own quarantine vault
+            # never touch Windows' own folder, our own quarantine vault, or the Recycle Bin. Files under
+            # $Recycle.Bin are ALREADY DELETED by a user - they cannot run, so flagging them as malware is pure
+            # noise (Rakesh, 15 Dec: 784x/952x "malware" on MAINTENANCE-PC that were WebView2/Office leftovers in
+            # the Recycle Bin). The cleanup step already empties the bin separately.
             $low = $f.FullName.ToLower()
-            if ($low -like "*\windows\*" -or $low -like "*\networkdoctor\quarantine\*") { continue }
+            if ($low -like "*\windows\*" -or $low -like "*\networkdoctor\quarantine\*" -or $low -like "*\`$recycle.bin\*") { continue }
             $verdict = Scan-File-Verdict $f $badSigs $okSigs
             if (-not $verdict.action) { continue }
             if ($verdict.action -eq "delete") {

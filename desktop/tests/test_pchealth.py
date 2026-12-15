@@ -35,7 +35,7 @@ class Issues(unittest.TestCase):
         now = time.time()
         got = PH.rows_to_issues(_rows(now), now=now)
         self.assertEqual([g["sev"] for g in got], ["critical", "warning", "ok", "warning"])
-        self.assertTrue(got[0]["title"].startswith("Drive C: is nearly full"))
+        self.assertTrue(got[0]["title"].startswith("Windows drive C: is nearly full"))
         self.assertFalse(got[-1]["current"])                   # 9 days old: history, not an open problem
         self.assertTrue(all(g["what"] for g in got))
 
@@ -95,6 +95,18 @@ class JudgeAlert(unittest.TestCase):
 
     def test_beaconing_program_is_genuine(self):
         self.assertEqual(PH.judge_alert("rogue_program", "find.exe", "calling out to the internet")["verdict"], "genuine")
+
+    def test_recycle_bin_file_is_a_false_alarm(self):
+        # Rakesh, 15 Dec: 784x/952x "malware" on MAINTENANCE-PC were WebView2/Office leftovers sitting in the
+        # Recycle Bin - already deleted, cannot run, so not a live threat.
+        item = "$IDX3DHE.js  (C:\\$Recycle.Bin\\S-1-5-21-2721633390\\$IDX3DHE.js)"
+        self.assertEqual(PH.judge_alert("quarantined", item, "quarantined - an unsigned script")["verdict"],
+                         "likely_false")
+        self.assertEqual(PH.judge_alert("malware", "adblock_snippet.js  (C:\\$Recycle.Bin\\...\\x.js)",
+                                        "unsigned")["verdict"], "likely_false")
+        # a live path (NOT in the bin) is still judged normally, not auto-cleared
+        self.assertNotEqual(PH.judge_alert("malware", "xmrig.exe  (C:\\Users\\a\\AppData\\xmrig.exe)",
+                                           "known bad")["verdict"], "likely_false")
 
     def test_signed_business_app_calling_out_on_low_score_is_false(self):
         # Rakesh, 14 Dec: OfficeClickToRun/OneDrive/wpp (score 6-7) sat as open 'breach' alerts that Security clean

@@ -26,9 +26,14 @@ def _advice(kind, item, detail):
                 "install the maker's driver on that PC (Device Manager shows the same device with a warning "
                 "sign) - a network card or disk controller without a driver is why a PC 'randomly' drops off.")
     if kind == "disk_space":
-        return (f"Drive {item} is nearly full - {d}",
-                "Windows needs free space to update and to page memory; below 10% it slows down and updates "
-                "fail. Move old data off the PC or run 'Fix my PC' on it, which clears caches and leftovers.")
+        return (f"Windows drive {item} is nearly full - {d}",
+                "Windows needs free space on its own drive to update and to page memory; below 10% the PC slows "
+                "down and updates fail. Move old data off the PC or run 'Fix my PC' on it, which clears caches "
+                "and leftovers.")
+    if kind == "disk_space_data":
+        return (f"Data drive {item} is nearly full - {d}",
+                "This is a data drive, not the Windows drive, so it does not slow the PC - it only means this "
+                "drive can't take more files. Clear old files on it if you need room. Shown as a note, not an alert.")
     if kind == "disk_health":
         return (f"The disk in this PC reports a fault - {d}",
                 "Back up that PC's data today and plan to replace the disk. Windows only reports this when "
@@ -516,6 +521,13 @@ def judge_alert(kind, item, detail, fleet=None):
               "encoded) command", "run hidden code", "running hidden code", "bypasses a normal virus",
               "treat this pc as breached", "confirmed bad", "known bad", "known-bad")
     _blob_sp = (str(item or "") + " " + d)
+    # A file sitting in the Recycle Bin is ALREADY DELETED by a user - it cannot run, so a "malware/quarantined"
+    # alert about a $Recycle.Bin path is a false alarm (Rakesh, 15 Dec: 784x/952x on WebView2/Office leftovers in
+    # the bin). Label it likely_false so it drops off the banner; the agent no longer scans the bin at all.
+    if "$recycle.bin" in _blob_sp.lower() or "\\recycle" in _blob_sp.lower():
+        return {"verdict": "likely_false",
+                "reason": "This file is in the Recycle Bin - it is already deleted and cannot run, so it is not a "
+                          "live threat. Emptying the Recycle Bin removes it; no action needed."}
     if k == "ransomware" or "ransomware signs" in d or "ransom note" in d:
         return {"verdict": "genuine", "reason": "Ransomware signs on this PC (a ransom note and/or files being encrypted). This is the most time-critical breach - quarantine the PC now and restore from backup."}
     if any(f in d for f in _MALWARE_FAMILIES):
