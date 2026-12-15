@@ -1,3 +1,13 @@
+## Network Doctor 9.17
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### One export with EVERY PC (office + remote) and its DPDP status
+
+The full-fleet export (Computers > More > "Export full fleet details + DPDP") now gives you everything in one Excel file: every PC that has ever reported - including remote laptops reporting over the internet, not just the ones on the local network scan - with full hardware (user, department, make/model, CPU, RAM, storage, graphics, OS edition/version/build, serial, product ID, warranty, agent, last reported) AND the DPDP compliance columns: verdict (OK/FIX/UPGRADE/REPLACE), Win11-CPU, DDR4+, RAM 16GB+, SSD, TPM 2.0, Secure Boot, encrypted, antivirus, firewall, updates, screen-lock, and the next step. So you can sort and decide the whole fleet from a single sheet.
+
+---
+
 ## Network Doctor 9.16
 
 #### agent version 2.9.30   ·   mobile 1.91.0

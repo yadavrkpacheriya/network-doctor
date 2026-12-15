@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.16"
+VERSION = "9.17"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1767,7 +1767,8 @@ class App(tk.Tk):
         mm.add_command(label="Back up all PCs now", command=self._backup_all)
         mm.add_command(label="Restore files", command=self._restore_rescued)
         mm.add_separator()
-        mm.add_command(label="Export full device details (Excel .xlsx)...", command=self._export_device_details)
+        mm.add_command(label="Export full fleet details + DPDP (office + remote PCs, Excel .xlsx)...",
+                       command=self._export_device_details)
         mm.add_command(label="DPDP compliance check (which PCs are safe / need fixing / replace)...",
                        command=self._dpdp_check)
         mm.add_separator()
@@ -8827,12 +8828,29 @@ class App(tk.Tk):
         ttk.Label(bar, text="  Tip: 'FIX' PCs are fixed by Fix everything + turning on BitLocker; 'REPLACE' PCs run "
                   "an unsupported Windows.", foreground="#64748b").pack(side="left", padx=8)
 
+    def _dpdp_row_cols(self, hw, nd_dpdp, mk):
+        """The DPDP columns for one PC's hardware dict, in the header order used by the full export."""
+        if not hw:
+            return [""] * 13
+        try:
+            a = nd_dpdp.assess(hw)
+        except Exception:  # noqa: BLE001
+            return [""] * 13
+        c = a.get("checks", {})
+        return [a.get("verdict", ""), mk(c.get("cpu_win11", "unknown")), mk(c.get("ddr4_plus", "unknown")),
+                mk(c.get("ram_ok", "unknown")), mk(c.get("ssd_ok", "unknown")), mk(c.get("tpm", "unknown")),
+                mk(c.get("secure_boot", "unknown")), mk(c.get("encrypted", "unknown")),
+                mk(c.get("antivirus", "unknown")), mk(c.get("firewall", "unknown")),
+                mk(c.get("updates_current", "unknown")), mk(c.get("screen_lock", "unknown")),
+                "; ".join(a.get("fixes", [])[:2])]
+
     def _export_device_details(self):
         """Save a permanent .xlsx with the FULL device details of every PC that has reported - the same columns
         as the hand-made USER LIST sheet (user, dept, designation, system name, specs, OS, serial, product id,
         warranty), read straight from the agents' reports + each PC's tag (Rakesh, 15 Dec). Built with the
         lightweight nd_xlsx writer - a real Excel file, no extra dependency."""
         import nd_xlsx
+        import nd_dpdp
         from tkinter import filedialog, messagebox
         try:
             folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
@@ -8840,6 +8858,9 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not read the PC reports: %s" % e)
             return
+
+        def _mk(v):
+            return {"pass": "yes", "fail": "NO", "unknown": "?"}.get(v, "")
         if not reports:
             messagebox.showinfo(APP, "No PC has reported yet. Install the agent on the PCs first (Setup > Deploy "
                                 "the PC agent), then try again.")
@@ -8886,13 +8907,17 @@ class App(tk.Tk):
                 d.get("ip", ""),                                                        # Current IP
                 d.get("agent", ""),                                                     # Agent version
                 d.get("time", ""),                                                      # Last reported
-            ])
+            ] + self._dpdp_row_cols(hw, nd_dpdp, _mk))
         rows.sort(key=lambda r: str(r[3]).upper())   # by PC name
         headers = ["User Name", "Department", "Designation", "System User Name", "System", "Storage",
                    "Graphics Card", "Installed RAM", "Processor", "Device Name", "Device ID", "Product ID",
                    "System Type", "Pen & Touch", "Windows Edition", "Version", "Installed On", "OS Build",
                    "Serial Number", "Warranty Start Date", "Warranty END Date", "Current IP", "Agent",
-                   "Last reported"]
+                   "Last reported",
+                   # --- DPDP compliance columns (Rakesh, 15 Dec: all data + DPDP in one file, office + remote) ---
+                   "DPDP verdict", "Win11 CPU OK", "DDR4+", "RAM 16GB+", "SSD", "TPM 2.0", "Secure Boot",
+                   "Encrypted", "Antivirus", "Firewall", "Updates current", "Screen lock",
+                   "DPDP - what to do"]
         import datetime as _dt
         os.makedirs(core.REPORT_DIR, exist_ok=True)
         stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M")
