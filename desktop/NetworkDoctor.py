@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.86"
+VERSION = "8.87"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1955,7 +1955,10 @@ class App(tk.Tk):
         if stale_n:
             extra.append("%d stale (no report in 1h+)" % stale_n)
         if old_n:
-            extra.append("%d on an old agent - app will re-push" % old_n)
+            # Honest wording: a very old agent CANNOT self-update and the admin-share push fails on workgroup PCs,
+            # so each needs the one-time command once - right-click the PC or use More > "Fix stale / old-agent PCs"
+            # (Rakesh, 15 Dec: old agents still stuck).
+            extra.append("%d on an old agent - right-click to update (needs a one-time command each)" % old_n)
         tail = ("   |   " + ", ".join(extra)) if extra else ""
         import time as _t
         when = _t.strftime("%H:%M:%S")
@@ -2336,11 +2339,84 @@ class App(tk.Tk):
             menu.add_separator()
         menu.add_command(label="Edit details (Tag: name, user, owner, dept)...",
                          command=lambda p=pc: self._livepcs_tag(p))
+        menu.add_separator()
+        # Force an agent update to THIS PC, even if its share was marked dead before - lets the user update a
+        # specific old/stale PC (e.g. ANKIT, PJ) directly instead of the whole fleet (Rakesh, 15 Dec).
+        menu.add_command(label="Update this PC's agent now (direct push)",
+                         command=lambda p=pc: self._update_pc_agent(p))
+        menu.add_command(label="Fix / update stale & old PCs (one-time command)...",
+                         command=self._stale_fix_command)
         menu.add_command(label="Open full details window", command=self._livepcs_open_window)
         try:
             menu.tk_popup(e.x_root, e.y_root)
         finally:
             menu.grab_release()
+
+    def _update_pc_agent(self, pc):
+        """Push the newest agent to ONE named PC over its admin share, retrying even if it was marked dead before
+        (Rakesh, 15 Dec: update ANKIT / PJ directly). On success it clears that PC from the dead-share list so the
+        fleet update stops skipping it. If the share truly can't be reached, it says so and falls back to queueing
+        the LAN self-update + the one-time command."""
+        from tkinter import messagebox
+        creds = DP.admin_creds(self._settings().get("admin_logins") or [])
+        if not creds:
+            messagebox.showinfo(APP, "Add one admin login first: Setup > 'Deploy the PC agent' > type an admin user "
+                                "and password > Save login. Then try again.")
+            return
+        row = (self._livepcs_rows or {}).get(pc) or {}
+        ip = row.get("ip", "")
+        if not ip:
+            dev = next((d for d in (getattr(self, "devices", []) or [])
+                        if str(d.get("name", "")).upper() == str(pc).upper()), None)
+            ip = (dev or {}).get("ip", "")
+        if not ip:
+            messagebox.showinfo(APP, "%s has no IP on record right now - run a scan so it shows online, then try "
+                                "again." % pc)
+            return
+        central = self._settings().get("endpoint_dir") or ""
+        try:
+            nd_agent.publish(central)      # make sure the newest agent is in the share for the self-update path too
+        except Exception:  # noqa: BLE001
+            pass
+        import tempfile
+        src = tempfile.mkdtemp(prefix="nd-agent-one-")
+        try:
+            for name, text in nd_agent.FILES.items():
+                with open(os.path.join(src, name), "w", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not prepare the agent files: %s" % e)
+            return
+        user, pw = creds[0].get("user", ""), creds[0].get("pw", "")
+
+        def work():
+            return DP.deploy_one(ip, user, pw, central, src)
+
+        def done(res):
+            res = res or {}
+            if res.get("ok"):
+                dead = set(self._settings().get("deploy_dead_share_ips") or [])
+                if ip in dead:
+                    dead.discard(ip)
+                    self._settings()["deploy_dead_share_ips"] = sorted(dead)
+                    self._save_settings()
+                messagebox.showinfo(APP, "Updated %s to agent %s. It self-updates by itself from now on."
+                                    % (pc, nd_agent.AGENT_VERSION))
+                self._livepcs_refresh()
+            else:
+                # Share refused it (workgroup PC) - queue the LAN self-update and offer the one-time command.
+                try:
+                    self.queue_agent_want(pc, "update-now")
+                except Exception:  # noqa: BLE001
+                    pass
+                detail = res.get("detail", "the admin share could not be reached")
+                if messagebox.askyesno(APP, "Couldn't push to %s directly (%s).\n\nThis is normal for a workgroup "
+                                       "PC on a very old agent - it can only be updated by running one command on "
+                                       "it once. Show that one-time command now?" % (pc, detail)):
+                    self._stale_fix_command()
+
+        self.var_status.set("Updating %s's agent..." % pc)
+        self._run_bg(work, done=done, busy="Updating %s's agent... (you can keep using the app)" % pc)
 
     def _rename_keep(self, rename):
         """Apply a pending rename keeping all old tag details (owner/dept/serial...)."""

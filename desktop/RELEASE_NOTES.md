@@ -1,3 +1,13 @@
+## Network Doctor 8.87
+
+#### agent version 2.9.21   ·   mobile 1.91.0
+
+### Update a single PC's agent directly (e.g. ANKIT, PJ)
+
+Right-click any PC on the Computers list for "Update this PC's agent now (direct push)". It pushes the newest agent straight to that one PC and, if that PC had been skipped before because its share once refused, it retries it and clears the skip so the fleet update stops ignoring it. Very old agents (2.3.0) genuinely cannot update themselves and the admin-share push doesn't work on workgroup PCs - so if the direct push can't get through, the app offers the one-time command to run once on that PC (after which it self-updates forever). The old-agent line now says this plainly instead of "app will re-push".
+
+---
+
 ## Network Doctor 8.86
 
 #### agent version 2.9.21   ·   mobile 1.91.0
