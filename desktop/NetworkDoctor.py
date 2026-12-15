@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.82"
+VERSION = "8.83"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1694,6 +1694,20 @@ class App(tk.Tk):
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
         bar._btns.append(mb)        # include the More menu in the wrap flow
+        # Fix-progress bar (like the scan bar on Home): when a fix is queued for one or more PCs, show a live
+        # bar + "X of N done, Y pending, ~Z min left" so the user can see it working instead of clicking again
+        # and again with no feedback (Rakesh, 15 Dec). Hidden until a fix is in flight.
+        self._fixprog = tk.Frame(f, bg=nd_theme.PANEL)
+        self.fix_pb = ttk.Progressbar(self._fixprog, maximum=100, mode="determinate")
+        self.fix_pb.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.fix_prog_var = tk.StringVar(value="")
+        tk.Label(self._fixprog, textvariable=self.fix_prog_var, bg=nd_theme.PANEL, fg=nd_theme.INK,
+                 font=(nd_theme.FAMILY, 9)).pack(side="left")
+        self._fix_hide_btn = ttk.Button(self._fixprog, text="Hide", width=6,
+                                        command=lambda: self._fixprog.pack_forget())
+        self._fix_hide_btn.pack(side="right")
+        self._fix_watch = {}        # PC name -> (queued_epoch, label); a PC clears when it re-reports after that
+        self._fix_watch_started = 0.0
         # FULL-HEIGHT inventory table - the whole system picture in one view, no half-hidden panel below (Rakesh,
         # 12 Dec). Click a PC name to open its full window (issues, fixes, usage charts); the list stays full-screen
         # and scrolls smoothly. Columns: live load (CPU/RAM/Disk), total RAM & disk, disk health, ethernet, agent,
@@ -3378,6 +3392,84 @@ class App(tk.Tk):
         daysel.bind("<<ComboboxSelected>>", lambda e: load(daysel.get().replace("-", "")))
         load()
 
+    def _fix_track(self, pcs, label):
+        """Start (or add to) the fix-progress bar: watch each PC until it re-reports after now, meaning its agent
+        has applied the fix and sent fresh findings. Shows a live bar instead of a dead one-line message."""
+        import time as _t
+        now = _t.time()
+        pcs = [str(p).upper() for p in pcs if p and str(p).upper() != "ALL"]
+        if not pcs:
+            # "ALL" fix: watch every PC that is currently reporting.
+            try:
+                rows = getattr(self, "_livepcs_last", []) or []
+                pcs = [str(r.get("pc")).upper() for r in rows if r.get("agent") and not r.get("agent_old")]
+            except Exception:  # noqa: BLE001
+                pcs = []
+        if not pcs:
+            return
+        if not getattr(self, "_fix_watch", None):
+            self._fix_watch = {}
+        for pc in pcs:
+            self._fix_watch[pc] = (now, label)
+        self._fix_watch_started = now
+        self._fix_total = len(self._fix_watch)
+        try:
+            self._fixprog.pack(fill="x", pady=(6, 2))
+        except Exception:  # noqa: BLE001
+            pass
+        self._fix_tick()
+
+    def _fix_tick(self):
+        """Update the fix-progress bar: a PC is 'done' once its newest report is newer than when the fix was
+        queued. Clears itself when all are done; flags any that did not report back in ~6 min (possible hang)."""
+        import time as _t
+        watch = getattr(self, "_fix_watch", None)
+        if not watch:
+            return
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            newest = EP.newest_report_times(folder, list(watch.keys()))
+        except Exception:  # noqa: BLE001
+            newest = {}
+        now = _t.time()
+        done, pending, stuck = 0, [], []
+        for pc, (queued, _label) in list(watch.items()):
+            rep = newest.get(pc, 0)
+            if rep and rep >= queued - 2:           # re-reported after we queued the fix => applied
+                done += 1
+            elif now - queued > 360:                # ~6 min with no fresh report => likely slow / needs a look
+                stuck.append(pc)
+            else:
+                pending.append(pc)
+        total = max(1, getattr(self, "_fix_total", len(watch)))
+        pct = int(100 * done / total)
+        try:
+            self.fix_pb["value"] = pct
+        except Exception:  # noqa: BLE001
+            pass
+        elapsed = now - getattr(self, "_fix_watch_started", now)
+        if pending:
+            # rough estimate: agents apply within ~2 min; show remaining based on how long it's taken so far
+            eta = max(1, int((2 * 60 - min(elapsed, 110)) / 60) + 1)
+            self.fix_prog_var.set("Fixing %d PCs:  %d done, %d in progress%s  -  about %d min left"
+                                  % (total, done, len(pending),
+                                     (", %d need a closer look" % len(stuck)) if stuck else "", eta))
+            self.after(4000, self._fix_tick)
+        elif stuck and done + len(stuck) >= total:
+            self.fix_pb["value"] = 100
+            self.fix_prog_var.set("Fixed %d of %d. %d did not report back (may be off, slow, or need a restart): %s"
+                                  % (done, total, len(stuck), ", ".join(sorted(stuck)[:6])))
+            self._fix_watch = {}
+        else:
+            self.fix_pb["value"] = 100
+            self.fix_prog_var.set("Done - fixed %d PC(s). The list refreshes as each re-checks itself." % done)
+            self._fix_watch = {}
+            self.after(8000, lambda: self._fixprog.pack_forget())
+        try:
+            self._livepcs_refresh()                  # pull the freshest findings so fixed PCs leave the red list
+        except Exception:  # noqa: BLE001
+            pass
+
     def _livepcs_fix_one(self, pc, job, label):
         from tkinter import messagebox
         warn = self._FIX_WARN.get(job)
@@ -3389,13 +3481,9 @@ class App(tk.Tk):
             messagebox.showerror(APP, "Could not queue the fix: %s" % e)
             return False
         try:
-            self.livepcs_count.set("%s queued for %s - the agent applies it within ~1 min." % (label, pc))
+            self._fix_track([pc], label)       # show the live progress bar instead of a dead one-line message
         except Exception:  # noqa: BLE001 - the Computers page may not be built (Troubleshoot calls this too)
             pass
-        messagebox.showinfo(APP, "%s queued for %s. The agent applies it within about a minute, then re-checks the "
-                            "PC and refreshes its findings here - so a fixed problem drops off the list on its own. "
-                            "If the problem is still shown after that, it could not be fully fixed (for example a "
-                            "disk that is still full, or hardware wear) and needs a closer look." % (label, pc))
         return True
 
     def _livepcs_scan_all(self, what):
@@ -3524,11 +3612,17 @@ class App(tk.Tk):
         self.queue_agent_want("ALL", "fix-all", True)
         self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) need the "
                                 "one-time installer." % (len(modern), len(old)), "Agent")
+        # Live progress bar over exactly the PCs that CAN apply it (current-agent ones) - not the old ones that
+        # ignore the job, so the bar doesn't wait forever on them (Rakesh, 15 Dec).
+        try:
+            self._fix_track([r.get("pc") for r in modern], "Fix everything")
+        except Exception:  # noqa: BLE001
+            pass
         if old:
-            self.livepcs_count.set("Fix sent to %d current PC(s). %d old PC(s) need the one-time installer."
-                                   % (len(modern), len(old)))
+            self.livepcs_count.set("%d old PC(s) need the one-time installer (UPDATE-Network-Doctor.cmd)."
+                                   % len(old))
         else:
-            self.livepcs_count.set("Fix queued for all PCs - they apply it within ~2 min.")
+            self.livepcs_count.set("")
         # Then try the agent push for any PC that CAN take it over the share (skips known-dead shares).
         self._livepcs_update_all(_from_fix_all=True)
 

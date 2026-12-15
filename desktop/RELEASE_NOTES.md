@@ -1,3 +1,13 @@
+## Network Doctor 8.83
+
+#### agent version 2.9.19   ·   mobile 1.91.0
+
+### A real progress bar when you fix PCs
+
+"Fix everything" used to just say "queued" and leave you guessing - no sign of how many were done, how many were left, or whether one had hung. There is now a live progress bar on the Computers page, like the scan bar: it shows "Fixing N PCs: X done, Y in progress, about Z min left", fills as each PC's agent applies the fix and re-checks itself, and when it finishes it tells you how many were fixed and names any PC that did not report back (so you know which ones may be off, slow, or need a restart). No more clicking Fix again and again with nothing on screen.
+
+---
+
 ## Network Doctor 8.82
 
 #### agent version 2.9.19   ·   mobile 1.91.0
