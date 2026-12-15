@@ -1478,6 +1478,7 @@ class UsageTab:
         f_apps = ttk.Frame(nb); nb.add(f_apps, text="Apps")
         f_sites = ttk.Frame(nb); nb.add(f_sites, text="Websites")
         f_devs = ttk.Frame(nb); nb.add(f_devs, text="By device")
+        f_waste = ttk.Frame(nb); nb.add(f_waste, text="Time wasters")
         f_big = ttk.Frame(nb); nb.add(f_big, text="Big downloads")
         f_pat = ttk.Frame(nb); nb.add(f_pat, text="Patterns")
         self._nb = nb
@@ -1510,6 +1511,18 @@ class UsageTab:
                                        sr=True)
         self.tv_devs.bind("<Double-1>", self._pick_dev)
 
+        # --- Time wasters: who spends the most ACTIVE TIME on personal/entertainment sites (online movies, reels,
+        # games). These use little data so "Big downloads" misses them - but they are what one working person
+        # notices in the person next to them (Rakesh, 15 Dec). Ranked worst-first by personal minutes for the
+        # chosen period, with their top time-wasting site and what share of their active time it is.
+        ttk.Label(f_waste, text="People by time spent on personal / entertainment sites (online movies, reels, "
+                  "games) in the chosen period - worst first. This catches streaming and gaming that uses little "
+                  "data. Change the period at the top.",
+                  foreground="#667085", wraplength=900, justify="left").pack(anchor="w", padx=6, pady=(8, 2))
+        self.tv_waste = UI["make_tree"](f_waste, ("dept", "pers", "work", "share", "top"),
+                                        ("Dept", "Personal time", "Work time", "Personal share", "Top site"),
+                                        (110, 120, 110, 120, 240), first=("Device / user", 220), sr=True)
+
         # --- Big downloads: a device pulling a lot of data in a short burst over the last 14 days (likely a movie
         # or big file). Works for phones too, whenever they are on office Wi-Fi (Rakesh, 15 Dec). We see the SIZE and
         # the top site of the burst, never the file itself - HTTPS is encrypted.
@@ -1523,7 +1536,7 @@ class UsageTab:
         # --- Patterns: what the advisor learned ---
         self.txt = UI["text_box"](f_pat)
 
-        for tv in (self.tv_apps, self.tv_devs, self.tv_sites, self.tv_big):
+        for tv in (self.tv_apps, self.tv_devs, self.tv_sites, self.tv_big, self.tv_waste):
             sortable(tv)
         self.devkeys = {}
         self.rows_apps, self.rows_sites = {}, {}
@@ -1599,6 +1612,29 @@ class UsageTab:
         except Exception:  # noqa: BLE001
             pass
 
+    def _waste_fill(self, s):
+        """Fill the Time wasters table: every device ranked by personal active minutes (worst first), with the
+        share of its active time that is personal and its top personal site."""
+        tv = self.tv_waste
+        for i in tv.get_children():
+            tv.delete(i)
+        devs = sorted(s.get("devices", []), key=lambda x: -(x.get("personal", 0) or 0))
+        for x in devs:
+            pers = x.get("personal", 0) or 0
+            work = x.get("work", 0) or 0
+            neut = x.get("neutral", 0) or 0
+            if pers <= 0:
+                continue                       # only show people with some personal time
+            active = pers + work + neut
+            share = round(pers * 100.0 / active) if active else 0
+            tag = "hot" if share >= 50 or pers >= 120 else ""
+            tv.insert("", "end", values=(x.get("name", x.get("dev", "")), x.get("dept", ""), self._m(pers),
+                                         self._m(work), f"{share}%", x.get("top", "")), tags=(tag,))
+        try:
+            tv.tag_configure("hot", foreground="#c0392b")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _apply(self, names, devkeys, s, ins, big=None):
         self._names = names
         self.devkeys = devkeys
@@ -1616,6 +1652,7 @@ class UsageTab:
         self.cb_dept.configure(values=["All"] + sorted({x["dept"] for x in s["devices"] if x.get("dept")}))
         self.fill()
         self._overview(s, tot, work, pers, score)
+        self._waste_fill(s)
         self._big_fill(names, big)
         self._advisor(ins, tot)
 

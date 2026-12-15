@@ -1,3 +1,13 @@
+## Network Doctor 8.98
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### "Time wasters" view - find who is watching/gaming even when data is low
+
+Online movies, reels and games use very little data, so they never show up as "big downloads" - which is exactly why it was hard to tell who was wasting time. The Usage tab now has a **"Time wasters"** sub-tab that ranks people by how much **active time** they spent on personal / entertainment sites in the chosen period, worst first. It shows each person's personal time vs work time, what share of their active time was personal, and their top time-wasting site. People over half their time on personal sites (or 2+ hours) are flagged in red. Change the period at the top (Today / 7 days / 30 days) to see a day or a whole month. Now you can point to the list instead of guessing - which keeps it fair to the people who are actually working.
+
+---
+
 ## Network Doctor 8.97
 
 #### agent version 2.9.25   ·   mobile 1.91.0
