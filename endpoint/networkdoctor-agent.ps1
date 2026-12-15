@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.19"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.20"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1127,10 +1127,33 @@ function Advanced-Threat-Scan {
         $office = @("winword.exe","excel.exe","powerpnt.exe","outlook.exe","msaccess.exe","mspub.exe")
         $browsers = @("chrome.exe","msedge.exe","firefox.exe","iexplore.exe","brave.exe")
         $shells = @("powershell.exe","pwsh.exe","cmd.exe","wscript.exe","cscript.exe","mshta.exe")
+        # SERVER processes that should essentially NEVER launch a command shell. When one does, it is the classic
+        # web-exploit signature (e.g. NemesIIS / CVE-2026-142748: an IIS worker w3wp.exe spawning cmd/powershell
+        # after a web shell is dropped). Unlike a browser/Office parent, a server parent spawning ANY shell is
+        # strong on its own, so this fires even without an encoded command line (Rakesh, 15 Dec: better breach
+        # detection). Updatable list - add new vulnerable servers here as advisories come.
+        $servers = @("w3wp.exe","httpd.exe","nginx.exe","tomcat.exe","tomcat9.exe","java.exe","javaw.exe",
+                     "php-cgi.exe","php.exe","sqlservr.exe","mysqld.exe","node.exe","ftpsvc.exe","smtpsvc.exe",
+                     "umworkerprocess.exe","msexchange*","wmsvc.exe")
         foreach ($p in $byId.Values) {
             $nm = "$($p.Name)".ToLower()
             $par = $byId[[int]$p.ParentProcessId]
             $pn = if ($par) { "$($par.Name)".ToLower() } else { "" }
+            # Server-process -> shell: almost never legitimate. Fire on the relationship itself; escalate the wording
+            # when the child is also running hidden/downloaded code.
+            $parIsServer = $false
+            foreach ($s in $servers) { if ($pn -like $s) { $parIsServer = $true; break } }
+            if ($shells -contains $nm -and $parIsServer) {
+                if (-not (& $okHit ($pn + '>' + $nm))) {
+                    $ccl2 = "$($p.CommandLine)".ToLower()
+                    $hot = ($ccl2 -match '-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{20,}' -or
+                            $ccl2 -match 'frombase64|downloadstring|downloadfile|invoke-webrequest|iwr\s|net\.webclient|bitsadmin|certutil|whoami|net\s+user|net\s+localgroup|-w(indowstyle)?\s+hidden')
+                    $msg = "$pn (a web/database server) started $($p.Name) - a server process launching a command shell is the signature of a web-server exploit (web shell / remote code execution, e.g. NemesIIS CVE-2026-142748). "
+                    $msg += if ($hot) { "It is also running hidden/downloaded commands. Treat this PC as BREACHED: isolate it, rotate its keys/passwords, and patch the server now." }
+                            else { "Unless an administrator ran this on purpose, treat this PC as breached and check the server for a dropped web shell." }
+                    Health-Row "bad_parent" "critical" "$pn -> $($p.Name)" $msg
+                }
+            }
             if ($shells -contains $nm -and ($office -contains $pn -or $browsers -contains $pn)) {
                 if (& $okHit ($pn + '>' + $nm)) { continue }
                 # A browser or Office launching a plain shell is NOT by itself an attack - Chrome/Edge legitimately
@@ -1272,6 +1295,45 @@ function Advanced-Threat-Scan {
             Health-Row "ransomware" "critical" "$sampleDir" ("RANSOMWARE SIGNS on this PC: $cryptHits files just turned into encrypted/.locked files in $sampleDir within half an hour. This is what ransomware does while it runs - quarantine this PC now and restore from backup.")
         } elseif ($noteHits -ge 2) {
             Health-Row "ransomware" "warning" "$sampleNote" ("Possible ransom note(s) found on this PC ($sampleNote). If files won't open or have odd new extensions, quarantine this PC and restore from backup; otherwise this may be a leftover from an old incident.")
+        }
+    } catch {}
+
+    # 6) WEB SHELL dropped in a web root (Rakesh, 15 Dec: NemesIIS / CVE-2026-142748). After exploiting an IIS/
+    #    web server, attackers drop a small script file (.aspx/.ashx/.asmx/.jsp/.php) into the site folder and
+    #    then run commands through it. We flag a server-side web file that was CREATED RECENTLY (last 10 days)
+    #    and either contains a web-shell tell (eval/exec of a request parameter, process start) or is tiny and
+    #    newly dropped into a known web root. Runs only when a web server is actually installed on this PC, so
+    #    ordinary office PCs do no work here.
+    try {
+        $hasWeb = (Test-Path "$env:SystemDrive\inetpub\wwwroot") -or
+                  (Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Name -match '^(w3wp|httpd|nginx|tomcat\d*|php-cgi)\.exe$' } | Select-Object -First 1)
+        if ($hasWeb) {
+            $roots = @("$env:SystemDrive\inetpub\wwwroot")
+            foreach ($extra in @("$env:SystemDrive\inetpub","$env:ProgramFiles\Apache*\htdocs",
+                                 "$env:ProgramData\*\wwwroot")) {
+                foreach ($g in @(Get-ChildItem -Path $extra -Directory -ErrorAction SilentlyContinue)) { $roots += $g.FullName }
+            }
+            $since = (Get-Date).AddDays(-10)
+            # web-shell code tells: run whatever the HTTP request sends. Deliberately specific to keep false
+            # positives near zero on legitimate app files.
+            $shellRe = '(?i)(eval\s*\(\s*request|eval\s*\(\s*\$_(get|post|request)|System\.Diagnostics\.Process|cmd\.exe|/c\s+|Runtime\.getRuntime|ProcessStartInfo|Server\.CreateObject\(.?WScript|FromBase64String\s*\(\s*Request|assert\s*\(\s*\$_)'
+            $hits = 0; $sample = ""
+            foreach ($root in ($roots | Select-Object -Unique)) {
+                if (-not (Test-Path -LiteralPath $root)) { continue }
+                foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue |
+                                 Where-Object { $_.Extension -match '(?i)\.(aspx|ashx|asmx|asp|jsp|jspx|php|phtml)$' -and
+                                                $_.CreationTime -gt $since } | Select-Object -First 400)) {
+                    $txt = ""
+                    try { $txt = Get-Content -LiteralPath $f.FullName -TotalCount 200 -ErrorAction SilentlyContinue -Raw } catch {}
+                    $small = $f.Length -lt 6000
+                    if (($txt -and $txt -match $shellRe) -or $small) {
+                        $hits++
+                        if (-not $sample) { $sample = $f.FullName }
+                        Health-Row "breach" "critical" $f.FullName ("Possible WEB SHELL on this web server: '$($f.Name)' was created on $($f.CreationTime.ToString('dd MMM HH:mm')) in a website folder and looks like attacker code (runs commands from web requests). This is how servers are taken over by flaws like NemesIIS (CVE-2026-142748). Isolate this server, remove the file after saving a copy, patch IIS/.NET, and rotate the ASP.NET machine keys so stolen keys can't be reused.")
+                    }
+                }
+            }
         }
     } catch {}
 }

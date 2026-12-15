@@ -40,6 +40,10 @@ STACK = {
     "Microsoft 365 / Outlook": ["outlook", "microsoft 365", "office 365", "exchange online", "m365",
                                 "microsoft exchange"],
     "Windows": ["windows ", "microsoft windows", "active directory", "smb ", "rdp ", "ntlm"],
+    # The office has a hosted Tally server (IIS / web) the accounts PCs reach by RDP, so IIS / ASP.NET / .NET
+    # web-server flaws (e.g. NemesIIS, CVE-2026-142748) affect it. Also catch generic web-server RCE (Rakesh, 15 Dec).
+    "Web / IIS server": ["iis ", "iis,", "internet information services", "asp.net", ".net framework",
+                         "web shell", "webshell", "nemesiis", "w3wp", ".aspx", "apache", "tomcat", "nginx"],
     "MikroTik router": ["mikrotik", "routeros", "winbox"],
     "CCTV cameras / NVR": ["hikvision", "dahua", "xmeye", "cctv", "nvr ", "dvr ", "ip camera", "onvif"],
     "Google Workspace": ["google workspace", "gmail", "google sheets", "google drive"],

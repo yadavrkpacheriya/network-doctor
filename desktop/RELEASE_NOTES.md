@@ -1,6 +1,16 @@
+## Network Doctor 8.85
+
+#### agent version 2.9.20   ·   mobile 1.91.0
+
+### Catches web-server break-ins (web shells)
+
+Added detection for the way servers are taken over by flaws like NemesIIS (CVE-2026-142748): the agent now raises a breach alert when a web or database server process (IIS's w3wp.exe, Apache, Tomcat, SQL Server, PHP, Node...) launches a command shell, and when a new web-shell file (.aspx/.ashx/.php/.jsp...) appears in a website folder - the two classic signs of a hacked server. It only looks on PCs that actually run a web server, so ordinary PCs do no extra work. The daily threat feed also now flags IIS / ASP.NET / .NET web-server advisories as "affects you", since the office Tally server is web-hosted.
+
+---
+
 ## Network Doctor 8.84
 
-#### agent version 2.9.19   ·   mobile 1.91.0
+#### agent version 2.9.20   ·   mobile 1.91.0
 
 ### Renamed PCs ask you what to do, right from the list
 
