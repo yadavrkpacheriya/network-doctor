@@ -10,7 +10,6 @@ import 'common.dart' show ensureWifiPermission;
 import 'nvr_screen.dart';
 import 'router_screen.dart';
 import 'device_screen.dart';
-import 'clean_screen.dart';
 
 /// Engineer's tools: ping, port scan, switch details, DNS, speed, Wake-on-LAN, subnet calculator.
 
@@ -56,9 +55,10 @@ class ToolsScreen extends StatelessWidget {
         tool(const Color(0xFF1D4ED8), Icons.dvr, 'NVR / DVR cameras',
             'Read every recorder, find duplicate cameras and cameras not in any DVR/NVR - no PC',
             const NvrScreen()),
-        _header(context, 'Your phone', const Color(0xFF7C3AED)),
-        tool(const Color(0xFF7C3AED), Icons.cleaning_services, 'Phone clean-up',
-            'Find duplicate, junk and big files, free space and keep the phone fast', const CleanScreen()),
+        // Phone clean-up tile removed for the store build (Rakesh, 15 Dec): the whole-phone file cleaner needs the
+        // "All files access" (MANAGE_EXTERNAL_STORAGE) permission, which Google Play restricts to file-manager apps
+        // and would reject here. The real deep-clean runs on the office PCs through the agent, unaffected. CleanScreen
+        // stays in the codebase so it can be re-enabled if the app is ever published as a file utility.
         _header(context, 'This PC & helpers', const Color(0xFFA16207)),
         tool(const Color(0xFFA16207), Icons.power_settings_new, 'Wake-on-LAN', 'Switch on a PC that is off',
             const _WolTool()),

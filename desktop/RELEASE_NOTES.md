@@ -1,3 +1,13 @@
+## Network Doctor 8.77
+
+#### agent version 2.9.19   ·   mobile 1.89.0
+
+### Phone app: removed the "all files access" permission for the Play Store
+
+The phone build no longer requests the "All files access" (MANAGE_EXTERNAL_STORAGE) permission or the old read/write storage permissions. These were only used by the whole-phone file clean-up tile, which is restricted by Google Play and would block the store listing. The tile is hidden in this build; the real deep scan and clean still run on the office PCs through the agent, unchanged. This clears the Play Store submission.
+
+---
+
 ## Network Doctor 8.76
 
 #### agent version 2.9.19   ·   mobile 1.88.0
