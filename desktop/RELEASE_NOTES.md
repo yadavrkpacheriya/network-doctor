@@ -1,3 +1,15 @@
+## Network Doctor 8.97
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### "Big downloads" view - spot movies and large grabs, phones included
+
+The Usage tab has a new **"Big downloads"** sub-tab. It lists any device that pulled a lot of data in a short burst over the last 14 days - the likely signature of a movie, game or large file - with the size in GB, how many days it spanned, the active hours, and the top site of the burst. Phones count too, as long as they were on office Wi-Fi. Rows worth blocking are shown in red.
+
+A note on what's possible: on office Wi-Fi the network can see **which site** a phone talked to and **how much data** it moved, so heavy streaming (Netflix, YouTube) or a big download stands out. It cannot see the actual file or page - web traffic is encrypted - and it sees nothing at all when a phone is on mobile data (4G/5G) instead of the office Wi-Fi.
+
+---
+
 ## Network Doctor 8.96
 
 #### agent version 2.9.25   ·   mobile 1.91.0

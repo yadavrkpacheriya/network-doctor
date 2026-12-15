@@ -1478,6 +1478,7 @@ class UsageTab:
         f_apps = ttk.Frame(nb); nb.add(f_apps, text="Apps")
         f_sites = ttk.Frame(nb); nb.add(f_sites, text="Websites")
         f_devs = ttk.Frame(nb); nb.add(f_devs, text="By device")
+        f_big = ttk.Frame(nb); nb.add(f_big, text="Big downloads")
         f_pat = ttk.Frame(nb); nb.add(f_pat, text="Patterns")
         self._nb = nb
 
@@ -1509,10 +1510,20 @@ class UsageTab:
                                        sr=True)
         self.tv_devs.bind("<Double-1>", self._pick_dev)
 
+        # --- Big downloads: a device pulling a lot of data in a short burst over the last 14 days (likely a movie
+        # or big file). Works for phones too, whenever they are on office Wi-Fi (Rakesh, 15 Dec). We see the SIZE and
+        # the top site of the burst, never the file itself - HTTPS is encrypted.
+        ttk.Label(f_big, text="Devices that pulled a lot of data in a short time (last 14 days) - likely a movie or "
+                  "large file. Phones count too, but only while on office Wi-Fi.",
+                  foreground="#667085", wraplength=900, justify="left").pack(anchor="w", padx=6, pady=(8, 2))
+        self.tv_big = UI["make_tree"](f_big, ("gb", "when", "hours", "site"),
+                                      ("Size GB", "On how many days", "Active hrs", "Top site of the burst"),
+                                      (90, 150, 90, 300), first=("Device / user", 220), sr=True)
+
         # --- Patterns: what the advisor learned ---
         self.txt = UI["text_box"](f_pat)
 
-        for tv in (self.tv_apps, self.tv_devs, self.tv_sites):
+        for tv in (self.tv_apps, self.tv_devs, self.tv_sites, self.tv_big):
             sortable(tv)
         self.devkeys = {}
         self.rows_apps, self.rows_sites = {}, {}
@@ -1551,22 +1562,44 @@ class UsageTab:
             s = store.cached(("summary", days, dev, time.strftime("%Y-%m-%d")), lambda: store.summary(days, dev),
                              max_age=30)
             ins = store.cached(("insights", time.strftime("%Y-%m-%d")), store.insights, max_age=120)
-            res = (names, devkeys, s, ins, None)
+            big = store.cached(("heavy", time.strftime("%Y-%m-%d")), lambda: store.heavy_downloads(days=14),
+                               max_age=120)
+            res = (names, devkeys, s, ins, big, None)
         except Exception as e:  # noqa: BLE001 - a bad read must never leave the tab stuck on "Loading"
-            res = (None, None, None, None, e)
+            res = (None, None, None, None, None, e)
         q.put(("call", lambda: self._loaded(*res)))
 
-    def _loaded(self, names, devkeys, s, ins, err):
+    def _loaded(self, names, devkeys, s, ins, big, err):
         self._busy = False
         again, self._again = getattr(self, "_again", None), None
         if err is not None:
             self.var_kpi.set(f"Could not read the usage history: {type(err).__name__}: {err}")
         else:
-            self._apply(names, devkeys, s, ins)
+            self._apply(names, devkeys, s, ins, big)
         if again:
             self.refresh()
 
-    def _apply(self, names, devkeys, s, ins):
+    def _big_fill(self, names, big):
+        """Fill the Big downloads table. Resolve each device MAC to its friendly name."""
+        tv = self.tv_big
+        for i in tv.get_children():
+            tv.delete(i)
+        for r in (big or []):
+            dv = r.get("dev", "")
+            nm = (names.get(dv) or {}).get("name") if names else None
+            label = nm or dv
+            gb = round((r.get("down_mb", 0) or 0) / 1024.0, 2)
+            site = r.get("site", "") or r.get("app", "")
+            dys = r.get("days", 1) or 1
+            when = "1 day" if dys == 1 else f"{dys} days"
+            tag = "block" if r.get("suggest_block") else ""
+            tv.insert("", "end", values=(label, gb, when, r.get("hours", ""), site), tags=(tag,))
+        try:
+            tv.tag_configure("block", foreground="#c0392b")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply(self, names, devkeys, s, ins, big=None):
         self._names = names
         self.devkeys = devkeys
         self.cb_dev.configure(values=list(self.devkeys))
@@ -1583,6 +1616,7 @@ class UsageTab:
         self.cb_dept.configure(values=["All"] + sorted({x["dept"] for x in s["devices"] if x.get("dept")}))
         self.fill()
         self._overview(s, tot, work, pers, score)
+        self._big_fill(names, big)
         self._advisor(ins, tot)
 
     def _overview(self, s, tot, work, pers, score):
