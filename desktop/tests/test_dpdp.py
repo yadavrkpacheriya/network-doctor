@@ -50,6 +50,31 @@ class Assess(unittest.TestCase):
         self.assertEqual(a["verdict"], "OK")
         self.assertEqual(a["checks"]["encrypted"], "unknown")
 
+    def test_win10_without_tpm_flags_replace_as_hardware(self):
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "none"}, today=TODAY)
+        self.assertEqual(a["verdict"], "REPLACE")
+        self.assertTrue(any("no TPM 2.0" in f for f in a["fixes"]))
+
+    def test_win10_with_tpm2_is_upgradeable(self):
+        a = D.assess({"os_name": "Windows 10 Pro", "os_version": "10.0.19045", "tpm": "2.0",
+                      "secure_boot": "on"}, today=TODAY)
+        self.assertEqual(a["verdict"], "REPLACE")
+        self.assertTrue(a["win11_capable"])
+
+    def test_autologin_and_unactivated_fail_on_supported_os(self):
+        a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "auto_login": "on",
+                      "activated": "no", "encrypted": "on", "firewall": "on", "screen_lock": "on"}, today=TODAY)
+        self.assertEqual(a["verdict"], "FIX")
+        self.assertEqual(a["checks"]["no_autologin"], "fail")
+        self.assertEqual(a["checks"]["activated"], "fail")
+
+    def test_tpm_alone_does_not_fail_a_safe_supported_pc(self):
+        # supported OS, all safeguards on, but TPM missing -> still OK (TPM is readiness info, not a DPDP fail)
+        a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "encrypted": "on", "firewall": "on",
+                      "windows_update": "on", "screen_lock": "on", "activated": "yes", "updates": "current",
+                      "auto_login": "off", "tpm": "none"}, today=TODAY)
+        self.assertEqual(a["verdict"], "OK")
+
     def test_summary_counts(self):
         res = [D.assess({"os_name": "Windows 10", "os_version": "10.0.19045"}, today=TODAY),
                D.assess({"os_name": "Windows 11", "os_version": "10.0.22631", "encrypted": "off"}, today=TODAY),

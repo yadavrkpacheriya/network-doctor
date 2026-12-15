@@ -21,7 +21,8 @@ WIN10_EOL = datetime.date(2025, 10, 14)
 WIN7_EOL = datetime.date(2020, 1, 14)
 WIN8_EOL = datetime.date(2023, 1, 10)
 
-CHECKS = ["os_supported", "encrypted", "antivirus", "firewall", "windows_update", "screen_lock"]
+CHECKS = ["os_supported", "activated", "updates_current", "encrypted", "antivirus", "firewall",
+          "windows_update", "screen_lock", "no_autologin", "tpm", "secure_boot"]
 
 
 def _ver(os_version):
@@ -100,16 +101,71 @@ def assess(hw, today=None):
     flag("screen_lock", "on", "The screen does not lock itself when idle - anyone can read personal data on an unattended PC.",
          "Set the screen to lock after a few minutes (a password-protected screen saver or Windows lock).")
 
-    # Verdict: REPLACE if the OS is EOL (can't be patched without an upgrade/new PC); else FIX if any safeguard
-    # fails; else OK.
+    # Windows activated (genuine / licensed). An unactivated PC misses some settings and signals unmanaged software.
+    act = (hw.get("activated") or "").lower()
+    if act == "yes":
+        checks["activated"] = "pass"
+    elif act == "no":
+        checks["activated"] = "fail"
+        reasons.append("Windows is not activated (not genuinely licensed) on this PC.")
+        fixes.append("Activate Windows with a valid licence.")
+    else:
+        checks["activated"] = "unknown"
+
+    # Security updates current (a patch installed in the last ~45 days).
+    upd = (hw.get("updates") or "").lower()
+    if upd == "current":
+        checks["updates_current"] = "pass"
+    elif upd == "behind":
+        checks["updates_current"] = "fail"
+        reasons.append("No security update has installed recently - the PC is behind on patches.")
+        fixes.append("Run Windows Update and install the pending security updates.")
+    else:
+        checks["updates_current"] = "unknown"
+
+    # No auto-login (auto-login stores the password in the registry in clear text - a real data risk).
+    al = (hw.get("auto_login") or "").lower()
+    if al == "off":
+        checks["no_autologin"] = "pass"
+    elif al == "on":
+        checks["no_autologin"] = "fail"
+        reasons.append("Automatic login is on - the account password is stored in plain text and anyone who starts the PC is signed in.")
+        fixes.append("Turn off automatic login so the PC asks for a password at start-up.")
+    else:
+        checks["no_autologin"] = "unknown"
+
+    # TPM 2.0 and Secure Boot - mainly Windows-11 readiness (and needed for strong BitLocker). Treated as INFO:
+    # a missing TPM doesn't by itself fail DPDP, but it tells you whether an EOL PC can even be UPGRADED to Win11
+    # or must be REPLACED.
+    tpm = (hw.get("tpm") or "").lower()
+    checks["tpm"] = "pass" if tpm == "2.0" else ("unknown" if tpm in ("", None) else "fail")
+    sb = (hw.get("secure_boot") or "").lower()
+    checks["secure_boot"] = "pass" if sb == "on" else ("unknown" if sb == "" else "fail")
+    win11_capable = (checks["tpm"] == "pass" and checks["secure_boot"] != "fail")
+
+    # Verdict:
+    #  REPLACE - OS out of security support. If it also lacks TPM 2.0, it probably can't even upgrade to Win11,
+    #            so it's a hardware replacement; otherwise it can be upgraded in place.
+    #  FIX     - supported OS but a DPDP safeguard is off (encryption, antivirus, firewall, updates, lock,
+    #            activation, auto-login).
+    #  OK      - supported and the safeguards we can see are in place.
+    # TPM / Secure Boot alone never force FIX on a supported, otherwise-safe PC - they're readiness info.
+    safeguard_fail = any(checks[k] == "fail" for k in
+                         ("activated", "updates_current", "encrypted", "firewall", "windows_update",
+                          "screen_lock", "no_autologin"))
     if checks["os_supported"] == "fail":
         verdict = "REPLACE"
-        fixes.insert(0, "Upgrade this PC to a supported Windows (11), or replace it if it cannot run Windows 11.")
-    elif any(v == "fail" for v in checks.values()):
+        if tpm and tpm != "2.0":
+            fixes.insert(0, "This PC has no TPM 2.0, so it likely cannot upgrade to Windows 11 - plan to replace it.")
+        else:
+            fixes.insert(0, "Upgrade this PC to a supported Windows (11)" +
+                         (" - it looks Windows-11 capable." if win11_capable else ", or replace it if it cannot run Windows 11."))
+    elif safeguard_fail:
         verdict = "FIX"
     else:
         verdict = "OK"
-    return {"verdict": verdict, "checks": checks, "reasons": reasons, "fixes": fixes, "os_text": text}
+    return {"verdict": verdict, "checks": checks, "reasons": reasons, "fixes": fixes, "os_text": text,
+            "win11_capable": win11_capable}
 
 
 def summary(assessments):

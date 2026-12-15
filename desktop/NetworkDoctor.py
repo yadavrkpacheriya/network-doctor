@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.93"
+VERSION = "8.94"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8497,9 +8497,10 @@ class App(tk.Tk):
                 "ones a PC can report: supported Windows, disk encryption, antivirus, firewall, Windows Update and "
                 "screen auto-lock. It is an internal aid, not legal advice." % (len(items), s["OK"], s["FIX"], s["REPLACE"]))
         tk.Label(w, text=head, justify="left", anchor="w", wraplength=1040, padx=12, pady=10).pack(fill="x")
-        cols = ("verdict", "os", "enc", "av", "fw", "wu", "lock", "why")
-        heads = ("Status", "Windows", "Encrypted", "Antivirus", "Firewall", "Updates", "Screen lock", "What to do")
-        tv = make_tree(w, cols, heads, (90, 230, 85, 90, 80, 80, 90, 360), first=("PC", 150), sr=True)
+        cols = ("verdict", "os", "act", "upd", "enc", "av", "fw", "lock", "nolog", "tpm", "sb", "why")
+        heads = ("Status", "Windows", "Activated", "Updates", "Encrypted", "Antivirus", "Firewall",
+                 "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "What to do")
+        tv = make_tree(w, cols, heads, (84, 210, 72, 70, 76, 80, 68, 80, 86, 66, 82, 300), first=("PC", 140), sr=True)
         tv.tag_configure("REPLACE", background="#fde8e8", foreground="#b42318")
         tv.tag_configure("FIX", background="#fef3c7")
         tv.tag_configure("OK", background="#e9f9ef", foreground="#047857")
@@ -8510,14 +8511,15 @@ class App(tk.Tk):
         for host, a, hw in items:
             c = a["checks"]
             why = a["os_text"] if a["verdict"] == "REPLACE" else "; ".join(a["fixes"][:2]) if a["fixes"] else "All good"
+            av = "yes" if c["antivirus"] == "pass" else mark(c["antivirus"])
             tv.insert("", "end", text=host, tags=(a["verdict"],),
-                      values=(a["verdict"], a["os_text"][:34], mark(c["encrypted"]),
-                              "yes" if c["antivirus"] == "pass" else mark(c["antivirus"]),
-                              mark(c["firewall"]), mark(c["windows_update"]), mark(c["screen_lock"]), why))
-            rows_for_xlsx.append([host, a["verdict"], a["os_text"], mark(c["encrypted"]),
-                                  "yes" if c["antivirus"] == "pass" else mark(c["antivirus"]),
-                                  mark(c["firewall"]), mark(c["windows_update"]), mark(c["screen_lock"]),
-                                  "; ".join(a["reasons"]), "; ".join(a["fixes"])])
+                      values=(a["verdict"], a["os_text"][:30], mark(c["activated"]), mark(c["updates_current"]),
+                              mark(c["encrypted"]), av, mark(c["firewall"]), mark(c["screen_lock"]),
+                              mark(c["no_autologin"]), mark(c["tpm"]), mark(c["secure_boot"]), why))
+            rows_for_xlsx.append([host, a["verdict"], a["os_text"], mark(c["activated"]), mark(c["updates_current"]),
+                                  mark(c["encrypted"]), av, mark(c["firewall"]), mark(c["windows_update"]),
+                                  mark(c["screen_lock"]), mark(c["no_autologin"]), mark(c["tpm"]),
+                                  mark(c["secure_boot"]), "; ".join(a["reasons"]), "; ".join(a["fixes"])])
         bar = ttk.Frame(w, padding=(10, 8))
         bar.pack(fill="x")
 
@@ -8530,8 +8532,8 @@ class App(tk.Tk):
                                              defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
             if not p:
                 return
-            hdr = ["PC", "Status", "Windows", "Encrypted", "Antivirus", "Firewall", "Updates", "Screen lock",
-                   "Why", "What to do"]
+            hdr = ["PC", "Status", "Windows", "Activated", "Updates current", "Encrypted", "Antivirus", "Firewall",
+                   "Windows Update", "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "Why", "What to do"]
             nd_xlsx.write(p, hdr, rows_for_xlsx, sheet="DPDP check")
             self.var_status.set("Saved DPDP check to %s" % p)
             try:

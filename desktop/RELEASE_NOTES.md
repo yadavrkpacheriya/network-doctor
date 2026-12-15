@@ -1,6 +1,16 @@
+## Network Doctor 8.94
+
+#### agent version 2.9.24   ·   mobile 1.91.0
+
+### DPDP check now covers TPM, activation, auto-login and more
+
+The DPDP compliance check now also reports, per PC: whether Windows is activated (genuinely licensed), whether security updates are current, whether automatic login is on (which stores the password in plain text - a real risk), and whether the PC has TPM 2.0 and Secure Boot. TPM and Secure Boot are shown as readiness info - they decide whether a Windows-10 PC can be upgraded to Windows 11 or has to be replaced, so the "Replace" advice now tells you which it is. Activation, up-to-date patches and auto-login count as fixable safeguards. All of it is in the on-screen table and the Excel export.
+
+---
+
 ## Network Doctor 8.93
 
-#### agent version 2.9.23   ·   mobile 1.91.0
+#### agent version 2.9.24   ·   mobile 1.91.0
 
 ### DPDP compliance check for every PC
 

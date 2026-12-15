@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.23"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.24"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3445,6 +3445,38 @@ function Send-Details {
         $sc = Get-ItemProperty "HKCU:\Control Panel\Desktop" -Name ScreenSaveActive, ScreenSaverIsSecure, ScreenSaveTimeOut -ErrorAction SilentlyContinue
         if ($sc -and [int]$sc.ScreenSaveActive -eq 1 -and [int]$sc.ScreenSaverIsSecure -eq 1 -and [int]$sc.ScreenSaveTimeOut -le 900) { $lock = "on" } else { $lock = "off" }
     } catch {}
+    # More DPDP / Windows-11-readiness signals (Rakesh, 15 Dec): TPM 2.0, Secure Boot, Windows activated (genuine),
+    # auto-login (a plaintext password in the registry - a real risk), and whether security updates are current.
+    $tpm = ""
+    try {
+        $t = Get-CimInstance -Namespace root/cimv2/security/MicrosoftTpm -ClassName Win32_Tpm -ErrorAction SilentlyContinue
+        if ($t) {
+            $spec = "$($t.SpecVersion)"            # e.g. "2.0, 0, 1.38"
+            $enabled = ($t.IsEnabled_InitialValue -ne $false)
+            if ($spec -match '^\s*2\.0') { $tpm = if ($enabled) { "2.0" } else { "2.0-off" } }
+            elseif ($spec) { $tpm = "old" }
+            else { $tpm = "present" }
+        } else { $tpm = "none" }
+    } catch { $tpm = "" }
+    $secureboot = ""
+    try { $sb = Confirm-SecureBootUEFI -ErrorAction SilentlyContinue; if ($null -ne $sb) { $secureboot = if ($sb) { "on" } else { "off" } } } catch {}
+    $activated = ""
+    try {
+        $lic = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
+               Select-Object -First 1
+        if ($lic) { $activated = if ([int]$lic.LicenseStatus -eq 1) { "yes" } else { "no" } }
+    } catch {}
+    $autologin = ""
+    try {
+        $wl = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -ErrorAction SilentlyContinue
+        $autologin = if ($wl -and [int]($wl.AutoAdminLogon) -eq 1 -and $wl.DefaultPassword) { "on" } else { "off" }
+    } catch {}
+    # security updates current: any update installed in the last ~45 days = patched recently; else behind.
+    $updates = ""
+    try {
+        $last = (Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $_.InstalledOn } | Sort-Object InstalledOn -Descending | Select-Object -First 1).InstalledOn
+        if ($last) { $updates = if (((Get-Date) - $last).TotalDays -le 45) { "current" } else { "behind" } }
+    } catch {}
     $prn = (@(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax' }) | ForEach-Object { $_.Name }) -join '; '
     # Per-disk HEALTH for the fleet "Disks to replace" view (Rakesh, 11 Dec: show every PC's real disk health % so
     # worn disks can be replaced in one batch). SSD "health %" = 100 - life-used; an HDD has no wear counter, so its
@@ -3486,6 +3518,7 @@ function Send-Details {
              graphics=$gpu; system_type=$sysType; pen_touch=$penTouch; ram_total_gb=[math]::Round(([double]$cs.TotalPhysicalMemory)/1GB,1);
              logged_on=[string]$cs.UserName; antivirus=$av; printers=$prn;
              encrypted=$encrypted; firewall=$fw; screen_lock=$lock;
+             tpm=$tpm; secure_boot=$secureboot; activated=$activated; auto_login=$autologin; updates=$updates;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
