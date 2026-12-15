@@ -1,3 +1,13 @@
+## Network Doctor 8.76
+
+#### agent version 2.9.19   ·   mobile 1.88.0
+
+### Phone app: one-time setup tidied away
+
+The Home tab's one-time setup items - push notifications, the agent install file, and the setup checklist - now sit in a single collapsible "Setup & install" section at the bottom of Home, so the daily view (devices, alerts, internet) is up top. Once setup looks done, the section collapses itself with a green tick; while there's still something to configure, it stays open to guide a fresh install.
+
+---
+
 ## Network Doctor 8.75
 
 #### agent version 2.9.19   ·   mobile 1.87.0

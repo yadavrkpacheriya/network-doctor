@@ -53,6 +53,12 @@ class SummaryTab extends StatelessWidget {
     final score = work + pers > 0 ? (100 * work / (work + pers)).round() : null;
     final topApps = _maps(today?['apps']);
     final checklist = _maps(s['checklist']);
+    // Setup is "done enough" to collapse the one-time section: push notifications are configured and nothing in the
+    // checklist is still failing (a null/unknown item doesn't count as a failure). While still setting up, the
+    // section stays open so a fresh install is guided.
+    final pushDone = '${s['push_topic'] ?? ''}'.isNotEmpty;
+    final checklistOk = checklist.isNotEmpty && !checklist.any((c) => c['ok'] == false);
+    final setupLooksDone = pushDone && checklistOk;
     final st = Map<String, dynamic>.from(((s['monitor'] as Map?)?['status'] as Map?) ?? const {});
     final feeds = ['flows', 'syslog'].where((k) => '${st[k] ?? ''}'.contains('receiving')).length;
     final cats2 = <String, int>{};
@@ -144,30 +150,57 @@ class SummaryTab extends StatelessWidget {
         const SizedBox(height: 8),
         const _ThreatNewsCard(),
         const SizedBox(height: 8),
-        _PushSetupCard(topic: '${s['push_topic'] ?? ''}'),
-        const SizedBox(height: 8),
-        const _SetupDownloadCard(),
-        const SizedBox(height: 8),
-        Text('Setup checklist', style: t.titleMedium),
-        if (checklist.isEmpty)
-          const Card(child: ListTile(title: Text('Update Network Doctor on the PC to 3.13 or newer to see this.'))),
-        for (final c in checklist)
-          Card(
-            child: ListTile(
-              dense: true,
-              leading: Icon(
-                  c['ok'] == true
-                      ? Icons.check_circle
-                      : c['ok'] == null
-                          ? Icons.radio_button_unchecked
-                          : Icons.cancel,
-                  color: c['ok'] == true ? Colors.green.shade700 : (c['ok'] == null ? Colors.grey : Colors.red.shade700)),
-              title: Text('${c['title']}'),
-              subtitle: Text('${c['detail']}'),
+        // One-time setup (push notifications, agent install, setup checklist) lives in a single collapsible section
+        // at the BOTTOM of Home, so it doesn't push the daily view down (Rakesh, 15 Dec). It starts collapsed once
+        // setup looks done - push is configured and no checklist item is still failing - and expands itself while
+        // there's still something to set up, so a new install is still guided.
+        Card(
+          child: Theme(
+            // hide the ExpansionTile's default divider lines for a cleaner card
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              initiallyExpanded: !setupLooksDone,
+              leading: Icon(setupLooksDone ? Icons.check_circle : Icons.settings_outlined,
+                  color: setupLooksDone ? Colors.green.shade700 : null),
+              title: Text('Setup & install', style: t.titleMedium),
+              subtitle: Text(setupLooksDone ? 'All set - tap to view' : 'One-time setup steps',
+                  style: t.bodySmall),
+              childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              children: [
+                _PushSetupCard(topic: '${s['push_topic'] ?? ''}'),
+                const SizedBox(height: 8),
+                const _SetupDownloadCard(),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, bottom: 4),
+                  child: Text('Setup checklist', style: t.titleMedium),
+                ),
+                if (checklist.isEmpty)
+                  const Card(child: ListTile(title: Text('Update Network Doctor on the PC to 3.13 or newer to see this.'))),
+                for (final c in checklist)
+                  Card(
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(
+                          c['ok'] == true
+                              ? Icons.check_circle
+                              : c['ok'] == null
+                                  ? Icons.radio_button_unchecked
+                                  : Icons.cancel,
+                          color: c['ok'] == true ? Colors.green.shade700 : (c['ok'] == null ? Colors.grey : Colors.red.shade700)),
+                      title: Text('${c['title']}'),
+                      subtitle: Text('${c['detail']}'),
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text('Fix the red lines on the PC: Network Doctor > Home.', style: t.bodySmall),
+                ),
+              ],
             ),
           ),
-        const SizedBox(height: 4),
-        Text('Fix the red lines on the PC: Network Doctor > Home.', style: t.bodySmall),
+        ),
       ]),
     );
   }
