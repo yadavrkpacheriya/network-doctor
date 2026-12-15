@@ -20,10 +20,10 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
-    <!-- Kept in the sideloaded/office APK so the in-app updater can install updates; stripped from the
-         Google Play bundle (ND_PLAY=1 sets installPackagesNode="remove") because Play updates the app
-         itself and forbids self-install (Rakesh, 15 Dec). -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="${installPackagesNode}"/>
+    <!-- Lets the in-app updater install downloaded updates. Present in the sideloaded / office-pushed APK;
+         the Google Play bundle build strips this line (see the "Play bundle" CI step) because Play updates
+         the app itself and forbids self-install (Rakesh, 15 Dec). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- In-app notifications for serious alerts (breach, internet/router down) + the background poller that
          delivers them when the app is closed (no second app, no Firebase). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

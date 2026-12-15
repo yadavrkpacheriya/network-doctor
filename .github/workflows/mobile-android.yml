@@ -123,14 +123,17 @@ jobs:
 
       - name: Build Play Store bundle (.aab)
         if: env.KS_B64 != ''
-        env:
-          # ND_PLAY=1 makes Gradle strip REQUEST_INSTALL_PACKAGES from the bundle manifest; the matching
-          # --dart-define compiles out the in-app self-updater. Play updates the app itself and forbids
-          # self-install, so the Play build carries neither (Rakesh, 15 Dec). The APK build above has no
-          # ND_PLAY, so sideloaded / office-pushed installs keep the updater.
-          ND_PLAY: "1"
         run: |
+          # Google Play forbids an app downloading & installing its own APK (REQUEST_INSTALL_PACKAGES)
+          # outside Play. The APK above (built first) keeps it so the office/sideloaded in-app updater
+          # works; here we strip that one permission line from the manifest and compile out the updater UI
+          # (--dart-define=ND_PLAY=true) just for the Play bundle - Play updates the app itself (Rakesh, 15 Dec).
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          cp "$MANIFEST" "$MANIFEST.bak"
+          grep -v 'android.permission.REQUEST_INSTALL_PACKAGES' "$MANIFEST.bak" > "$MANIFEST"
+          if grep -q REQUEST_INSTALL_PACKAGES "$MANIFEST"; then echo "::error::failed to strip REQUEST_INSTALL_PACKAGES"; exit 1; fi
           flutter build appbundle --release --dart-define=ND_PLAY=true
+          mv "$MANIFEST.bak" "$MANIFEST"   # restore source so nothing else is affected
           cp build/app/outputs/bundle/release/app-release.aab build/NetworkDoctor-Android.aab
 
       - uses: actions/upload-artifact@v4
