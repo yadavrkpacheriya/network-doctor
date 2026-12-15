@@ -122,27 +122,47 @@ class UndoFor(_ut.TestCase):
         self.assertEqual(T.undo_for(s).count("remove"), 1)
 
 
-def test_carry_pc_tag_follows_rename():
-    """A PC renamed (or given a new network card) keeps its tag details via the stable machine_id."""
+def test_carry_pc_tag_records_pending_rename():
+    """A rename is RECORDED as pending (not applied silently): the old name stays, a pc_renames entry appears."""
     db = {}
     T.set_tag(db, "AA:BB:CC:DD:EE:01", name="Sanju", owner="Sanju Kumar", dept="Accounts",
               serial="SN123", purchase_date="2024-05-10", machine_id="M1")
     assert T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:01"], "FANAIR") is True
     t = T.tags_of(db)["AA:BB:CC:DD:EE:01"]
+    assert t["name"] == "Sanju"                       # name NOT changed yet - waiting on the user's choice
+    assert db["pc_renames"]["M1"]["old"] == "Sanju" and db["pc_renames"]["M1"]["new"] == "FANAIR"
+
+
+def test_apply_pc_rename_keeps_details():
+    """When the user chooses 'keep details', the new name is applied and every detail is kept."""
+    db = {}
+    T.set_tag(db, "AA:BB:CC:DD:EE:01", name="Sanju", owner="Sanju Kumar", dept="Accounts",
+              serial="SN123", purchase_date="2024-05-10", machine_id="M1")
+    T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:01"], "FANAIR")
+    assert T.apply_pc_rename(db, "M1", keep_details=True) == "FANAIR"
+    t = T.tags_of(db)["AA:BB:CC:DD:EE:01"]
     assert t["name"] == "FANAIR"
     assert t["owner"] == "Sanju Kumar" and t["dept"] == "Accounts"
     assert t["serial"] == "SN123" and t["purchase_date"] == "2024-05-10"
-    # labels (used by the scan engine for the display name) are updated too
     assert db["labels"]["AA:BB:CC:DD:EE:01"] == "FANAIR"
+    assert "M1" not in db.get("pc_renames", {})       # pending decision cleared
 
 
-def test_carry_pc_tag_new_network_card():
-    """Rename plus a different adapter MAC: details move to the new MAC, keyed on machine_id."""
+def test_carry_pc_tag_auto_rename_applies_immediately():
+    """auto_rename=True (the opt-in setting) applies the new name straight away, keeping details."""
     db = {}
     T.set_tag(db, "AA:BB:CC:DD:EE:01", name="Sanju", owner="Sanju Kumar", serial="SN123", machine_id="M1")
-    T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:99"], "FANAIR")
+    T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:99"], "FANAIR", auto_rename=True)
     t = T.tags_of(db)["AA:BB:CC:DD:EE:99"]
     assert t["name"] == "FANAIR" and t["owner"] == "Sanju Kumar" and t["serial"] == "SN123"
+
+
+def test_carry_pc_tag_first_name_set_without_prompt():
+    """A PC with no prior tagged name just gets its name set - that is not a rename, so no pending decision."""
+    db = {}
+    T.carry_pc_tag(db, "M1", ["AA:BB:CC:DD:EE:01"], "FANAIR")
+    assert T.tags_of(db)["AA:BB:CC:DD:EE:01"]["name"] == "FANAIR"
+    assert "M1" not in db.get("pc_renames", {})
 
 
 def test_carry_pc_tag_safe_without_machine_id():

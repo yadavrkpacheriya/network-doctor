@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.83"
+VERSION = "8.84"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1731,12 +1731,16 @@ class App(tk.Tk):
         for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
+        # A renamed PC is shown in violet with "(was OLD)" until you decide whether to keep its old tag details
+        # or edit them - right-click the row for the two choices (Rakesh, 15 Dec).
+        self.livepcs_tv.tag_configure("renamed", background="#efe6ff", foreground="#5b21b6")
         # single click on a row opens that PC's full window (its name is the obvious thing to click); Enter does too
         def _click_open(e):
             if self.livepcs_tv.identify_row(e.y):      # only when a real row was clicked, not the header/empty space
                 self.after(1, self._livepcs_open_window)
         self.livepcs_tv.bind("<ButtonRelease-1>", _click_open)
         self.livepcs_tv.bind("<Return>", self._livepcs_open_window)
+        self.livepcs_tv.bind("<Button-3>", self._livepcs_right_click)
         self.livepcs_tv.bind("<Double-1>", self._livepcs_open_window)
         # smooth mouse-wheel scrolling over the list
         def _wheel(e):
@@ -1854,11 +1858,21 @@ class App(tk.Tk):
                         armed[pc] = True
                     except Exception:  # noqa: BLE001
                         pass
+        # Pending renames by the new name (what the PC reports as now), so the matching row shows "(was OLD)".
+        renames_by_new = {}
+        for mid, info in (self.db.get("pc_renames") or {}).items():
+            nm = (info.get("new") or "").upper()
+            if nm:
+                renames_by_new[nm] = info
+        self._livepcs_renames_by_new = renames_by_new
         bad = 0
         for r in rows:
             self._livepcs_rows[r["pc"]] = r
+            rename = renames_by_new.get(str(r.get("pc", "")).upper())
             tag = ""
-            if r.get("contained"):
+            if rename:
+                tag = "renamed"
+            elif r.get("contained"):
                 tag = "contained"
             elif r["worst"] == "critical":
                 tag = "critical"
@@ -1891,7 +1905,10 @@ class App(tk.Tk):
             # PC just hasn't the newer agent yet; say so instead of a bare "-" (Rakesh, 14 Dec: "many PCs have no
             # disk health"). A current agent that still shows blank means the disk genuinely didn't report SMART.
             dh = r.get("disk_status") or ("update agent" if r.get("agent_old") else "-")
-            tv.insert("", "end", iid=r["pc"], text=r["pc"],
+            label = r["pc"]
+            if rename:
+                label = "%s  (was %s - right-click)" % (r["pc"], rename.get("old", ""))
+            tv.insert("", "end", iid=r["pc"], text=label,
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), dh,
                               r.get("eth") or "-", agent, fresh, alerts, state),
@@ -2261,6 +2278,77 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         return True
+
+    def _livepcs_right_click(self, e):
+        """Right-click a PC row. For a renamed PC, offer the two choices (keep old tag details, or edit them).
+        For any PC, offer Edit details... (Tag) so the user name/owner can be changed right from the list."""
+        row = self.livepcs_tv.identify_row(e.y)
+        if not row:
+            return
+        self.livepcs_tv.selection_set(row)
+        pc = row
+        rename = getattr(self, "_livepcs_renames_by_new", {}).get(str(pc).upper())
+        menu = tk.Menu(self, tearoff=0)
+        if rename:
+            old, new = rename.get("old", ""), rename.get("new", pc)
+            menu.add_command(label="This PC was renamed:  %s  →  %s" % (old, new), state="disabled")
+            menu.add_separator()
+            menu.add_command(label="Keep the old details, use the new name",
+                             command=lambda m=rename: self._rename_keep(m))
+            menu.add_command(label="Edit details (name, user, owner, dept)...",
+                             command=lambda m=rename: self._rename_edit(m))
+            menu.add_separator()
+        menu.add_command(label="Edit details (Tag: name, user, owner, dept)...",
+                         command=lambda p=pc: self._livepcs_tag(p))
+        menu.add_command(label="Open full details window", command=self._livepcs_open_window)
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            menu.grab_release()
+
+    def _rename_keep(self, rename):
+        """Apply a pending rename keeping all old tag details (owner/dept/serial...)."""
+        mid = None
+        for k, info in (self.db.get("pc_renames") or {}).items():
+            if info is rename or (info.get("new") == rename.get("new") and info.get("old") == rename.get("old")):
+                mid = k
+                break
+        if not mid:
+            return
+        new = T.apply_pc_rename(self.db, mid, keep_details=True)
+        core.save_db(self.db)
+        self.after_tags_changed()
+        self._livepcs_refresh()
+        self.var_status.set("Renamed to %s - kept all its details." % new)
+
+    def _rename_edit(self, rename):
+        """Apply the new name (keeping details) then open the Tag dialog so the user can change name/user/owner."""
+        self._rename_keep(rename)
+        pc = rename.get("new", "")
+        self.after(150, lambda: self._livepcs_tag(pc))
+
+    def _livepcs_tag(self, pc):
+        """Open the Tag dialog for a PC by name - edits name, user, owner, dept directly from the Computers list."""
+        mac = ""
+        row = (self.db.get("labels") or {})
+        # find a MAC whose tag name matches this PC (labels maps mac->name)
+        for m, nm in row.items():
+            if str(nm).upper() == str(pc).upper():
+                mac = m
+                break
+        if not mac:
+            # fall back to the PC's reported adapter MAC from its last report
+            rep = (self.db.get("pc_reports") or {}).get(pc) or {}
+            macs = rep.get("macs") or []
+            mac = macs[0] if macs else ""
+        if not mac:
+            from tkinter import messagebox
+            messagebox.showinfo(APP, "No network card is on record for %s yet - open its full window once so it "
+                                "reports, then you can edit its details." % pc)
+            return
+        dev = {"mac": mac, "name": pc, "ip": ((self.db.get("pc_reports") or {}).get(pc) or {}).get("ip", ""),
+               "tag": dict((self.db.get("tags") or {}).get(mac, {}))}
+        nd_tabs.TagDialog(self, [dev])
 
     def _livepcs_open_window(self, _=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
@@ -10742,7 +10830,11 @@ class App(tk.Tk):
         # to FANAIR but its tag details did not follow). Falls back to the old behaviour when no machine_id.
         mid = str((data.get("hw") or {}).get("machine_id") or data.get("machine_id") or "")
         if mid:
-            T.carry_pc_tag(self.db, mid, macs, host)
+            # Rename handling: by default a name change is recorded as a pending decision (shown in colour on
+            # the Computers list with Keep-details / Edit options), not applied silently. Set "auto_rename_pc"
+            # on to apply new names straight away and always keep the old details (Rakesh, 15 Dec).
+            auto = bool(self._settings().get("auto_rename_pc"))
+            T.carry_pc_tag(self.db, mid, macs, host, auto_rename=auto)
         for mac in macs:
             t = tags.get(mac, {})
             if not mid:

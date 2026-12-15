@@ -1,3 +1,13 @@
+## Network Doctor 8.84
+
+#### agent version 2.9.19   ·   mobile 1.91.0
+
+### Renamed PCs ask you what to do, right from the list
+
+When a PC is renamed (same machine, new name), it now shows up in violet on the Computers list with "(was OLD - right-click)" instead of silently changing. Right-click it for two clear choices: "Keep the old details, use the new name" (owner, department, serial, purchase date all stay), or "Edit details..." to change the user, owner or department on the spot. You can also right-click any PC to edit its details directly, without opening its full window. The same physical machine is recognised by a stable hardware ID, so a rename or even a new network card is matched correctly. (Prefer the old automatic behaviour? Turn on "Apply PC renames automatically" and it keeps the details without asking.)
+
+---
+
 ## Network Doctor 8.83
 
 #### agent version 2.9.19   ·   mobile 1.91.0

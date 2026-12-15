@@ -96,15 +96,19 @@ def set_tag(db, mac, **fields):
 _CARRY_FIELDS = ["dept", "location", "kind", "owner", "serial", "purchase_date", "warranty_until", "watch", "priority"]
 
 
-def carry_pc_tag(db, machine_id, cur_macs, host):
+def carry_pc_tag(db, machine_id, cur_macs, host, auto_rename=False):
     """A PC reported under a stable machine_id. If that machine was already tagged (owner/dept/serial/etc.)
-    under an OLD name or an old network card, copy those details onto its CURRENT adapter MAC(s) and set the
-    name to the current hostname - so renaming a PC (Sanju's PC -> FANAIR) keeps all its tag details instead
-    of leaving them orphaned on the old MAC (Rakesh, 15 Dec). Returns True if anything was carried."""
+    under an OLD name or an old network card, copy those details onto its CURRENT adapter MAC(s) so the tag
+    details are never orphaned (Rakesh, 15 Dec). The NAME is handled carefully: when the live hostname differs
+    from the tagged name, that is a rename - instead of silently overwriting it, a pending rename is recorded
+    (db['pc_renames'][machine_id]) so the Computers list can show it in colour and let the user choose to keep
+    the old tag details or edit them (Rakesh, 15 Dec). auto_rename=True applies the new name straight away
+    (used when the user picks 'keep details'). Returns True if anything was changed."""
     machine_id = (machine_id or "").strip()
     cur_macs = [m for m in (cur_macs or []) if m]
     if not machine_id or not cur_macs:
         return False
+    host = (host or "").strip()
     with core.DB_LOCK:
         tags = tags_of(db)
         # The richest existing tag for this machine (most filled-in carry fields wins), under any MAC.
@@ -116,6 +120,7 @@ def carry_pc_tag(db, machine_id, cur_macs, host):
             score = sum(1 for f in _CARRY_FIELDS if t.get(f))
             if score > prior_score:
                 prior, prior_score = t, score
+        prior_name = (prior.get("name") if prior else "") or ""
         changed = False
         for mac in cur_macs:
             t = tags.setdefault(mac, {})
@@ -127,12 +132,48 @@ def carry_pc_tag(db, machine_id, cur_macs, host):
                     if prior.get(f) and not t.get(f):
                         t[f] = prior[f]
                         changed = True
-            # the current hostname is the live name after a rename
-            if host and t.get("name") != host:
-                t["name"] = host
-                db.setdefault("labels", {})[mac] = host
+        # Decide what to do with the NAME.
+        renames = db.setdefault("pc_renames", {})
+        if host and prior_name and prior_name.upper() != host.upper() and not auto_rename:
+            # A genuine rename the user hasn't decided on yet: record it, leave the old name showing for now.
+            cur = renames.get(machine_id)
+            if not cur or cur.get("new", "").upper() != host.upper() or cur.get("old", "") != prior_name:
+                renames[machine_id] = {"old": prior_name, "new": host,
+                                       "macs": list(cur_macs), "when": core.now_s()}
+                changed = True
+        else:
+            # No prior name, or the user chose to apply it (auto_rename), or same name: set it and clear pending.
+            for mac in cur_macs:
+                t = tags.setdefault(mac, {})
+                if host and t.get("name") != host:
+                    t["name"] = host
+                    db.setdefault("labels", {})[mac] = host
+                    changed = True
+            if renames.pop(machine_id, None) is not None:
                 changed = True
     return changed
+
+
+def apply_pc_rename(db, machine_id, keep_details=True):
+    """The user chose what to do with a pending rename. keep_details=True: apply the new name and keep all the
+    old tag details (owner/dept/serial...). Returns the new name, or '' if there was no pending rename."""
+    machine_id = (machine_id or "").strip()
+    with core.DB_LOCK:
+        info = (db.get("pc_renames") or {}).get(machine_id)
+        if not info:
+            return ""
+        macs = info.get("macs") or []
+        new = info.get("new") or ""
+    # Re-run the carry with auto_rename=True: copies details forward (keep_details) and sets the new name.
+    carry_pc_tag(db, machine_id, macs, new, auto_rename=True)
+    return new
+
+
+def pending_rename_for(db, machine_id):
+    """The pending-rename record {old,new,macs,when} for a machine, or None."""
+    if not machine_id:
+        return None
+    return (db.get("pc_renames") or {}).get(str(machine_id).strip())
 
 
 # search words like "dept:accounts" look only in that field
