@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.07"
+VERSION = "9.08"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8648,15 +8648,16 @@ class App(tk.Tk):
                 "ones a PC can report: supported Windows, Windows-11 capability (CPU + TPM 2.0 + Secure Boot), disk "
                 "encryption, antivirus, firewall, Windows Update and screen auto-lock. It is an internal aid, not "
                 "legal advice.\n"
-                "Windows 11 minimum: 64-bit CPU (Intel 8th-gen or AMD Ryzen 2000+), 4 GB RAM, 64 GB storage, TPM "
-                "2.0, Secure Boot.  For smooth use (no hanging): 8 GB+ RAM and an SSD."
+                "Windows 11 minimum: 64-bit CPU (Intel 8th-gen or AMD Ryzen 2000+, which use DDR4/DDR5), 4 GB RAM, "
+                "64 GB storage, TPM 2.0, Secure Boot.  For smooth use (no hanging): 16 GB+ RAM, an SSD, and a "
+                "DDR4/DDR5 PC - an old DDR3 machine frustrates the user whatever you add."
                 % (len(items), s["OK"], s["FIX"], s.get("UPGRADE", 0), s["REPLACE"]))
         tk.Label(w, text=head, justify="left", anchor="w", wraplength=1040, padx=12, pady=10).pack(fill="x")
-        cols = ("verdict", "os", "win11", "ram", "ssd", "act", "upd", "enc", "av", "fw", "lock", "nolog",
+        cols = ("verdict", "os", "win11", "ddr", "ram", "ssd", "act", "upd", "enc", "av", "fw", "lock", "nolog",
                 "tpm", "sb", "why")
-        heads = ("Status", "Windows", "Win11 CPU", "RAM 8GB+", "SSD", "Activated", "Updates", "Encrypted",
+        heads = ("Status", "Windows", "Win11 CPU", "DDR4+", "RAM 16GB+", "SSD", "Activated", "Updates", "Encrypted",
                  "Antivirus", "Firewall", "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "What to do")
-        tv = make_tree(w, cols, heads, (92, 170, 84, 76, 56, 72, 70, 76, 80, 68, 80, 86, 66, 82, 300),
+        tv = make_tree(w, cols, heads, (92, 160, 82, 60, 80, 56, 72, 70, 76, 80, 68, 80, 86, 66, 82, 280),
                        first=("PC", 140), sr=True)
         tv.tag_configure("REPLACE", background="#fde8e8", foreground="#b42318")
         tv.tag_configure("UPGRADE", background="#ffedd5", foreground="#9a3412")
@@ -8671,15 +8672,16 @@ class App(tk.Tk):
             why = "; ".join(a["fixes"][:2]) if a["fixes"] else "All good"
             av = "yes" if c["antivirus"] == "pass" else mark(c["antivirus"])
             win11 = mark(c.get("win11_capable", "unknown"))
+            ddr_m = mark(c.get("ddr4_plus", "unknown"))
             ram_m = mark(c.get("ram_ok", "unknown"))
             ssd_m = mark(c.get("ssd_ok", "unknown"))
             tv.insert("", "end", text=host, tags=(a["verdict"],),
-                      values=(a["verdict"], a["os_text"][:26], win11, ram_m, ssd_m, mark(c["activated"]),
+                      values=(a["verdict"], a["os_text"][:24], win11, ddr_m, ram_m, ssd_m, mark(c["activated"]),
                               mark(c["updates_current"]), mark(c["encrypted"]), av, mark(c["firewall"]),
                               mark(c["screen_lock"]), mark(c["no_autologin"]), mark(c["tpm"]),
                               mark(c["secure_boot"]), why))
-            rows_for_xlsx.append([host, a["verdict"], a["os_text"], win11, a.get("cpu_win11_text", ""), ram_m, ssd_m,
-                                  mark(c["activated"]), mark(c["updates_current"]),
+            rows_for_xlsx.append([host, a["verdict"], a["os_text"], win11, a.get("cpu_win11_text", ""), ddr_m,
+                                  ram_m, ssd_m, mark(c["activated"]), mark(c["updates_current"]),
                                   mark(c["encrypted"]), av, mark(c["firewall"]), mark(c["windows_update"]),
                                   mark(c["screen_lock"]), mark(c["no_autologin"]), mark(c["tpm"]),
                                   mark(c["secure_boot"]), "; ".join(a["reasons"]), "; ".join(a["fixes"])])
@@ -8695,9 +8697,9 @@ class App(tk.Tk):
                                              defaultextension=".xlsx", filetypes=[("Excel", "*.xlsx")])
             if not p:
                 return
-            hdr = ["PC", "Status", "Windows", "Win11 capable", "CPU / Win11", "RAM 8GB+", "SSD", "Activated",
-                   "Updates current", "Encrypted", "Antivirus", "Firewall", "Windows Update", "Screen lock",
-                   "No auto-login", "TPM 2.0", "Secure Boot", "Why", "What to do"]
+            hdr = ["PC", "Status", "Windows", "Win11 capable", "CPU / Win11", "DDR4+", "RAM 16GB+", "SSD",
+                   "Activated", "Updates current", "Encrypted", "Antivirus", "Firewall", "Windows Update",
+                   "Screen lock", "No auto-login", "TPM 2.0", "Secure Boot", "Why", "What to do"]
             nd_xlsx.write(p, hdr, rows_for_xlsx, sheet="DPDP check")
             self.var_status.set("Saved DPDP check to %s" % p)
             try:

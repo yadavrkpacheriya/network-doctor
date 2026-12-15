@@ -1,3 +1,13 @@
+## Network Doctor 9.08
+
+#### agent version 2.9.29   ·   mobile 1.91.0
+
+### Smooth-use bar raised: 16 GB RAM and DDR4/DDR5 only
+
+Real-world tuning: 8 GB and an old DDR3 board still hang and frustrate the user. So the smooth-use recommendation is now **16 GB+ RAM** (a Win11-capable PC with 8 GB is told to go to 16 GB), and the check adds a **DDR4+** column. A DDR3-era PC (any CPU too old for Windows 11) is marked **REPLACE** with a clear note that adding RAM won't help - it needs a DDR4/DDR5 machine. The window now spells this out: Windows 11 minimum vs "for smooth use: 16 GB+ RAM, an SSD, and a DDR4/DDR5 PC." So the buy-list separates "just add RAM/SSD" PCs from ones that must be replaced outright.
+
+---
+
 ## Network Doctor 9.07
 
 #### agent version 2.9.29   ·   mobile 1.91.0

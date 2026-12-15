@@ -193,15 +193,26 @@ def assess(hw, today=None):
                                "fail" if win11_capable is False else "unknown")
 
     # --- Will it run SMOOTHLY, not just boot? Meeting Microsoft's bare minimum (4 GB RAM, 64 GB disk) makes
-    # Windows 11 install, but a PC with 4 GB and a worn HDD will hang constantly and kill productivity (Rakesh,
-    # 15 Dec). So we also give a practical recommendation: 8 GB+ RAM and an SSD for smooth use. These never change
-    # the DPDP safeguard verdict - they are upgrade advice attached to UPGRADE PCs.
+    # Windows 11 install, but a PC with 8 GB and an old DDR3-era CPU still hangs and frustrates the user (Rakesh,
+    # 15 Dec). Practical recommendation for smooth use: 16 GB+ RAM, an SSD, and a CPU that takes DDR4/DDR5 (a
+    # DDR3-only PC is too old to feel fast whatever you add). These never change the DPDP safeguard verdict - they
+    # are upgrade/replace advice.
+    RAM_SMOOTH_GB = 16
     ram = None
     try:
         ram = float(hw.get("ram_gb") or hw.get("ram_total_gb") or 0)
     except (TypeError, ValueError):
         ram = None
-    checks["ram_ok"] = "unknown" if not ram else ("pass" if ram >= 8 else "fail")
+    checks["ram_ok"] = "unknown" if not ram else ("pass" if ram >= RAM_SMOOTH_GB else "fail")
+    # DDR generation the CPU supports. Any Windows-11-capable CPU (Intel 8th-gen+, Ryzen 2000+) is DDR4 or newer,
+    # so a DDR3-only machine is one the CPU check already fails - but we say it plainly: a DDR3 PC is a replace,
+    # not an upgrade, because adding RAM to a DDR3 board can't make it modern. 'yes' = DDR4/DDR5, 'no' = DDR3/older.
+    ddr_ok = "unknown"
+    if cpu_rdy == "yes":
+        ddr_ok = "yes"                 # Win11-capable CPU => DDR4/DDR5 platform
+    elif cpu_rdy == "no":
+        ddr_ok = "no"                  # too old for Win11 => DDR3-era (or older) board
+    checks["ddr4_plus"] = {"yes": "pass", "no": "fail", "unknown": "unknown"}[ddr_ok]
     # SSD vs HDD, from the reported disks (media field) or the disks text.
     has_ssd = None
     disks = hw.get("disks")
@@ -221,7 +232,11 @@ def assess(hw, today=None):
 
     smooth_fixes = []
     if checks["ram_ok"] == "fail":
-        smooth_fixes.append("Add RAM to at least 8 GB (it has %g GB) - 4 GB will hang on Windows 11." % ram)
+        smooth_fixes.append("Add RAM to at least 16 GB (it has %g GB) - 8 GB or less hangs with Windows 11 plus a "
+                            "browser and office apps." % ram)
+    if checks["ddr4_plus"] == "fail":
+        smooth_fixes.append("This PC uses old DDR3 memory - adding RAM won't make it fast; replace it with a DDR4/"
+                            "DDR5 PC.")
     if checks["ssd_ok"] == "fail":
         smooth_fixes.append("Replace the hard disk with an SSD - an HDD makes Windows 11 feel very slow.")
     if free is not None and 0 < free < 25:        # only when a real low value was reported (0 = not reported)
@@ -265,7 +280,7 @@ def assess(hw, today=None):
     else:
         verdict = "OK"
     # Microsoft Windows 11 minimum requirements, for reference in the UI / export.
-    min_req = "Windows 11 minimum: 64-bit CPU (Intel 8th-gen or AMD Ryzen 2000+), 4 GB RAM, 64 GB storage, TPM 2.0, Secure Boot. For smooth use: 8 GB+ RAM and an SSD."
+    min_req = "Windows 11 minimum: 64-bit CPU (Intel 8th-gen or AMD Ryzen 2000+, which use DDR4/DDR5), 4 GB RAM, 64 GB storage, TPM 2.0, Secure Boot. For smooth use (no hanging): 16 GB+ RAM, an SSD, and a DDR4/DDR5 PC - an old DDR3 machine will frustrate the user whatever you add."
     return {"verdict": verdict, "checks": checks, "reasons": reasons, "fixes": fixes, "os_text": text,
             "win11_capable": win11_capable, "cpu_win11_text": cpu_text, "smooth_fixes": smooth_fixes,
             "min_requirements": min_req}
