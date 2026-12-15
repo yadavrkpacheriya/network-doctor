@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.87"
+VERSION = "8.88"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2340,12 +2340,10 @@ class App(tk.Tk):
         menu.add_command(label="Edit details (Tag: name, user, owner, dept)...",
                          command=lambda p=pc: self._livepcs_tag(p))
         menu.add_separator()
-        # Force an agent update to THIS PC, even if its share was marked dead before - lets the user update a
-        # specific old/stale PC (e.g. ANKIT, PJ) directly instead of the whole fleet (Rakesh, 15 Dec).
-        menu.add_command(label="Update this PC's agent now (direct push)",
+        # Update THIS PC's agent automatically (direct push, else drop the setup into its Startup folder so it
+        # installs itself at next login) - no command to run on the PC (Rakesh, 15 Dec: no manual cmds).
+        menu.add_command(label="Update this PC's agent now",
                          command=lambda p=pc: self._update_pc_agent(p))
-        menu.add_command(label="Fix / update stale & old PCs (one-time command)...",
-                         command=self._stale_fix_command)
         menu.add_command(label="Open full details window", command=self._livepcs_open_window)
         try:
             menu.tk_popup(e.x_root, e.y_root)
@@ -2404,19 +2402,72 @@ class App(tk.Tk):
                                     % (pc, nd_agent.AGENT_VERSION))
                 self._livepcs_refresh()
             else:
-                # Share refused it (workgroup PC) - queue the LAN self-update and offer the one-time command.
+                # Direct install refused (workgroup PC / remote UAC). Fall back AUTOMATICALLY to dropping the
+                # one-file setup into this PC's Startup folder - that only needs WRITE access, not the UAC token,
+                # so it reaches these PCs. It installs the current agent by itself at the PC's next login/reboot,
+                # with no command to run on it (Rakesh, 15 Dec: "I don't need manual cmds more").
                 try:
                     self.queue_agent_want(pc, "update-now")
                 except Exception:  # noqa: BLE001
                     pass
-                detail = res.get("detail", "the admin share could not be reached")
-                if messagebox.askyesno(APP, "Couldn't push to %s directly (%s).\n\nThis is normal for a workgroup "
-                                       "PC on a very old agent - it can only be updated by running one command on "
-                                       "it once. Show that one-time command now?" % (pc, detail)):
-                    self._stale_fix_command()
+                self._push_enabler_one(pc, ip, creds)
 
         self.var_status.set("Updating %s's agent..." % pc)
         self._run_bg(work, done=done, busy="Updating %s's agent... (you can keep using the app)" % pc)
+
+    def _push_enabler_one(self, pc, ip, creds):
+        """Drop the one-file setup into ONE PC's Startup folder so it installs the agent by itself at next login
+        (no command on that PC). Used as the automatic fallback when a direct push can't install."""
+        from tkinter import messagebox
+        central = self._settings().get("endpoint_dir") or ""
+        try:
+            enabler = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
+                                             nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
+                                             *self._agent_report_route(), agent_version=nd_agent.AGENT_VERSION)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not build the setup for %s: %s" % (pc, e))
+            return
+
+        def work():
+            return DP.push_enabler_to_startup([{"ip": ip, "name": pc}], creds, enabler)
+
+        def done(results):
+            r = (results or [{}])[0]
+            if r.get("ok"):
+                messagebox.showinfo(APP, "%s can't take a direct update (very old agent on a workgroup PC), so the "
+                                    "setup was placed in its Startup folder. It installs agent %s by itself at its "
+                                    "next login or reboot - nothing to run on that PC. After that it self-updates."
+                                    % (pc, nd_agent.AGENT_VERSION))
+            else:
+                messagebox.showwarning(APP, "%s could not be updated remotely: %s\n\nThis PC has Windows File & "
+                                       "Printer Sharing fully off, so nothing can reach it over the network. It will "
+                                       "self-update once it is on a newer agent; until then it needs the one-time "
+                                       "setup copied to it by USB or AnyDesk once." % (pc, r.get("detail", "no access")))
+            self._livepcs_refresh()
+        self.var_status.set("Placing setup in %s's Startup folder..." % pc)
+        self._run_bg(work, done=done, busy="Setting up %s to update itself... (you can keep using the app)" % pc)
+
+    def _push_enabler_many(self, targets, creds):
+        """Fleet version of _push_enabler_one: drop the one-file setup into every given PC's Startup folder so each
+        installs the agent by itself at next login. Quiet (no per-PC dialog) - used as the automatic fallback in
+        the fleet update. Runs off the UI thread."""
+        if not targets or not creds:
+            return
+        central = self._settings().get("endpoint_dir") or ""
+        try:
+            enabler = DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
+                                             nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
+                                             *self._agent_report_route(), agent_version=nd_agent.AGENT_VERSION)
+        except Exception:  # noqa: BLE001
+            return
+
+        def work():
+            res = DP.push_enabler_to_startup(targets, creds, enabler)
+            okn = sum(1 for r in res if r.get("ok"))
+            self._log_event("info", "Queued one-time setup in Startup for %d of %d old PC(s); they install at next "
+                            "login." % (okn, len(res)), "Agent")
+            return None
+        self._run_bg(work, busy="Setting up old PCs to update themselves at next login...")
 
     def _rename_keep(self, rename):
         """Apply a pending rename keeping all old tag details (owner/dept/serial...)."""
@@ -4028,7 +4079,19 @@ class App(tk.Tk):
                 dead |= set(newly_dead)
                 self._settings()["deploy_dead_share_ips"] = sorted(dead)
                 self._save_settings()
-            self.livepcs_count.set("Agent update: %d updating over the LAN, %d pushed." % (selfupd + len(newly_dead), ok))
+            # These failed PCs were on OLD agents that can't self-update, and the direct push was refused - so
+            # automatically drop the one-file setup into each one's Startup folder (needs only write access), and
+            # it installs the current agent by itself at next login. No command to run on any PC (Rakesh, 15 Dec:
+            # "I don't need manual cmds more").
+            fallbacks = [{"ip": r.get("ip"), "name": r.get("name") or r.get("ip")}
+                         for r in fails if r.get("ip")]
+            if fallbacks:
+                try:
+                    self._push_enabler_many(fallbacks, creds)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.livepcs_count.set("Agent update: %d updating over the LAN, %d pushed, %d set to install at next login."
+                                   % (selfupd, ok, len(fallbacks)))
             # Reframe for the user: a workgroup PC refusing the admin-share push is EXPECTED, not an error - those
             # PCs self-update over the LAN. Only surface a problem if something truly couldn't be reached at all.
             real_fails = [r for r in fails if r.get("ip") not in dead]

@@ -1,3 +1,13 @@
+## Network Doctor 8.88
+
+#### agent version 2.9.21   ·   mobile 1.91.0
+
+### Old PCs now update themselves - no command to run on them
+
+PCs on a very old agent (2.3.0) couldn't update themselves and couldn't take a direct push, so they stayed stuck. Now the app handles them automatically: when a direct push can't install, it quietly places the one-file setup into that PC's Startup folder, and the PC installs the current agent by itself at its next login or reboot - nothing to type or run on that PC. This happens both for "Update this PC's agent now" (right-click a PC) and for the fleet "Fix everything + update agents". The only PCs that still need a manual copy are ones with Windows File & Printer Sharing switched fully off, which nothing on the network can reach - the app names those so you know which few to handle by USB/AnyDesk.
+
+---
+
 ## Network Doctor 8.87
 
 #### agent version 2.9.21   ·   mobile 1.91.0
