@@ -1,3 +1,13 @@
+## Network Doctor 9.14
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Clearer when a renamed PC is stale
+
+When you rename a PC in Windows, the new name reaches Network Doctor only when that PC's agent next reports it - matched by the PC's hardware ID so your tags (owner, department, serial) carry across automatically. If the PC is stale (its agent hasn't reported for a while), it can't send the new name, so the old name keeps showing. The right-click menu on a stale PC now says this plainly and offers to rename it here by hand, so you're not left wondering why the name didn't change. (Note: a Windows rename only takes effect after that PC restarts - until it reboots, Windows itself still reports the old name.)
+
+---
+
 ## Network Doctor 9.13
 
 #### agent version 2.9.30   ·   mobile 1.91.0

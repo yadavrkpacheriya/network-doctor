@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.13"
+VERSION = "9.14"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2420,8 +2420,13 @@ class App(tk.Tk):
             menu.add_command(label="Edit details (name, user, owner, dept)...",
                              command=lambda m=rename: self._rename_edit(m))
             menu.add_separator()
-        menu.add_command(label="Edit details (Tag: name, user, owner, dept)...",
-                         command=lambda p=pc: self._livepcs_tag(p))
+        # A stale PC can't report a new name, so renaming in Windows won't show here until it reports again. Make
+        # the manual rename obvious and explain why (Rakesh, 15 Dec: renamed RAHUL-ACCOUNTS to RAHUL but it still
+        # shows the old name because that PC has been stale for days).
+        row_stale = (self._livepcs_rows or {}).get(pc) or {}
+        tag_label = ("Rename / edit details here (this PC is stale - it can't report its new name)..."
+                     if row_stale.get("stale") else "Edit details (Tag: name, user, owner, dept)...")
+        menu.add_command(label=tag_label, command=lambda p=pc: self._livepcs_tag(p))
         menu.add_command(label="Check warranty online (copies serial)",
                          command=lambda p=pc: self._check_warranty(p))
         menu.add_command(label="See downloaded files (movies / big / risky)",
