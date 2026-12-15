@@ -233,7 +233,7 @@ class TabNeverReadsOnTheUiThread(Base):
         tab.app, tab.US, tab.last = app, NU, None
         tab.var_period, tab.var_dev, tab.var_kpi = _Var("Today"), _Var("All devices"), _Var("")
         applied = []
-        tab._apply = lambda names, devkeys, s, ins_: applied.append((names, devkeys, s, ins_))
+        tab._apply = lambda names, devkeys, s, ins_, big=None: applied.append((names, devkeys, s, ins_))
 
         t = time.time()
         tab.refresh()

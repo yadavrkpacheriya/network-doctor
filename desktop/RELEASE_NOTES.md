@@ -1,3 +1,13 @@
+## Network Doctor 9.02
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### Build fix - the 8.97-9.01 updates can now reach your app
+
+A test was failing only on the build server (not locally), which quietly blocked every release from 8.97 onward - so the app stayed on 8.96 and none of the recent fixes (downloads viewer, time wasters, stopped-agent fix, random-MAC conflict fix, self-healing notice) could install. That's fixed; this build carries all of them. After updating to 9.02 you have the full set.
+
+---
+
 ## Network Doctor 9.01
 
 #### agent version 2.9.25   ·   mobile 1.91.0
