@@ -1,3 +1,13 @@
+## Network Doctor 9.12
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Real problems stay on the list until you deal with them
+
+You asked the right question: if an alert isn't open and isn't fixed, why is it on the list? The answer was that a real problem software can't fix on its own - a slow PC that needs more RAM, a worn disk that needs replacing - used to be marked "acknowledged" (closed) just so it wouldn't nag every scan. That hid it. Now those stay as **"Needs you"** and remain on the default **Real issues only** view, so they don't disappear - but they still don't re-nag, because the agent re-reporting the same thing just updates the one row instead of making a new one. True false alarms and background network chatter are the only things closed off the list. So now the list means what it says: everything on **Real issues only** is something you can act on, and nothing real is hidden. (Closed items are still viewable any time via the "Show: All alerts" dropdown.)
+
+---
+
 ## Network Doctor 9.11
 
 #### agent version 2.9.30   ·   mobile 1.91.0

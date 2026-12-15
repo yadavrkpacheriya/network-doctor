@@ -760,3 +760,20 @@ class StatusTextHonesty(_ut.TestCase):
         got = log.get(a["id"])
         self.assertEqual(got.get("closed_reason"), "Fix all (no proof - unconfirmed lead)")
         self.assertEqual(AL.status_text(got), "Noted - needs you")
+
+
+class NeedsYouStaysVisible(_ut.TestCase):
+    def test_needs_you_is_in_needs_attention_and_labeled(self):
+        self.assertIn("needs_you", AL.NEEDS_ATTENTION)
+        self.assertIn("open", AL.NEEDS_ATTENTION)
+        self.assertEqual(AL.status_text({"status": "needs_you"}), "Needs you")
+
+    def test_needs_you_does_not_respawn_as_a_new_open_row(self):
+        import tempfile, os
+        log = AL.AlertLog(os.path.join(tempfile.mkdtemp(), "a.json"))
+        a = log.add("warning", "SLOWPC: PC is slow - low memory", "PC health", "", "")
+        log.set_status([a["id"]], "needs_you", by="Fix all (no proof)")
+        b = log.add("warning", "SLOWPC: PC is slow - low memory", "PC health", "", "")
+        self.assertEqual(b["id"], a["id"])          # same row, not a new open one
+        self.assertEqual(b["status"], "needs_you")  # stayed needs_you (no reopen nag)
+        self.assertEqual(b["count"], 2)

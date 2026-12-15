@@ -484,7 +484,11 @@ class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
         # (Rakesh, 12 Dec). Only a true one-off is closed as plain "fixed".
         self.assertIn('"acknowledged" if (env_beacon or recurring) else "fixed"', ac)
         self.assertIn('x.get("source") == "PC health"', ac)
-        self.assertIn('"acknowledged" if (env_beacon or recurring) else "fixed"', fa)
+        # fix_all now splits the close status three ways (Rakesh, 15 Dec): a REAL PC-health condition software can't
+        # auto-fix becomes 'needs_you' (stays visible on the real-issues list, but never re-nags as a new open row);
+        # an environmental/false one stays 'acknowledged'; a true one-off is 'fixed'.
+        self.assertIn('new_status = "needs_you"', fa)
+        self.assertIn('elif env_beacon or recurring:', fa)
         self.assertIn('x.get("source") == "PC health"', fa)
 
 

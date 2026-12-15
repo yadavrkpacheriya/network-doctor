@@ -28,10 +28,14 @@ PRIO = {1: "P1 - fix now", 2: "P2 - fix today", 3: "P3 - this week", 4: "P4 - fo
 STATUS_LABEL = {
     "open": "Needs action",            # pending - a real problem still waiting
     "fixed": "Fixed",                  # resolved by a fix
+    "needs_you": "Needs you",          # a real condition software can't auto-fix (add RAM, replace disk) - stays visible
     "acknowledged": "Reviewed - no action",   # seen and closed as not needing a fix (false alarm / environmental)
     "contained": "Blocked (contained)",       # the device was quarantined / its internet cut
     "": "Needs action",
 }
+
+# Statuses that still want the user's attention (shown in "Real issues only").
+NEEDS_ATTENTION = ("open", "needs_you")
 
 
 def status_label(status):
@@ -47,6 +51,8 @@ def status_text(x):
     This answers 'why didn't Fix all fix the acknowledged ones' - the false ones need no fix, and the real ones
     aren't an auto-fix: they're closed only so they stop nagging, and still need a person (Rakesh, 15 Dec)."""
     st = (x.get("status") or "").lower()
+    if st == "needs_you":
+        return "Needs you"
     if st != "acknowledged":
         return status_label(st)
     reason = (x.get("closed_reason") or "").lower()
@@ -1304,7 +1310,11 @@ class AlertLog:
                 # EXCEPTION: an ACKNOWLEDGED alert stays acknowledged and is NEVER reopened - this is for a real
                 # but unfixable-by-software problem the user has accepted and is acting on themselves, above all a
                 # worn-out SSD / failing disk (chkdsk/DISM can't cure physical wear - the disk must be replaced).
-                if x.get("status") == "acknowledged":
+                # 'acknowledged' (accepted/false) and 'needs_you' (a real condition awaiting a person - add RAM,
+                # replace a disk) both stay as they are and never reopen: the agent re-reporting the same thing
+                # every scan just counts up on the one row, instead of spawning a new 'open' row each time (the
+                # "Times: 385" nag). 'needs_you' still SHOWS in "Real issues only" so you don't lose it.
+                if x.get("status") in ("acknowledged", "needs_you"):
                     x["last"], x["count"] = now, x.get("count", 1) + 1
                     return x
                 # A FIXED alert gets a GRACE PERIOD after the fix: a fix (especially an auto-fix on the router, like

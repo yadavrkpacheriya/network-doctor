@@ -2526,14 +2526,17 @@ class AlertsTab:
         for x in self.app.alert_log.recent(3000):
             # verdict-based views so hundreds of false alarms never bury the real issues (Rakesh, 10 Dec)
             if show in ("Real issues only", "Likely false alarms"):
-                if x.get("status") != "open":
+                # Real issues = things still needing you: OPEN plus NEEDS_YOU (a real condition software can't fix,
+                # kept visible but not re-nagging). Acknowledged false alarms never appear here (Rakesh, 15 Dec).
+                if x.get("status") not in AL.NEEDS_ATTENTION:
                     continue
                 v = self._verdict_of(x)
                 if show == "Real issues only" and v == "likely_false":
                     continue
                 if show == "Likely false alarms" and v != "likely_false":
                     continue
-            elif show == "Open alerts" and x.get("status") != "open" or show == "Fixed" and x.get("status") != "fixed":
+            elif show == "Open alerts" and x.get("status") not in AL.NEEDS_ATTENTION \
+                    or show == "Fixed" and x.get("status") != "fixed":
                 continue
             if prio != "All" and AL.PRIO[x["prio"]] != prio:
                 continue
@@ -2586,7 +2589,7 @@ class AlertsTab:
             if tv.exists(i):
                 tv.selection_add(i)
         allx = self.app.alert_log.recent(3000)
-        op = [x for x in allx if x.get("status") == "open"]
+        op = [x for x in allx if x.get("status") in AL.NEEDS_ATTENTION]
         real = [x for x in op if self._verdict_of(x) != "likely_false"]
         false_n = len(op) - len(real)
         more = f"  |  showing first {CAP} of {total}" if total > CAP else ""

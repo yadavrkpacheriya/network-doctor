@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.11"
+VERSION = "9.12"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1231,13 +1231,27 @@ class App(tk.Tk):
                     why = ("fleet-wide phone-home storm - environmental" if env_beacon
                            else "false alarm" if verdict == "likely_false"
                            else "no proof of a breach/virus - unconfirmed lead")
-                    # Recurring PC-health findings (a signed program still "hiding", a beacon, an unconfirmed lead)
-                    # are ACKNOWLEDGED so the agents re-reporting them every scan can't reopen them - the "Times:385 /
-                    # fixer not deleting" loop (Rakesh, 12 Dec). A true one-off is closed as plain "fixed".
+                    # Decide the closing status (Rakesh, 15 Dec: "if not open and not fixed, why on the list" + "why
+                    # doesn't Fix all fix the acknowledged ones"):
+                    #  - a REAL PC-health condition software can't auto-fix (slow PC, worn disk, low RAM) -> 'needs_you':
+                    #    it STAYS on the "Real issues only" list so you still see it and act (add RAM, replace disk),
+                    #    but it won't spawn a new 'open' row every scan (the "Times:385" nag).
+                    #  - a false alarm / environmental beacon / unconfirmed security lead -> 'acknowledged' (truly
+                    #    nothing to do; stays off the real-issues list).
+                    #  - a genuine one-off that is now gone -> 'fixed'.
+                    pc_health_real = (x.get("source") == "PC health") and verdict != "likely_false" and not env_beacon
                     recurring = (kind or "") in _FA_RECUR_KINDS or (x.get("source") == "PC health")
-                    self.alert_log.set_status([x["id"]], "acknowledged" if (env_beacon or recurring) else "fixed",
-                                              by="Fix all (%s)" % why)
-                    false_closed += 1
+                    if pc_health_real:
+                        new_status = "needs_you"
+                    elif env_beacon or recurring:
+                        new_status = "acknowledged"
+                    else:
+                        new_status = "fixed"
+                    self.alert_log.set_status([x["id"]], new_status, by="Fix all (%s)" % why)
+                    if new_status == "needs_you":
+                        needs_you += 1
+                    else:
+                        false_closed += 1
                 except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
                     needs_you += 1
             self.alert_log.save()
