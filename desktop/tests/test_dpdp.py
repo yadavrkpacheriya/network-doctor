@@ -106,6 +106,13 @@ class Assess(unittest.TestCase):
         self.assertEqual(a["checks"]["ddr4_plus"], "pass")
         self.assertTrue(any("16 GB" in f for f in a["smooth_fixes"]))
 
+    def test_reported_ram_just_under_16_counts_as_16(self):
+        # Windows shows ~15.9 GB on a 16 GB PC (hardware-reserved RAM); must not be a false "NO" (Rakesh, 15 Dec).
+        for ram, ok in ((15.9, "pass"), (16.0, "pass"), (31.9, "pass"), (7.8, "fail"), (8.0, "fail")):
+            a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631",
+                          "cpu": "Intel Core i5-8250U", "ram_gb": ram}, today=TODAY)
+            self.assertEqual(a["checks"]["ram_ok"], ok, "ram=%s" % ram)
+
     def test_min_requirements_text_is_present(self):
         a = D.assess({"os_name": "Windows 11", "os_version": "10.0.22631"}, today=TODAY)
         self.assertIn("TPM 2.0", a["min_requirements"])

@@ -203,7 +203,18 @@ def assess(hw, today=None):
         ram = float(hw.get("ram_gb") or hw.get("ram_total_gb") or 0)
     except (TypeError, ValueError):
         ram = None
-    checks["ram_ok"] = "unknown" if not ram else ("pass" if ram >= RAM_SMOOTH_GB else "fail")
+    # Windows reports slightly LESS than the fitted RAM because some is reserved for hardware (a 16 GB PC shows
+    # ~15.9 GB, an 8 GB PC ~7.8 GB). Count it as the nearest common size with a ~0.6 GB tolerance, so a real 16 GB
+    # machine is 'pass', not a false 'NO' (Rakesh, 15 Dec: 15.9 GB PCs wrongly showed NO). The threshold itself is
+    # the nearest-size value, so 15.9 -> 16 passes while a true 8 GB (7.8) still fails.
+    ram_eff = None
+    if ram:
+        ram_eff = ram
+        for size in (4, 8, 12, 16, 24, 32, 48, 64, 128):
+            if abs(ram - size) <= 0.5:
+                ram_eff = float(size)
+                break
+    checks["ram_ok"] = "unknown" if not ram_eff else ("pass" if ram_eff >= RAM_SMOOTH_GB else "fail")
     # DDR generation the CPU supports. Any Windows-11-capable CPU (Intel 8th-gen+, Ryzen 2000+) is DDR4 or newer,
     # so a DDR3-only machine is one the CPU check already fails - but we say it plainly: a DDR3 PC is a replace,
     # not an upgrade, because adding RAM to a DDR3 board can't make it modern. 'yes' = DDR4/DDR5, 'no' = DDR3/older.
@@ -233,7 +244,7 @@ def assess(hw, today=None):
     smooth_fixes = []
     if checks["ram_ok"] == "fail":
         smooth_fixes.append("Add RAM to at least 16 GB (it has %g GB) - 8 GB or less hangs with Windows 11 plus a "
-                            "browser and office apps." % ram)
+                            "browser and office apps." % (ram_eff or ram))
     if checks["ddr4_plus"] == "fail":
         smooth_fixes.append("This PC uses old DDR3 memory - adding RAM won't make it fast; replace it with a DDR4/"
                             "DDR5 PC.")

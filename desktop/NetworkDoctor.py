@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.14"
+VERSION = "9.15"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2886,6 +2886,46 @@ class App(tk.Tk):
             ttk.Button(wrow, text="Check warranty online", command=lambda p=pc: self._check_warranty(p)).pack(side="left", padx=3)
             ttk.Button(wrow, text="Copy serial", command=lambda p=pc: self._copy_serial(p)).pack(side="left", padx=3)
         ttk.Button(wrow, text="Set warranty dates...", command=lambda p=pc: self._livepcs_tag(p)).pack(side="left", padx=3)
+
+        # ---- DPDP / Windows 11 readiness: the SAME verdict the Computers list shows (OK/FIX/UPGRADE/REPLACE), with
+        # the REASONS behind it, right on the PC's own page (Rakesh, 15 Dec: list says REPLACE but the PC page gave
+        # no detail). Explains WHY - e.g. a 7th-gen CPU can't run Windows 11.
+        try:
+            import nd_dpdp
+            hw_full = ((self.db.get("pc_reports") or {}).get(pc) or {}).get("hw") or {}
+            if hw_full:
+                a = nd_dpdp.assess(hw_full)
+                vcolor = {"OK": "#047857", "FIX": "#b45309", "UPGRADE": "#9a3412", "REPLACE": "#b42318"}
+                vword = {"OK": "OK - compliant", "FIX": "FIX - turn on safeguards",
+                         "UPGRADE": "UPGRADE - to Windows 11 (keep the PC)",
+                         "REPLACE": "REPLACE - cannot run Windows 11"}
+                dc = nd_tabs.section_card(out, "DPDP & Windows 11 readiness", vcolor.get(a["verdict"], "#475569"))
+                tk.Label(dc, text=vword.get(a["verdict"], a["verdict"]), bg=nd_theme.CARD,
+                         fg=vcolor.get(a["verdict"], "#111827"), font=(nd_theme.FAMILY, 11, "bold"),
+                         anchor="w").pack(anchor="w")
+                c = a["checks"]
+
+                def _mk(v):
+                    return {"pass": "yes", "fail": "NO", "unknown": "not reported"}.get(v, str(v))
+                checkline = ("Windows: %s   ·   Win11 CPU: %s   ·   DDR4/DDR5: %s   ·   RAM 16GB+: %s   ·   SSD: %s"
+                             "   ·   TPM 2.0: %s   ·   Secure Boot: %s"
+                             % (a.get("os_text", "?"), _mk(c.get("cpu_win11", "unknown")),
+                                _mk(c.get("ddr4_plus", "unknown")), _mk(c.get("ram_ok", "unknown")),
+                                _mk(c.get("ssd_ok", "unknown")), _mk(c.get("tpm", "unknown")),
+                                _mk(c.get("secure_boot", "unknown"))))
+                tk.Label(dc, text=checkline, bg=nd_theme.CARD, fg="#475467", anchor="w",
+                         wraplength=1050, justify="left").pack(anchor="w", pady=(4, 0))
+                if a.get("cpu_win11_text"):
+                    tk.Label(dc, text="CPU: " + a["cpu_win11_text"], bg=nd_theme.CARD, fg="#475467",
+                             anchor="w").pack(anchor="w")
+                for fx in a.get("fixes", []):
+                    tk.Label(dc, text="• " + fx, bg=nd_theme.CARD, fg="#111827", anchor="w",
+                             wraplength=1050, justify="left").pack(anchor="w")
+                tk.Label(dc, text="Checks the PC reports; '?' means an older agent hasn't sent that detail yet. "
+                         "Internal aid, not legal advice.", bg=nd_theme.CARD, fg="#98a2b3", anchor="w",
+                         wraplength=1050, justify="left").pack(anchor="w", pady=(4, 0))
+        except Exception:  # noqa: BLE001 - the DPDP card must never break the whole PC window
+            pass
 
         # ---- Last scan result (Rakesh, 12 Dec: show whether a scan ran and what it found/fixed) ----
         try:

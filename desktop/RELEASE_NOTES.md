@@ -1,3 +1,15 @@
+## Network Doctor 9.15
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### The REPLACE/UPGRADE reason now shows on each PC's own page - and a 16 GB RAM fix
+
+The Computers list shows a DPDP verdict (OK/FIX/UPGRADE/REPLACE), but opening a PC gave no reason for it. Each PC's full-details window now has a **"DPDP & Windows 11 readiness"** section with the verdict and the reasons behind it: the Windows version, whether the CPU supports Windows 11 (with the exact reason, e.g. "Intel Core 7th-gen - too old for Windows 11"), DDR4/DDR5, RAM 16 GB+, SSD, TPM 2.0 and Secure Boot, plus the plain next step (replace it, or upgrade and add RAM/SSD). So when the list says REPLACE, the PC page tells you why.
+
+Also fixed: a 16 GB PC shows as about 15.9 GB in Windows (some RAM is reserved for hardware), which was wrongly being marked "RAM 16GB+ : NO". It now counts to the nearest real size, so genuine 16 GB (and 32 GB, etc.) machines read "yes".
+
+---
+
 ## Network Doctor 9.14
 
 #### agent version 2.9.30   ·   mobile 1.91.0
