@@ -990,6 +990,7 @@ def live_pcs(folder, now=None):
                     "disk_gb": hw.get("disk_gb"), "disk_free_gb": hw.get("disk_free_gb"),
                     "os_version": str(hw.get("os_version") or ""),
                     "model": (str(hw.get("maker") or "") + " " + str(hw.get("model") or "")).strip(),
+                    "maker": str(hw.get("maker") or ""),
                     "serial": str(hw.get("serial") or ""),
                     "machine_id": str(d.get("machine_id") or hw.get("machine_id") or ""),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}

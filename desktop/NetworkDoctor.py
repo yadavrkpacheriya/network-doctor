@@ -84,9 +84,35 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.91"
+VERSION = "8.92"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
+
+
+def warranty_url(maker, serial):
+    """The manufacturer's warranty-check page for this PC, with the serial pre-filled where the maker's site
+    supports it in the URL (Dell, Lenovo). For makers whose page needs the serial typed/pasted, we return the
+    lookup page and the app copies the serial to the clipboard so it's one paste (Rakesh, 15 Dec)."""
+    m = (maker or "").lower()
+    s = (serial or "").strip()
+    import urllib.parse as _u
+    q = _u.quote(s)
+    if "dell" in m:
+        return "https://www.dell.com/support/home/en-in/product-support/servicetag/%s/warranty" % q
+    if "lenovo" in m:
+        return "https://pcsupport.lenovo.com/in/en/warrantylookup?serialNumber=%s" % q
+    if "hp" in m or "hewlett" in m:
+        return "https://support.hp.com/in-en/checkwarranty"
+    if "asus" in m:
+        return "https://www.asus.com/support/warranty-status-inquiry/"
+    if "acer" in m:
+        return "https://www.acer.com/in-en/support/warranty-info"
+    if "msi" in m:
+        return "https://account.msi.com/login?redirect=/service/warranty"
+    if "microsoft" in m or "surface" in m:
+        return "https://account.microsoft.com/devices"
+    # unknown maker: a web search for "<maker> warranty check <serial>"
+    return "https://www.google.com/search?q=%s" % _u.quote(("%s warranty check %s" % (maker or "", s)).strip())
 
 
 class _StopDirect(Exception):
@@ -2341,6 +2367,8 @@ class App(tk.Tk):
             menu.add_separator()
         menu.add_command(label="Edit details (Tag: name, user, owner, dept)...",
                          command=lambda p=pc: self._livepcs_tag(p))
+        menu.add_command(label="Check warranty online (copies serial)",
+                         command=lambda p=pc: self._check_warranty(p))
         menu.add_separator()
         # Update THIS PC's agent automatically (direct push, else drop the setup into its Startup folder so it
         # installs itself at next login) - no command to run on the PC (Rakesh, 15 Dec: no manual cmds).
@@ -2515,6 +2543,50 @@ class App(tk.Tk):
                "tag": dict((self.db.get("tags") or {}).get(mac, {}))}
         nd_tabs.TagDialog(self, [dev])
 
+    def _pc_hw_field(self, pc, field):
+        """One hardware field (serial, maker...) for a PC from its latest report."""
+        rep = (self.db.get("pc_reports") or {}).get(pc) or {}
+        hw = rep.get("hw") if isinstance(rep.get("hw"), dict) else {}
+        if hw.get(field):
+            return str(hw.get(field))
+        # fall back to the live row (has maker/serial too)
+        r = (self._livepcs_rows or {}).get(pc) or {}
+        return str(r.get(field, "") or "")
+
+    def _check_warranty(self, pc):
+        """Copy the PC's serial to the clipboard and open its manufacturer's warranty-check page (serial pre-filled
+        where the maker supports it), so IT can read the warranty start/end and then tag them (Rakesh, 15 Dec)."""
+        from tkinter import messagebox
+        serial = self._pc_hw_field(pc, "serial")
+        maker = self._pc_hw_field(pc, "maker")
+        if not serial:
+            messagebox.showinfo(APP, "%s hasn't reported a serial number yet (open it once so its agent reports, "
+                                "then try again). You can still set the warranty dates by hand with 'Set warranty "
+                                "dates'." % pc)
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(serial)
+        except Exception:  # noqa: BLE001
+            pass
+        import webbrowser
+        webbrowser.open(warranty_url(maker, serial))
+        self.var_status.set("Opened the %s warranty page - serial %s copied, paste it if the page asks."
+                            % (maker or "manufacturer", serial))
+
+    def _copy_serial(self, pc):
+        from tkinter import messagebox
+        serial = self._pc_hw_field(pc, "serial")
+        if not serial:
+            messagebox.showinfo(APP, "%s hasn't reported a serial number yet." % pc)
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(serial)
+            self.var_status.set("Copied serial %s for %s" % (serial, pc))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _livepcs_open_window(self, _=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
         with its own single-fix button, all-at-once fix buttons, scans and history (Rakesh, 10 Dec)."""
@@ -2649,6 +2721,19 @@ class App(tk.Tk):
             line.append("Ethernet: %s" % r.get("eth"))
         ttk.Label(hdr, text="   ·   ".join(str(x) for x in line), justify="left",
                   foreground="#64748b").pack(anchor="w", pady=(4, 0))
+
+        # ---- Warranty: open the maker's warranty page (serial copied) + set/edit the dates (Rakesh, 15 Dec) ----
+        wtag = (self.db.get("tags") or {}).get(
+            next((m for m, nm in (self.db.get("labels") or {}).items() if str(nm).upper() == str(pc).upper()), ""), {})
+        wstart, wend = wtag.get("purchase_date", ""), wtag.get("warranty_until", "")
+        wrow = ttk.Frame(hdr)
+        wrow.pack(anchor="w", pady=(6, 0))
+        wtxt = ("Warranty: %s to %s" % (wstart or "?", wend or "?")) if (wstart or wend) else "Warranty: not set yet"
+        ttk.Label(wrow, text=wtxt, foreground="#0f766e").pack(side="left", padx=(0, 10))
+        if r.get("serial"):
+            ttk.Button(wrow, text="Check warranty online", command=lambda p=pc: self._check_warranty(p)).pack(side="left", padx=3)
+            ttk.Button(wrow, text="Copy serial", command=lambda p=pc: self._copy_serial(p)).pack(side="left", padx=3)
+        ttk.Button(wrow, text="Set warranty dates...", command=lambda p=pc: self._livepcs_tag(p)).pack(side="left", padx=3)
 
         # ---- Last scan result (Rakesh, 12 Dec: show whether a scan ran and what it found/fixed) ----
         try:

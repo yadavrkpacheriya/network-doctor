@@ -1,3 +1,13 @@
+## Network Doctor 8.92
+
+#### agent version 2.9.22   ·   mobile 1.91.0
+
+### Check warranty in one click
+
+Open a PC's full window (or right-click it) and press "Check warranty online": the app copies that PC's serial number and opens its manufacturer's warranty page - for Dell and Lenovo the serial is already filled in; for HP, Asus, Acer and others it opens the right lookup page and the serial is on your clipboard ready to paste. There's also a "Copy serial" button. Once you see the warranty start and end dates, press "Set warranty dates..." to save them on that PC - and they then appear in the full Excel export for every PC, so you have a permanent warranty record.
+
+---
+
 ## Network Doctor 8.91
 
 #### agent version 2.9.22   ·   mobile 1.91.0
