@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.94"
+VERSION = "8.95"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5157,12 +5157,14 @@ class App(tk.Tk):
     def _tab_setup(self):
         f = nd_tabs.scroll_area(self.nav.page("setup"))   # a long page of cards - let it scroll, not cram
         top = nd_tabs.section_card(f, "Quick actions", "#334155")
-        ttk.Button(top, text="Copy router commands", command=self.copy_setup).pack(side="left")
-        ttk.Button(top, text="Allow in Windows Firewall", command=self.firewall).pack(side="left", padx=6)
-        ttk.Button(top, text="Update threat lists", command=lambda: threading.Thread(
-            target=self.reload_threats, args=(True,), daemon=True).start()).pack(side="left")
+        qbar = nd_tabs.ButtonBar(top, pady=(0, 0), bg=nd_theme.CARD)
+        qbar.add("Copy router commands", self.copy_setup)
+        qbar.add("Allow in Windows Firewall", self.firewall)
+        qbar.add("Update threat lists", lambda: threading.Thread(
+            target=self.reload_threats, args=(True,), daemon=True).start())
+        qbar.add("Reset dismissed issues", self._reset_dismissed_issues)
         self.var_threat = tk.StringVar(value="Threat lists: loading...")
-        ttk.Label(top, textvariable=self.var_threat).pack(side="left", padx=10)
+        ttk.Label(top, textvariable=self.var_threat).pack(anchor="w", padx=4, pady=(4, 0))
         # Simple / Full menu (Rakesh, 14 Dec: the store copy should be compact). Simple hides the advanced IT tabs
         # (Advanced Network, This PC & Wi-Fi, Firewall); Full shows everything. Takes effect on the next start.
         viewc = nd_tabs.section_card(f, "App menu", "#0369a1")
@@ -8356,6 +8358,20 @@ class App(tk.Tk):
         self._settings()["fw_ok"] = time.time()
         self._save_persist()
         return removed
+
+    def _reset_dismissed_issues(self):
+        """Bring back any recurring issues the user dismissed from the 'Send to Claude' banner (Rakesh, 15 Dec)."""
+        from tkinter import messagebox
+        st = self._settings()
+        n = len(st.get("dismissed_issue_sigs") or [])
+        if not n:
+            messagebox.showinfo(APP, "No issues are dismissed - nothing to reset.")
+            return
+        if messagebox.askyesno(APP, "Bring back the %d dismissed issue(s) so they can show on the 'Send to "
+                               "Claude' banner again?" % n):
+            st["dismissed_issue_sigs"] = []
+            self._save_settings()
+            self.var_status.set("Cleared %d dismissed issue(s)." % n)
 
     def firewall(self, quiet=False):
         if not core.IS_WIN:

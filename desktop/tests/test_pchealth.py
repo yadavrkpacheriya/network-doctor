@@ -750,3 +750,27 @@ class RansomwareIsGenuine(unittest.TestCase):
         self.assertEqual(r["kind"], "ransomware")
         self.assertEqual(r["prio"], 1)
         self.assertIn("uarantine", r["fix"])
+
+
+class ServicingAndSharedApps(unittest.TestCase):
+    """15 Dec: DismHost.exe (Windows servicing helper, runs from a temp GUID folder) and Tally on a network
+    share looped as 'a program is hiding'. Both must be judged likely_false so they leave the Send-to-Claude list."""
+    def test_dismhost_from_temp_guid_is_false(self):
+        j = PH.judge_alert("rogue_program", "DismHost.exe",
+                           r"A program is hiding - DismHost.exe (C:\Users\x\AppData\Local\Temp\984ADD79\dismhost.exe)")
+        self.assertEqual(j["verdict"], "likely_false")
+
+    def test_tally9_on_a_network_share_is_false(self):
+        j = PH.judge_alert("rogue_program", "tally9.exe",
+                           r"A program is hiding - tally9.exe (\\192.168.0.96\Data Share\Tally9\tally9.exe)")
+        self.assertEqual(j["verdict"], "likely_false")
+
+    def test_unknown_exe_on_a_share_is_not_cleared(self):
+        j = PH.judge_alert("rogue_program", "evilsvc.exe",
+                           r"A program is hiding - evilsvc.exe (\\192.168.0.96\Data Share\evilsvc.exe)")
+        self.assertNotEqual(j["verdict"], "likely_false")
+
+    def test_real_malware_in_temp_still_genuine(self):
+        j = PH.judge_alert("rogue_program", "find.exe",
+                           r"find.exe (C:\ProgramData\BoltDownloader-x\find.exe) score 9, calling 46.8.127.244")
+        self.assertEqual(j["verdict"], "genuine")

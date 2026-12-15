@@ -43,6 +43,9 @@ class HomeTab:
         tk.Button(self.claude_bar, text="Send to Claude", font=(FONT, 10, "bold"), bg="#b35c00", fg="white",
                   relief="flat", padx=14, pady=4, cursor="hand2",
                   command=self._send_to_claude).pack(side="right")
+        tk.Button(self.claude_bar, text="Dismiss (don't show again)", font=(FONT, 9), bg="#fff4e5",
+                  fg="#92400e", relief="flat", padx=8, pady=4, cursor="hand2",
+                  command=self._dismiss_claude).pack(side="right", padx=(0, 8))
         # packed/unpacked in refresh() depending on whether anything needs Claude
 
         cards = tk.Frame(b, bg=BG)
@@ -293,7 +296,14 @@ class HomeTab:
         import nd_issues as ISS
         items = list(getattr(self.app.alert_log, "items", []))
         fleet = ISS.beacon_fleet(items)   # so a shared-service beacon on many PCs never lands on Send-to-Claude
-        return [r for r in ISS.top_issues(items, days=1, n=20) if ISS.needs_claude(r, fleet)], items
+        # Issues the user chose to dismiss ("don't show again") never come back on this list (Rakesh, 15 Dec).
+        try:
+            dismissed = set(self.app._settings().get("dismissed_issue_sigs") or [])
+        except Exception:  # noqa: BLE001
+            dismissed = set()
+        rows = [r for r in ISS.top_issues(items, days=1, n=20)
+                if ISS.needs_claude(r, fleet) and r.get("sig") not in dismissed]
+        return rows, items
 
     def _send_to_claude(self):
         """One click: package every recurring problem the app couldn't fix (issue + history + code) and put it
@@ -351,6 +361,48 @@ class HomeTab:
                             "- Claude opened in your browser\n\n"
                             "Just paste (Ctrl+V) into Claude and send - it has everything to give a permanent fix."
                             % (len(rows), ("- Saved: %s\n" % saved) if saved else ""))
+
+    def _dismiss_claude(self):
+        """Hide the current recurring issues from the 'Send to Claude' banner for good - for things the user has
+        decided are acceptable or already handled, so the banner stops nagging (Rakesh, 15 Dec: "can't be seen
+        again"). It also acknowledges those alerts so they drop out of the normal alert list too. Reversible:
+        the signatures are stored in settings and can be cleared from Setup if ever needed."""
+        from tkinter import messagebox
+        rows, items = self._needs_claude_rows()
+        if not rows:
+            messagebox.showinfo("Dismiss", "Nothing to dismiss - the banner is already clear.")
+            return
+        titles = "\n".join("- %s" % r["title"] for r in rows[:8])
+        if not messagebox.askyesno("Dismiss these issues",
+                                   "Stop showing these %d recurring issue(s) on the 'Send to Claude' banner?\n\n%s\n\n"
+                                   "They stay in the full alert list (marked acknowledged); this only stops the "
+                                   "banner nagging about them. You can bring them back from Setup > 'Reset dismissed "
+                                   "issues' if needed." % (len(rows), titles)):
+            return
+        try:
+            st = self.app._settings()
+            dismissed = set(st.get("dismissed_issue_sigs") or [])
+            for r in rows:
+                if r.get("sig"):
+                    dismissed.add(r["sig"])
+            st["dismissed_issue_sigs"] = sorted(dismissed)
+            self.app._save_settings()
+        except Exception:  # noqa: BLE001
+            pass
+        # acknowledge the underlying alerts so they also leave the normal alert list
+        try:
+            import nd_issues as ISS
+            sigs = {r.get("sig") for r in rows}
+            ids = {x.get("id") for x in items if ISS.signature(x) in sigs and x.get("id")}
+            if ids and getattr(self.app, "alert_log", None):
+                self.app.alert_log.set_status(ids, "acknowledged", "dismissed by IT (don't show again)")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+        self.app.var_status.set("Dismissed %d recurring issue(s) - they won't show on the banner again." % len(rows))
 
     def refresh(self):
         app = self.app

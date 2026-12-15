@@ -391,6 +391,29 @@ _VENDOR_SUBFOLDERS = (
 )
 
 
+# Windows' OWN servicing / update helpers legitimately run from a random GUID folder under \Local\Temp or
+# \Windows\Temp and delete themselves while running - which looks exactly like malware's "deleted-while-running"
+# shape, so they must be trusted even in a temp path (Rakesh, 15 Dec: DismHost.exe looped 688x as "a program is
+# hiding"). These are Microsoft-signed OS components; a truly malicious use still trips the outbound-call /
+# confirmed-bad override in judge_alert, which wins over this.
+_OS_SERVICING_NAMES = (
+    "dismhost", "dism", "tiworker", "trustedinstaller", "wuauclt", "usoclient", "sihclient", "mousocoreworker",
+    "sedlauncher", "sedsvc", "waasmedic", "compattelrunner", "setuphost", "sppextcomobj", "mpsigstub",
+    "windows10upgraderapp", "cleanmgr", "cleanmgr",
+)
+
+
+def _is_os_servicing(text):
+    """True if the finding names a Windows servicing/update helper (DismHost, TiWorker, wuauclt...) - safe even
+    when it runs from a temp GUID folder, because that is exactly how Windows servicing works."""
+    import re
+    t = (text or "").lower()
+    for n in _OS_SERVICING_NAMES:
+        if re.search(r"(?:^|[\s\\/\-(])%s(?:\.exe)?(?:$|[\s\\/)\],])" % re.escape(n), t):
+            return True
+    return False
+
+
 def _is_safe_program(text):
     """True if an 'a program is hiding' finding names a known business/OS program running from a legitimate place:
     a standard install path (Program Files / Windows\\System32), OR a recognised vendor folder under AppData
@@ -400,6 +423,18 @@ def _is_safe_program(text):
     and a fake 'svchosts.exe' in \\AppData never matches a real OS name."""
     import re
     t = (text or "").lower()
+    # Windows' own servicing helpers (DismHost/TiWorker/wuauclt...) are safe even from a temp GUID folder.
+    if _is_os_servicing(t):
+        return True
+    # A known business app on a network share the office actually runs it from (e.g. Tally on \\<pc>\Data Share\)
+    # is legitimate - a UNC path is not one of the malware temp/appdata roots (Rakesh, 15 Dec: BRIJESH tally9.exe
+    # on \\192.168.0.96\Data Share looped as "a program is hiding"). On a UNC path we match the safe name as a
+    # PREFIX of the program name so "tally" matches "tally9.exe".
+    if "\\\\" in t:
+        for n in _SAFE_PROG_NAMES:
+            base = n[:-4] if n.endswith(".exe") else n
+            if re.search(r"[\\/ ]%s[a-z0-9]*\.exe\b" % re.escape(base), t):
+                return True
     # whole-word name match: "svchost" must not match "svchosts"; match foo, foo.exe, \foo, - foo, name at end.
     # Allow a dotted continuation (OneDrive.Sync.Service.exe) so a compound process name still matches its base.
     named_safe = False

@@ -1,3 +1,13 @@
+## Network Doctor 8.95
+
+#### agent version 2.9.24   ·   mobile 1.91.0
+
+### Fewer false "program hiding" alerts, and a Dismiss button
+
+Two Windows/office programs that kept raising false "a program is hiding" alerts are now trusted: DismHost.exe (and other Windows Update/servicing helpers, which run from a temporary folder and delete themselves - normal for Windows), and Tally run from a shared network folder (\\PC\Data Share\Tally9). They no longer appear on the "Send to Claude" banner. And when an issue there is one you've decided is acceptable or already handled, the new "Dismiss (don't show again)" button hides it for good - it stays in the full alert list but stops nagging on the banner. You can bring dismissed issues back from Setup > "Reset dismissed issues".
+
+---
+
 ## Network Doctor 8.94
 
 #### agent version 2.9.24   ·   mobile 1.91.0
