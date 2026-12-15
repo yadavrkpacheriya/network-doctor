@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.00"
+VERSION = "9.01"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1996,11 +1996,40 @@ class App(tk.Tk):
             # so each needs the one-time command once - right-click the PC or use More > "Fix stale / old-agent PCs"
             # (Rakesh, 15 Dec: old agents still stuck).
             extra.append("%d on an old agent - right-click to update (needs a one-time command each)" % old_n)
+        # If problems that Network Doctor could fix BY ITSELF on the router keep coming back only because no router
+        # login is saved, say so here - once, plainly - so the one setting that turns on self-healing is obvious
+        # (Rakesh, 15 Dec: fix it automatically so the same conflict doesn't repeat). With a login saved, these
+        # already auto-fix on sight and never return.
+        try:
+            if self._autofix_blocked_on_router_login():
+                extra.append("auto-fix is waiting for your router login - add it once in Setup > Router login and "
+                             "repeat conflicts fix themselves")
+        except Exception:  # noqa: BLE001
+            pass
         tail = ("   |   " + ", ".join(extra)) if extra else ""
         import time as _t
         when = _t.strftime("%H:%M:%S")
         self.livepcs_count.set("%d PC(s) reporting - %d need attention%s   (updated %s)" % (len(rows), bad, tail, when))
         self._update_disconnected(rows)
+
+    def _autofix_blocked_on_router_login(self):
+        """True when there are OPEN alerts Network Doctor could fix by itself on the router (IP conflict, DHCP,
+        DNS and the other AUTO_SAFE kinds) but no router login is saved - the single thing stopping self-healing.
+        Cheap: checks the saved login first and only scans alerts if it's missing."""
+        if self.router_client(ask=False) is not None:
+            return False                       # login is saved -> self-healing is already on
+        for e in self.alert_log.recent(200):
+            if e.get("status") == "fixed":
+                continue
+            try:
+                r = AL.explain(e.get("text", ""), e.get("sev", "warning"), self.lip, self.gw, self.net)
+            except Exception:  # noqa: BLE001
+                continue
+            kind = r.get("kind", "")
+            if kind in ("ip_conflict", "dns", "dhcp_full") or (
+                    kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))):
+                return True
+        return False
 
     def _disconnected_reason(self, dev):
         """For each offline important device, say WHY it's gone (Rakesh, 12 Dec: "check if IP changed or something

@@ -1,3 +1,13 @@
+## Network Doctor 9.01
+
+#### agent version 2.9.25   ·   mobile 1.91.0
+
+### Self-healing is on - and it tells you the one setting it needs
+
+Network Doctor already fixes repeat problems (IP conflicts, DHCP, DNS) on the router by itself the moment it sees them - and the fix it writes is permanent, so they don't come back. The only thing it needs to do this is your **router login saved** (Setup > Router login). Until now, if that wasn't saved, the fix just quietly waited. Now the Computers header says it plainly: *"auto-fix is waiting for your router login - add it once in Setup > Router login and repeat conflicts fix themselves."* Add the login once and every future conflict - including the random-MAC kind from 9.00 - is bound permanently on its own, with no clicks and no repeat alerts.
+
+---
+
 ## Network Doctor 9.00
 
 #### agent version 2.9.25   ·   mobile 1.91.0
