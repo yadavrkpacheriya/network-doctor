@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.20"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.21"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -598,8 +598,40 @@ function Ram-Check {
     # Alarm only when it looks like a real fault: any blue screen, or several genuine (non-power-cut) crashes.
     if ($bug.Count -ge 1 -or $realCrash.Count -ge 3) {
         $note = if ($powerCuts -ge 1) { " ($powerCuts of them were power cuts, not PC faults)" } else { "" }
+        # Show the ACTUAL stop code, its common name and the blamed driver, so IT knows the cause and not just
+        # that it crashed (Rakesh, 15 Dec: "it's not showing the error code / name / reason"). The code comes from
+        # the newest blue-screen (WER 1001) event, or from the Kernel-Power BugcheckCode when no 1001 was written.
+        $names = @{ "0x0000000a"="IRQL_NOT_LESS_OR_EQUAL (bad driver / RAM)"; "0x0000001e"="KMODE_EXCEPTION_NOT_HANDLED (driver)";
+                    "0x00000050"="PAGE_FAULT_IN_NONPAGED_AREA (RAM / driver)"; "0x0000007e"="SYSTEM_THREAD_EXCEPTION_NOT_HANDLED (driver)";
+                    "0x0000007f"="UNEXPECTED_KERNEL_MODE_TRAP (RAM / CPU)"; "0x000000d1"="DRIVER_IRQL_NOT_LESS_OR_EQUAL (driver)";
+                    "0x0000003b"="SYSTEM_SERVICE_EXCEPTION (driver)"; "0x00000124"="WHEA_UNCORRECTABLE_ERROR (hardware: CPU/RAM/heat)";
+                    "0x000000f4"="CRITICAL_OBJECT_TERMINATION (disk / system file)"; "0x000000ef"="CRITICAL_PROCESS_DIED (system file / disk)";
+                    "0x00000133"="DPC_WATCHDOG_VIOLATION (driver / disk)"; "0x0000009f"="DRIVER_POWER_STATE_FAILURE (driver, sleep/wake)";
+                    "0x000000c2"="BAD_POOL_CALLER (driver)"; "0x00000019"="BAD_POOL_HEADER (driver / RAM)";
+                    "0x000000be"="ATTEMPTED_WRITE_TO_READONLY_MEMORY (driver)"; "0x00000116"="VIDEO_TDR_FAILURE (graphics driver)" }
+        $code = ""; $driver = ""
+        $b0 = $bug | Select-Object -First 1
+        if ($b0) {
+            $m = "$($b0.Message)"
+            $mm = [regex]::Match($m, '0x[0-9A-Fa-f]{8}')
+            if ($mm.Success) { $code = $mm.Value.ToLower() }
+            # WER 1001 often names the dump / blamed .sys file in its text
+            $dm = [regex]::Match($m, '([A-Za-z0-9_\-]+\.sys)')
+            if ($dm.Success) { $driver = $dm.Groups[1].Value }
+        }
+        if (-not $code) {
+            $bcr = $realCrash | Select-Object -First 1
+            if ($bcr) { try { $bcn = [int]($bcr.Properties[0].Value); if ($bcn) { $code = ("0x{0:x8}" -f $bcn) } } catch {} }
+        }
+        $reason = ""
+        if ($code) {
+            $cn = $names[$code]
+            $reason = "  Stop code $code" + $(if ($cn) { " - $cn" } else { "" }) + $(if ($driver) { ", blamed file: $driver" } else { "" }) + "."
+        } elseif ($driver) {
+            $reason = "  Blamed file: $driver."
+        }
         Health-Row "crashes" "warning" "Windows" `
-            ("$($realCrash.Count) crash restart(s) and $($bug.Count) blue screen(s) in 14 days$note")
+            ("$($realCrash.Count) crash restart(s) and $($bug.Count) blue screen(s) in 14 days$note.$reason")
         $found++
     } elseif ($powerCuts -ge 3) {
         # Many clean power-loss restarts = the building's power, not the PC. A note, not a PC-fault alarm.

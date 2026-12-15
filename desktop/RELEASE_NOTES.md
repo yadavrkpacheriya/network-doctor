@@ -1,6 +1,20 @@
+## Network Doctor 8.86
+
+#### agent version 2.9.21   ·   mobile 1.91.0
+
+### The app no longer freezes while Windows works
+
+"Allow in Windows Firewall" used to lock up the whole app for a minute or two - you couldn't scroll or change menus until it finished. It now runs in the background: you see "Updating Windows Firewall... (you can keep using the app)" and everything else keeps working while Windows does its part, then it tells you the result.
+
+### Crash alerts now show the actual stop code and cause
+
+A "this PC is crashing" alert used to say only how many blue screens there were. It now includes the real Windows stop code (for example 0x00000124), its plain-English name (like WHEA_UNCORRECTABLE_ERROR - hardware: CPU/RAM/heat), and the blamed driver file when Windows recorded one - so you know whether it's a driver, memory, disk or hardware fault instead of guessing.
+
+---
+
 ## Network Doctor 8.85
 
-#### agent version 2.9.20   ·   mobile 1.91.0
+#### agent version 2.9.21   ·   mobile 1.91.0
 
 ### Catches web-server break-ins (web shells)
 

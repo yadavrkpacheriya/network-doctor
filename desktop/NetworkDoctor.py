@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "8.85"
+VERSION = "8.86"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -679,6 +679,42 @@ class App(tk.Tk):
                     gw, lip, net = None, "192.168.0.1", "192.168.0.0/24"
             self.q.put(("netdetect", (gw, lip, net)))
         threading.Thread(target=work, daemon=True).start()
+
+    def _run_bg(self, work, done=None, busy="Working...", status_var=None):
+        """Run a slow action OFF the UI thread so the window never freezes (Rakesh, 15 Dec: 'Allow in Firewall'
+        froze the whole app for ~2 min). work() runs in a worker and returns a result; done(result) (optional)
+        then runs back on the UI thread to show the outcome. While it runs, a short busy line is shown. The user
+        can keep scrolling, switch menus and use everything else meanwhile."""
+        sv = status_var or getattr(self, "var_status", None)
+        if sv is not None:
+            try:
+                sv.set(busy)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def runner():
+            err = None
+            res = None
+            try:
+                res = work()
+            except Exception as e:  # noqa: BLE001
+                err = e
+
+            def finish():
+                if err is not None:
+                    if sv is not None:
+                        try:
+                            sv.set("Could not finish: %s" % err)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return
+                if done:
+                    try:
+                        done(res)
+                    except Exception:  # noqa: BLE001
+                        pass
+            self.q.put(("call", finish))
+        threading.Thread(target=runner, daemon=True).start()
 
     def _apply_netdetect(self, data):
         gw, lip, net = data
@@ -8038,14 +8074,9 @@ class App(tk.Tk):
         self.clipboard_append(M.router_setup_commands(self.lip))
         self.var_status.set("Router commands copied - paste them in WinBox > New Terminal.")
 
-    def firewall(self, quiet=False):
-        if not core.IS_WIN:
-            return
-        if not core.is_admin():
-            if not quiet:
-                messagebox.showinfo(APP, "Restart as Administrator first (button at top right).")
-            return
-        # Always re-create the rules, so ports added in newer versions are included.
+    def _firewall_work(self):
+        """The slow part of firewall(): several netsh calls + a PowerShell Get-NetFirewall query that can take
+        a minute or more. Runs OFF the UI thread so the window stays responsive. Returns the removed-rule count."""
         name = "Network Doctor receivers"
         core.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"], 10)
         core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in", "action=allow",
@@ -8061,15 +8092,36 @@ class App(tk.Tk):
                             f"$r=Get-NetFirewallApplicationFilter -Program '{exe}' -ErrorAction SilentlyContinue | "
                             "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
                             "Where-Object {$_.Direction -eq 'Inbound' -and $_.Action -eq 'Block'}; "
-                            "$n=@($r).Count; if($n){$r | Remove-NetFirewallRule}; $n"], 30).strip()
+                            "$n=@($r).Count; if($n){$r | Remove-NetFirewallRule}; $n"], 60).strip()
         self._settings()["fw_ok"] = time.time()
-        self._save_persist()  # firewall() also runs on a startup background thread (quiet=True); marshal the save
-        if not quiet:
+        self._save_persist()
+        return removed
+
+    def firewall(self, quiet=False):
+        if not core.IS_WIN:
+            return
+        if not core.is_admin():
+            if not quiet:
+                messagebox.showinfo(APP, "Restart as Administrator first (button at top right).")
+            return
+        if quiet:
+            # Called from a startup background thread - already off the UI thread, so run it directly.
+            try:
+                self._firewall_work()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+        def done(removed):
             extra = (f"\n\nAlso removed {removed} Windows rule(s) that were BLOCKING Network Doctor (created when "
                      "Windows asked to allow the app and Cancel was clicked)." if removed.isdigit() and int(removed) else "")
+            self.var_status.set("Windows Firewall updated.")
             messagebox.showinfo(APP, f"Windows Firewall now allows the router feeds (UDP {M.FLOW_PORT}, {M.SYSLOG_PORT}) "
                                      f"and, from the office network only, the phone link / PC reports / LAN speed test "
                                      f"(TCP 8787, {NT.LAN_PORT})." + extra)
+        # Run off the UI thread so the app stays usable (scroll, switch menus) while Windows works (Rakesh, 15 Dec).
+        self._run_bg(self._firewall_work, done=done,
+                     busy="Updating Windows Firewall... (you can keep using the app)")
 
     def forget_offline(self):
         off = [d["mac"] for d in self.devices if not d["online"] and d["mac"]]
