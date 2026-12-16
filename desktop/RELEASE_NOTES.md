@@ -1,3 +1,9 @@
+## Network Doctor 9.27
+
+#### agent version 2.9.33   ·   mobile 1.91.0
+
+- The alerts list no longer shows 300+ rows. "One line per PC" now collapses EVERY alert for a PC into one row whatever its status (open, needs you, reviewed, fixed) - before, it only grouped open/needs-you alerts, so hundreds of past reviewed/fixed rows stayed separate under "All alerts". Each PC row shows its live severity counts (e.g. "2 critical, 10 medium"), or "all clear" when every item on that PC is handled. So ~24 PC rows instead of 300+, and the real count (e.g. "3 real issues need you") is what matters.
+
 ## Network Doctor 9.26
 
 #### agent version 2.9.33   ·   mobile 1.91.0

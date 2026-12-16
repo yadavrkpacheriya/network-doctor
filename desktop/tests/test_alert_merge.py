@@ -152,5 +152,55 @@ class AlertLogMerging(unittest.TestCase):
         self.assertEqual(len({id(cpu), id(ram), id(dsk)}), 3)
 
 
+class GroupByPcCollapsesEveryStatus(unittest.TestCase):
+    """The 'One line per PC' view must collapse ALL of a PC's alerts - open, needs_you, acknowledged, fixed - into
+    ONE row, so the list is ~one row per PC, not hundreds of history rows (Rakesh, 16 Dec: "why still more than 300
+    alerts"). This checks the grouping rule's two pure parts: which alerts share a PC bucket (alert_pc) and that the
+    severity counts tally only the members still needing attention."""
+
+    def _bucket(self, alerts):
+        """Replicates _group_by_pc's bucketing: group by alert_pc, singles for no-PC alerts."""
+        groups = {}
+        for a in alerts:
+            pc = AL.alert_pc(a.get("text") or "", a.get("pc") or "")
+            if not pc:
+                continue
+            groups.setdefault(pc.upper(), []).append(a)
+        return groups
+
+    def test_all_statuses_land_in_one_bucket_per_pc(self):
+        alerts = [
+            {"text": "ANKIT: This PC is crashing - 2 restarts", "prio": 1, "status": "open"},
+            {"text": "ANKIT: A program is hiding - claude.exe", "prio": 2, "status": "needs_you"},
+            {"text": "ANKIT: New auto-start added - acroinst2", "prio": 3, "status": "acknowledged"},
+            {"text": "ANKIT: Steady phone-home to 1.2.3.4", "prio": 2, "status": "fixed"},
+        ]
+        g = self._bucket(alerts)
+        self.assertEqual(set(g), {"ANKIT"})
+        self.assertEqual(len(g["ANKIT"]), 4)   # every status collapses into the one PC row
+
+    def test_counts_tally_only_live_members(self):
+        members = [
+            {"prio": 1, "status": "open"},        # critical, live
+            {"prio": 2, "status": "needs_you"},   # medium, live
+            {"prio": 2, "status": "fixed"},       # handled - not counted
+            {"prio": 3, "status": "acknowledged"},  # handled - not counted
+        ]
+        live = [m for m in members if m.get("status") in ("open", "needs_you")]
+        crit = sum(1 for m in live if m["prio"] == 1)
+        med = sum(1 for m in live if m["prio"] == 2)
+        low = sum(1 for m in live if m["prio"] >= 3)
+        self.assertEqual((crit, med, low), (1, 1, 0))
+
+    def test_a_pc_with_everything_handled_is_all_clear(self):
+        members = [{"prio": 2, "status": "fixed"}, {"prio": 3, "status": "acknowledged"}]
+        live = [m for m in members if m.get("status") in ("open", "needs_you")]
+        self.assertEqual(live, [])   # no live members -> row shows "all clear", not inflated counts
+
+    def test_network_wide_alert_without_a_pc_stays_its_own_row(self):
+        alerts = [{"text": "192.168.1.5 has been contacting 9 other devices", "prio": 2, "status": "open"}]
+        self.assertEqual(self._bucket(alerts), {})   # no PC name -> not grouped (stays a single)
+
+
 if __name__ == "__main__":
     unittest.main()

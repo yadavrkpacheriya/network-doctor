@@ -2612,9 +2612,13 @@ class AlertsTab:
                 pc = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
             except Exception:  # noqa: BLE001
                 pc = ""
-            # Group every per-PC alert that still wants attention (open OR needs_you), so a PC shows ONE row with
-            # its problem counts - not 50 separate lines (Rakesh, 16 Dec). Fixed/false alarms stay their own rows.
-            if not pc or x.get("status") not in ("open", "needs_you"):
+            # Group EVERY per-PC alert into that PC's single row, whatever its status, so a PC shows ONE line - not
+            # 50 (Rakesh, 16 Dec: "why still more than 300 alerts" - the old rule only grouped open/needs_you, so
+            # hundreds of past acknowledged/fixed/contained rows stayed separate under the "All alerts" view). The
+            # severity counts below only tally the members still NEEDING attention, so a PC whose issues are all
+            # handled drops out of the real-issue count but still collapses to one tidy row. Alerts with no PC name
+            # (network-wide, router, etc.) stay their own rows.
+            if not pc:
                 singles.append(x)
                 continue
             groups.setdefault(pc.upper(), []).append(x)
@@ -2625,10 +2629,12 @@ class AlertsTab:
                 continue
             members.sort(key=lambda m: (m["prio"], -m["last"]))
             head = members[0]
-            # severity counts: P1 = critical, P2 = medium, P3/P4 = low
-            crit = sum(1 for m in members if m["prio"] == 1)
-            med = sum(1 for m in members if m["prio"] == 2)
-            low = sum(1 for m in members if m["prio"] >= 3)
+            # severity counts tally only the alerts still NEEDING attention (open/needs_you), so a PC whose problems
+            # are all fixed/false shows "all clear" instead of inflated numbers (Rakesh, 16 Dec).
+            live = [m for m in members if m.get("status") in ("open", "needs_you")]
+            crit = sum(1 for m in live if m["prio"] == 1)
+            med = sum(1 for m in live if m["prio"] == 2)
+            low = sum(1 for m in live if m["prio"] >= 3)
             parts = []
             if crit:
                 parts.append("%d critical" % crit)
@@ -2636,23 +2642,26 @@ class AlertsTab:
                 parts.append("%d medium" % med)
             if low:
                 parts.append("%d low" % low)
-            counts = ", ".join(parts)
-            # a compact one-line summary: the short problem phrase of each member, de-duplicated
+            counts = ", ".join(parts) if parts else "all clear"
+            # a compact one-line summary: the short problem phrase of each LIVE member, de-duplicated. When nothing
+            # is live, show the newest handled item so the row still says what the PC was about.
             phrases = []
-            for m in members:
+            for m in (live or members):
                 t = (m.get("text") or "")
                 t = t.split(":", 1)[1].strip() if ":" in t else t
                 t = t.split(" - ")[0].split("  (")[0].strip()
                 if t and t not in phrases:
                     phrases.append(t)
             summary = "%s - %s  (%s)" % (pc, counts, "; ".join(phrases[:3]) + ("; ..." if len(phrases) > 3 else ""))
-            row = dict(head)
+            row = dict(live[0] if live else head)   # a live member heads the row so status/actions reflect real work
             row["text"] = summary
-            row["fix"] = ("'Fix all' clears the safe ones; the rest need you (replace disk, add RAM). "
-                          "Troubleshoot acts on all %d." % len(members))
+            row["fix"] = (("'Fix all' clears the safe ones; the rest need you (replace disk, add RAM). "
+                           "Troubleshoot acts on all %d." % len(live)) if live
+                          else "No action needed - all %d items on this PC are handled." % len(members))
             row["count"] = sum(m.get("count", 1) for m in members)
-            row["prio"] = min(m["prio"] for m in members)
+            row["prio"] = min((m["prio"] for m in live), default=min(m["prio"] for m in members))
             row["last"] = max(m["last"] for m in members)
+            row["status"] = (live[0].get("status") if live else "acknowledged")
             row["_members"] = members
             row["_pc"] = pc
             row["_sev_counts"] = (crit, med, low)
