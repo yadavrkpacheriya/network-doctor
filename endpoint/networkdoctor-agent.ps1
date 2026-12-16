@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.35"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.36"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -216,6 +216,64 @@ try {
         $RepUrls = @($RepUrls) + $PublicReportUrl
     }
 } catch {}
+
+# AUTO-UPDATE ON RUN (Rakesh, 16 Dec: "it should run automatically when any agent cmd runs... update manually also
+# from cmd prompt"). Whenever the agent is started interactively - a user runs "Fix my PC", or anyone runs the
+# script from a command prompt - it first checks the IT PC for a newer agent, downloads it over the LAN report port
+# (the same URL+key it already has; no admin share), and relaunches into the new version. So running the agent by
+# hand is itself the update. This is self-contained (it does not use the Http-Get / Update-Over-Http functions
+# defined far below, which run too late in the file) and is skipped for the per-minute background/recorder/shot
+# modes, which already self-update on their own timer and must not re-download every tick. Never blocks the real
+# work: a failure here is swallowed and the agent carries on with whatever it was asked to do.
+$DSTEarly = Split-Path $local
+$AgentFileEarly = Join-Path $DSTEarly "networkdoctor-agent.ps1"
+function Invoke-AutoUpdate-OnRun {
+    if (-not $RepKey -or -not $RepUrls) { return }
+    # only when run from the installed location (don't try to overwrite a copy someone runs from Downloads)
+    if (-not (Test-Path -LiteralPath $AgentFileEarly)) { return }
+    foreach ($u in $RepUrls) {
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add("X-ND-Report", $RepKey)
+            $info = $wc.DownloadString($u + "/api/agent-dist")
+            if ($info -notmatch '"version"\s*:\s*"([0-9.]+)"') { continue }
+            $remote = $Matches[1]
+            try { if ([version]$remote -le [version]$AgentVersion) { return } } catch { return }   # already current
+            $wc2 = New-Object System.Net.WebClient
+            $wc2.Headers.Add("X-ND-Report", $RepKey)
+            $body = $wc2.DownloadString($u + "/api/agent-dist?f=networkdoctor-agent.ps1")
+            if (-not $body -or $body.Length -lt 4000) { return }                                    # never a truncated file
+            if ($body -notmatch '\$AgentVersion\s*=\s*"' + [regex]::Escape($remote) + '"') { return }
+            Set-Content -LiteralPath $AgentFileEarly -Value $body -Encoding UTF8
+            foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
+                try {
+                    $wc3 = New-Object System.Net.WebClient; $wc3.Headers.Add("X-ND-Report", $RepKey)
+                    $t = $wc3.DownloadString($u + "/api/agent-dist?f=" + $extra)
+                    if ($t) { Set-Content -LiteralPath (Join-Path $DSTEarly $extra) -Value $t -Encoding UTF8 }
+                } catch {}
+            }
+            # relaunch the fresh agent in the SAME mode so the newer code does the work the user asked for
+            if ($Mode -eq "update") {
+                Write-Host "  Updated to $remote." -ForegroundColor Green
+            } else {
+                Start-Process powershell -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass",
+                    "-File","`"$AgentFileEarly`"","-Mode",$Mode) -ErrorAction SilentlyContinue
+            }
+            $script:AutoUpdated = $true
+            return
+        } catch { continue }
+    }
+}
+# Fix mode auto-updates here first (a user running "Fix my PC" gets the newest agent, then the fix runs on the new
+# code). The dedicated -Mode update block further down handles update mode on its own (with elevation + a clean
+# relaunch), so it is not double-run here.
+if ($Mode -eq "fix") {
+    $script:AutoUpdated = $false
+    try { Invoke-AutoUpdate-OnRun } catch {}
+    # if we updated and relaunched the fresh agent, this old copy steps aside so only the new one runs
+    if ($script:AutoUpdated) { return }
+}
+
 function Http-Post($url, [byte[]]$bytes) {
     # Answers the size the app now holds for that file (0 or more), or -1 when the app could not be reached.
     try {
@@ -4484,27 +4542,6 @@ function Self-Heal {
                 } catch {}
             }
         }
-        # "Update agent" the user can click (Rakesh, 16 Dec). A tiny launcher runs the agent in -Mode update, which
-        # pulls the latest version from the IT PC over the LAN and relaunches - no IT visit, no admin share. The
-        # launcher opens a visible window so the user sees the result. Written next to fix-launch.cmd and offered as
-        # a desktop shortcut. Checked, not rewritten, so a healthy PC pays nothing.
-        try {
-            $updCmd = Join-Path $DST "update-launch.cmd"
-            $updBody = "@echo off`r`n" +
-                       "powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0networkdoctor-agent.ps1`" -Mode update`r`n"
-            if (-not (Test-Path -LiteralPath $updCmd) -or
-                (Get-Content -LiteralPath $updCmd -Raw -ErrorAction SilentlyContinue) -ne $updBody) {
-                Set-Content -LiteralPath $updCmd -Value $updBody -Encoding ASCII
-            }
-            $ulnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Update Network Doctor agent.lnk'
-            if (-not (Test-Path -LiteralPath $ulnk)) {
-                $usc = (New-Object -ComObject WScript.Shell).CreateShortcut($ulnk)
-                $usc.TargetPath   = $updCmd
-                $usc.IconLocation = 'shell32.dll,46'
-                $usc.Description   = 'Get the latest Network Doctor agent from the IT PC and update this one'
-                $usc.Save()
-            }
-        } catch {}
         # Disk Rescue shortcut: ONLY on the IT PC (the one running Network Doctor). On every other PC we make
         # sure it is NOT present - a disk-repair tool on a normal user's desktop is a way to corrupt a drive
         # (Rakesh, 3 Dec: remove it from every PC except mine). The disk-rescue files themselves stay in the
