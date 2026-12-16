@@ -1,3 +1,15 @@
+## Network Doctor 9.23
+
+#### agent version 2.9.32   ·   mobile 1.91.0
+
+### Device export now has user, department, serial, warranty and agent too
+
+The device CSV now includes, for each PC, its **Serial, User, Department, Purchase date, Warranty until, Agent version and Last reported** - the same details that were only in the separate full-fleet export. These come from the PC's tags, so they appear even when the PC is on an older agent that can't report its hardware yet. (A field stays blank only when neither a tag nor a report has it.) Combined with the one-row-per-PC merge, this one CSV now gives the whole picture per machine.
+
+Note on the "Why category" column: "tagged as PC" does not mean the app is unsure - it means the device was confirmed as a PC by a manual tag. Auto-detected PCs read "Windows services... answers with a Windows computer name", and an offline one reads "not answering now".
+
+---
+
 ## Network Doctor 9.22
 
 #### agent version 2.9.32   ·   mobile 1.91.0

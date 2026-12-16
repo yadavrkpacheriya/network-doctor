@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.22"
+VERSION = "9.23"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8729,6 +8729,20 @@ class App(tk.Tk):
             if isinstance(rep, dict):
                 rep_by_name[str(host).upper()] = rep
 
+        tags_all = T.tags_of(self.db)
+
+        def _tag_for(d):
+            # the richest tag for this device, by any of its MACs
+            best, best_score = {}, -1
+            for m in ([d.get("mac")] + list(d.get("macs", []) or []) + (d.get("_merged_macs") or [])):
+                t = tags_all.get(m) if m else None
+                if not t:
+                    continue
+                s = sum(1 for f in ("user", "dept", "owner", "serial", "warranty_until") if t.get(f))
+                if s > best_score:
+                    best, best_score = t, s
+            return best
+
         def pc_cols(d):
             # match the device to a PC report by computer name or display name
             for key in (str(d.get("names", {}).get("netbios", "")).upper(), str(d.get("name", "")).upper()):
@@ -8736,20 +8750,28 @@ class App(tk.Tk):
                 if rep:
                     break
             else:
-                return [""] * 9
+                rep = {}
+            tag = _tag_for(d)
             hw = rep.get("hw") if isinstance(rep.get("hw"), dict) else {}
+            # tag-sourced fields are available even when the PC has no fresh hardware report (old/stale agent).
+            # Order must match the hw path's last 7 columns: serial, user, dept, purchase, warranty, agent, time.
+            tag_cols = [tag.get("serial", ""), tag.get("user", ""), tag.get("dept", "") or tag.get("owner", ""),
+                        tag.get("purchase_date", ""), tag.get("warranty_until", ""),
+                        d.get("agent", ""), rep.get("time", "")]
             if not hw:
-                return [""] * 9
+                return [""] * 8 + tag_cols
             try:
                 a = nd_dpdp.assess(hw)
             except Exception:  # noqa: BLE001
                 a = {"verdict": "", "checks": {}}
-            c = a.get("checks", {})
             disks = T.disks_text(hw.get("disks")) if hasattr(T, "disks_text") else ""
             return [hw.get("cpu", ""), hw.get("ram_gb", ""), hw.get("os_name", "") or hw.get("os_version", ""),
                     hw.get("disk_gb", ""), disks, hw.get("bios", "") or hw.get("firmware", ""),
                     a.get("verdict", ""), a.get("cpu_win11_text", ""),
-                    "; ".join(a.get("fixes", [])[:2])]
+                    hw.get("serial", "") or tag.get("serial", ""),
+                    tag.get("user", ""), tag.get("dept", "") or tag.get("owner", ""),
+                    tag.get("purchase_date", ""), tag.get("warranty_until", ""),
+                    rep.get("agent", "") or d.get("agent", ""), rep.get("time", "")]
 
         # Merge the ADAPTERS of one physical PC into a single row (Rakesh, 16 Dec: every PC showed twice because it
         # has two network cards - Ethernet + Wi-Fi - each with its own MAC/IP). We group computers by their computer
@@ -8798,7 +8820,8 @@ class App(tk.Tk):
                         "Vendor", "Download (10 min avg)", "Upload (10 min avg)", "Services", "Why category",
                         "Computer name", "First seen", "Notes",
                         "CPU", "RAM GB", "Windows", "Disk GB", "Disks", "Firmware/BIOS",
-                        "DPDP verdict", "Win11 CPU", "DPDP - what to do"])
+                        "DPDP verdict", "Win11 CPU",
+                        "Serial", "User", "Department", "Purchase date", "Warranty until", "Agent", "Last reported"])
             for d in merged_rows:
                 typ, ev = M.ip_type(d, self.mon, self.db, self.raw) if d["online"] else ("", "")
                 r = (rates.get(d["ip"]) or {}) if d["online"] else {}   # no live rate for an offline device
