@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.32"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.33"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -15,6 +15,11 @@ $cfgFile   = Join-Path $env:ProgramData "NetworkDoctor\central.txt"
 $Central   = "\\RAKESH-IT\LeakLog"
 try { if (Test-Path $cfgFile) { $c = (Get-Content -LiteralPath $cfgFile -TotalCount 1).Trim(); if ($c) { $Central = $c } } } catch {}
 $MinCopyKB = 1
+# Built-in public report URL (Cloudflare Tunnel). This is a FALLBACK appended to whatever report.txt holds, so a
+# remote PC whose setup file carried only the office LAN address still reports home over the internet. Office PCs
+# keep using the fast LAN URL first (it stays first in the list); this is only tried when the LAN URL can't be
+# reached (Rakesh, 16 Dec: director PCs set up by USB/AnyDesk never got the public URL). Empty = no built-in fallback.
+$PublicReportUrl = "https://nd.pacheriya.com"
 # ====================================================================================
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -198,6 +203,15 @@ try {
             $RepUrls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^https?://[A-Za-z0-9_.\-]+(:\d+)?$' })
             $RepKey = $rl[1].Trim()
         }
+    }
+} catch {}
+# Append the built-in public tunnel URL as a last resort, so a remote PC whose report.txt lists only the LAN
+# address still reaches home over HTTPS. Only added when a key is known (same key authenticates it) and it isn't
+# already in the list, and it goes LAST so office PCs keep using their fast LAN URL first.
+try {
+    if ($PublicReportUrl -and $RepKey -and ($RepUrls -notcontains $PublicReportUrl) `
+            -and ($PublicReportUrl -match '^https?://[A-Za-z0-9_.\-]+(:\d+)?$')) {
+        $RepUrls = @($RepUrls) + $PublicReportUrl
     }
 } catch {}
 function Http-Post($url, [byte[]]$bytes) {

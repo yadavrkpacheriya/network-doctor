@@ -1,3 +1,9 @@
+## Network Doctor 9.25
+
+#### agent version 2.9.33   ·   mobile 1.91.0
+
+- Remote PCs report home even when their setup file only had the office LAN address: the agent now carries a built-in public tunnel URL (nd.pacheriya.com) as an automatic last-resort report target, appended after the LAN URL so office PCs stay on the fast LAN path. Fixes director/remote PCs set up by USB or AnyDesk that never received the public address.
+
 ## Network Doctor 9.24
 
 #### agent version 2.9.32   ·   mobile 1.91.0
