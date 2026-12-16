@@ -614,6 +614,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
     Color(0xFFC2410C), // Alerts
     Color(0xFF1D4ED8), // Devices
     Color(0xFF047857), // Internet & Usage
+    Color(0xFF9333EA), // Compliance
     Color(0xFF7C3AED), // Security
     Color(0xFFB45309), // Fix & Commands
   ];
@@ -643,12 +644,15 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
         ('Slow website?', () => PcToolsTab(s: s, only: const ['slow'])),
         ('Ping / traceroute', () => PcToolsTab(s: s, only: const ['ping'])),
       ]),
-      PcSection('Security', Icons.shield, sectionColors[4], [
+      PcSection('Compliance', Icons.verified_user, sectionColors[4], [
+        ('DPDP & IT compliance', () => ComplianceTab(s: s, onRefresh: _load)),
+      ]),
+      PcSection('Security', Icons.shield, sectionColors[5], [
         if (s['pro'] == true) ('Auto-defense & checks', () => ProSecurityTab(s: s, onRefresh: _load)),
         ('Network guard', () => PcToolsTab(s: s, only: const ['guard'])),
         ('Block sites', () => PcToolsTab(s: s, only: const ['sites'])),
       ]),
-      PcSection('Fix & Commands', Icons.build, sectionColors[5], [
+      PcSection('Fix & Commands', Icons.build, sectionColors[6], [
         ('Router commands', () => PcToolsTab(s: s, only: const ['router'])),
         ('Command library', () => PcToolsTab(s: s, only: const ['library'])),
       ]),
@@ -665,7 +669,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final s = _s;
     return DefaultTabController(
-      length: 6,
+      length: 7,
       child: Builder(builder: (ctx) {
         final ctl = DefaultTabController.of(ctx);
         _tabs = ctl;

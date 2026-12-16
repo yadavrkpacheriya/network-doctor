@@ -429,8 +429,16 @@ class HomeTab:
         v.configure(text=str(len(on)) if app.devices else "-")
         cats = core.category_counts(on)
         change = ", ".join(f"{t} {n}" for t, n in (("+", new), ("-", missing)) if n)
-        s.configure(text=("  ".join(f"{k}: {n}" for k, n in list(cats.items())[:4]) +
-                          (f"\n{change} since last scan" if change else "")) if on else "press Scan the network now")
+        # While a scan is running, this card's number is LIVE and still climbing as devices are found, so it can be
+        # higher than the top bar's "Last scan: N" (which is frozen at the last finished scan). Say so, so the two
+        # numbers disagreeing mid-scan isn't confusing (Rakesh, 16 Dec: "why one shows 93 and one shows 104").
+        scanning = bool(getattr(app, "scanning", False))
+        detail = "  ".join(f"{k}: {n}" for k, n in list(cats.items())[:4])
+        if scanning:
+            detail += "\nscan running - still counting (updates when it finishes)"
+        elif change:
+            detail += f"\n{change} since last scan"
+        s.configure(text=detail if on else "press Scan the network now")
         crit = sum(1 for i in app.issues if i["sev"] == "critical")
         warn = sum(1 for i in app.issues if i["sev"] == "warning")
         v, s = self.cards["problems"]

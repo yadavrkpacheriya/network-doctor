@@ -2355,3 +2355,128 @@ class _NotifHistorySheetState extends State<_NotifHistorySheet> {
     );
   }
 }
+
+/// DPDP & IT-compliance view for the phone (Rakesh, 16 Dec: "add all in phone app also"). Reads the `compliance`
+/// block the IT PC puts in /api/state - the same cards, per-PC verdict list and breach register the desktop
+/// Compliance page shows. A tap on a verdict chip filters the PC list to just those PCs.
+class ComplianceTab extends StatefulWidget {
+  const ComplianceTab({super.key, required this.s, required this.onRefresh});
+  final Map<String, dynamic> s;
+  final Future<void> Function() onRefresh;
+  @override
+  State<ComplianceTab> createState() => _ComplianceTabState();
+}
+
+class _ComplianceTabState extends State<ComplianceTab> {
+  String? _filter; // null = all; else OK/FIX/UPGRADE/REPLACE
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Map<String, dynamic>.from((widget.s['compliance'] as Map?) ?? const {});
+    final t = Theme.of(context).textTheme;
+    if (c.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: widget.onRefresh,
+        child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(16), children: const [
+          Card(child: ListTile(
+            leading: Icon(Icons.verified_user),
+            title: Text('No compliance data yet'),
+            subtitle: Text('Make sure the PCs have the agent installed, then pull to refresh.'),
+          )),
+        ]),
+      );
+    }
+    final v = Map<String, dynamic>.from((c['verdicts'] as Map?) ?? const {});
+    final pcs = _ms(c['pcs']);
+    final register = _ms(c['register']);
+    final lines = ((c['lines'] as List?) ?? const []).map((e) => '$e').toList();
+
+    int vi(String k) => (v[k] is num) ? (v[k] as num).toInt() : 0;
+    final shownPcs = _filter == null ? pcs : pcs.where((p) => '${p['verdict']}' == _filter).toList();
+
+    Color verdictColor(String vd) => switch (vd) {
+          'OK' => Colors.green.shade700,
+          'FIX' => Colors.amber.shade800,
+          'UPGRADE' => Colors.deepOrange.shade700,
+          'REPLACE' => Colors.red.shade700,
+          _ => Colors.grey.shade700,
+        };
+
+    Widget card(String big, String label, Color color, {String? verdict}) {
+      final selected = verdict != null && _filter == verdict;
+      return InkWell(
+        onTap: verdict == null ? null : () => setState(() => _filter = selected ? null : verdict),
+        child: Container(
+          margin: const EdgeInsets.only(right: 8, bottom: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(10),
+            border: selected ? Border.all(color: Colors.white, width: 2) : null,
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(big, style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+            Text(label, style: const TextStyle(color: Colors.white, fontSize: 11)),
+          ]),
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.all(12), children: [
+        Wrap(children: [
+          card('${c['compliant_pct'] ?? 0}%', 'Fully compliant', Colors.green.shade700, verdict: 'OK'),
+          card('${vi('FIX')}', 'Need a fix', Colors.amber.shade800, verdict: 'FIX'),
+          card('${vi('UPGRADE')}', 'Need upgrade', Colors.deepOrange.shade700, verdict: 'UPGRADE'),
+          card('${vi('REPLACE')}', 'Must replace', Colors.red.shade700, verdict: 'REPLACE'),
+          card('${c['incidents'] ?? 0}', 'Incidents', Colors.purple.shade700),
+          card('${c['incidents_72h'] ?? 0}', 'In 72h', Colors.pink.shade700),
+        ]),
+        if (_filter != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 4),
+            child: Row(children: [
+              Text('Showing: $_filter', style: t.bodySmall),
+              const Spacer(),
+              TextButton(onPressed: () => setState(() => _filter = null), child: const Text('Show all')),
+            ]),
+          ),
+        for (final ln in lines)
+          Padding(padding: const EdgeInsets.symmetric(vertical: 1), child: Text('• $ln', style: t.bodySmall)),
+        const SizedBox(height: 8),
+        Text('PCs (${shownPcs.length})', style: t.titleSmall),
+        for (final p in shownPcs)
+          Card(
+            child: ExpansionTile(
+              leading: Icon(Icons.computer, color: verdictColor('${p['verdict']}')),
+              title: Text('${p['pc']}'),
+              subtitle: Text('${p['verdict']}  ·  ${p['os'] ?? ''}',
+                  style: TextStyle(color: verdictColor('${p['verdict']}'))),
+              children: [
+                if ('${p['win11'] ?? ''}'.isNotEmpty)
+                  ListTile(dense: true, title: const Text('Windows 11 CPU'), subtitle: Text('${p['win11']}')),
+                if ('${p['reason'] ?? ''}'.isNotEmpty)
+                  ListTile(dense: true, title: const Text('What to do / why'), subtitle: Text('${p['reason']}')),
+              ],
+            ),
+          ),
+        const SizedBox(height: 12),
+        Text('Breach register (${register.length})', style: t.titleSmall),
+        if (register.isEmpty)
+          const Card(child: ListTile(title: Text('No security incidents on record.')))
+        else
+          for (final r in register)
+            Card(
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.warning_amber, color: Colors.red),
+                title: Text('${r['pc']}  ·  ${r['severity']}'),
+                subtitle: Text('${r['when']}  ·  ${r['action']}\n${r['summary']}'),
+                isThreeLine: true,
+              ),
+            ),
+      ]),
+    );
+  }
+}

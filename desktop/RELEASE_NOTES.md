@@ -1,3 +1,9 @@
+## Network Doctor 9.38
+
+#### agent version 2.9.39   ·   mobile 1.92.0
+
+- The phone app now has a Compliance view too (DPDP cards, per-PC verdict list with tap-to-filter, and the breach register), matching the desktop. The IT PC includes the compliance data in the snapshot the phone already pulls, so nothing extra to set up.
+
 ## Network Doctor 9.37
 
 #### agent version 2.9.39   ·   mobile 1.91.0

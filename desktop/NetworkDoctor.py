@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.37"
+VERSION = "9.38"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13498,6 +13498,46 @@ class App(tk.Tk):
                            "rtt": v.get("rtt"), "downs": v.get("downs", 0)} for v in list(self.watch_state.values())],
                 "pchealth": self._pchealth_snapshot(), "cleaning": self._cleaning_snapshot()}
         snap["checklist"] = list(getattr(self, "_checklist_cache", []))
+        # DPDP / IT-compliance block for the PHONE (Rakesh, 16 Dec: "add all in phone app also"). The same fleet
+        # snapshot + breach register the desktop Compliance page shows, so the phone can display the cards, the
+        # per-PC verdict list and the breach register without a second request. Cheap + cached-cheap; never breaks
+        # the snapshot (a failure just omits the block).
+        try:
+            import nd_dpdp as _DP
+            import nd_dpdp_compliance as _DC
+            _folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            _seen, _assess, _pcs = set(), [], []
+            for _d in EP.read_reports(_folder):
+                _host = (_d.get("hostname") or "").strip()
+                if not _host or _host.upper() in _seen:
+                    continue
+                _seen.add(_host.upper())
+                _hw = _d.get("hw") if isinstance(_d.get("hw"), dict) else {}
+                _a = _DP.assess(_hw)
+                _assess.append((_host, _a))
+                _reason = "; ".join(_a.get("fixes", [])) or ("Compliant - no action needed"
+                                                             if _a.get("verdict") == "OK" else "")
+                _pcs.append({"pc": _host, "verdict": _a.get("verdict", ""),
+                             "os": _a.get("os_text", ""), "win11": _a.get("cpu_win11_text", ""),
+                             "reason": _reason[:200]})
+            _fs = _DC.fleet_snapshot(_assess)
+            try:
+                _al = self.alert_log.recent(5000) if getattr(self, "alert_log", None) else []
+            except Exception:  # noqa: BLE001
+                _al = []
+            _reg = _DC.breach_register(_al)
+            _, _n72 = _DC.register_within_hours(_reg, 72)
+            snap["compliance"] = {
+                "compliant_pct": _fs.get("compliant_pct", 0), "total": _fs.get("total", 0),
+                "verdicts": _fs.get("verdicts", {}), "controls": _fs.get("controls", []),
+                "lines": _DC.readiness_lines(_fs, _reg),
+                "pcs": _pcs,
+                "incidents": len(_reg), "incidents_72h": _n72,
+                "register": [{"when": r["when"], "pc": r["pc"], "severity": r["severity"],
+                              "action": r["action"], "summary": r["summary"]} for r in _reg[:200]],
+            }
+        except Exception:  # noqa: BLE001
+            snap["compliance"] = None
         # A ready-to-copy "Send to Claude" bundle for the PHONE (Rakesh, 14 Dec: show the diagnosis on mobile and let
         # it auto-copy for Claude, like the desktop). Same recurring-issue list the desktop banner uses; built here so
         # the phone just displays and copies the text. Kept small and cached-cheap; never breaks the snapshot.
