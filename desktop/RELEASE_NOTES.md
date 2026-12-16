@@ -1,3 +1,13 @@
+## Network Doctor 9.24
+
+#### agent version 2.9.32   ·   mobile 1.91.0
+
+### Export spells out WHY each PC needs replacing - ready for management
+
+The device CSV now has a **"Replace / upgrade reason"** column that states the exact reason in plain words next to each PC - for example "Replace this PC - it cannot run Windows 11 (Intel Core 7th-gen - too old)", "no TPM 2.0", or "Turn on BitLocker drive encryption; set the screen to lock". So you can hand the list straight to management and they see, per machine, why it is REPLACE, UPGRADE or FIX - no need to explain it yourself. Compliant PCs show "Compliant - no action needed".
+
+---
+
 ## Network Doctor 9.23
 
 #### agent version 2.9.32   ·   mobile 1.91.0

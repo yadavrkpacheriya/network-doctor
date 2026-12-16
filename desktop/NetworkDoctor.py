@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.23"
+VERSION = "9.24"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8759,15 +8759,20 @@ class App(tk.Tk):
                         tag.get("purchase_date", ""), tag.get("warranty_until", ""),
                         d.get("agent", ""), rep.get("time", "")]
             if not hw:
-                return [""] * 8 + tag_cols
+                return [""] * 9 + tag_cols      # (+1 for the Replace/upgrade reason column, blank with no hw)
             try:
                 a = nd_dpdp.assess(hw)
             except Exception:  # noqa: BLE001
                 a = {"verdict": "", "checks": {}}
+            # The plain reason for the verdict, for management: e.g. "Replace this PC - it cannot run Windows 11
+            # (Intel Core 7th-gen - too old...)" or "Turn on BitLocker...". Built from the DPDP fixes (Rakesh,
+            # 16 Dec: show WHY it must be replaced). OK PCs get a short 'compliant' note.
+            reason = "; ".join(a.get("fixes", [])) or ("Compliant - no action needed" if a.get("verdict") == "OK"
+                                                       else "")
             disks = T.disks_text(hw.get("disks")) if hasattr(T, "disks_text") else ""
             return [hw.get("cpu", ""), hw.get("ram_gb", ""), hw.get("os_name", "") or hw.get("os_version", ""),
                     hw.get("disk_gb", ""), disks, hw.get("bios", "") or hw.get("firmware", ""),
-                    a.get("verdict", ""), a.get("cpu_win11_text", ""),
+                    a.get("verdict", ""), a.get("cpu_win11_text", ""), reason,
                     hw.get("serial", "") or tag.get("serial", ""),
                     tag.get("user", ""), tag.get("dept", "") or tag.get("owner", ""),
                     tag.get("purchase_date", ""), tag.get("warranty_until", ""),
@@ -8820,7 +8825,7 @@ class App(tk.Tk):
                         "Vendor", "Download (10 min avg)", "Upload (10 min avg)", "Services", "Why category",
                         "Computer name", "First seen", "Notes",
                         "CPU", "RAM GB", "Windows", "Disk GB", "Disks", "Firmware/BIOS",
-                        "DPDP verdict", "Win11 CPU",
+                        "DPDP verdict", "Win11 CPU", "Replace / upgrade reason",
                         "Serial", "User", "Department", "Purchase date", "Warranty until", "Agent", "Last reported"])
             for d in merged_rows:
                 typ, ev = M.ip_type(d, self.mon, self.db, self.raw) if d["online"] else ("", "")
