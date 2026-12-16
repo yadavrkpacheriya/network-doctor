@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.31"
+VERSION = "9.32"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1818,6 +1818,8 @@ class App(tk.Tk):
                        command=self._export_device_details)
         mm.add_command(label="DPDP compliance check (which PCs are safe / need fixing / replace)...",
                        command=self._dpdp_check)
+        mm.add_command(label="DPDP dashboard + breach register (whole office, for records)...",
+                       command=self._dpdp_dashboard)
         mm.add_separator()
         mm.add_command(label="Auto-quarantine breaches (on/off)", command=self._toggle_auto_quarantine)
         mb["menu"] = mm
@@ -8874,6 +8876,91 @@ class App(tk.Tk):
                             d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])]
                            + pc_cols(d))
         self.var_status.set(f"Saved {p}  (one row per PC - adapters merged; CPU / RAM / Windows / DPDP included)")
+
+    def _dpdp_dashboard(self):
+        """One whole-office DPDP view for records and management (Rakesh, 16 Dec: "every DPDP compliance function...
+        so it can support me", both real security AND evidence). Shows the fleet's compliance at a glance - how many
+        PCs meet every security safeguard, each control's pass rate - plus the BREACH REGISTER (every real security
+        incident the app detected, with date/PC/action), which is the record the Act's 72-hour breach-report duty
+        expects. Offers an Excel export. Internal readiness aid, not legal advice."""
+        import nd_dpdp
+        import nd_dpdp_compliance as DC
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            reports = EP.read_reports(folder)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read the PC reports: %s" % e)
+            return
+        seen, assessments = set(), []
+        for d in reports:
+            host = (d.get("hostname") or "").strip()
+            if not host or host.upper() in seen:
+                continue
+            seen.add(host.upper())
+            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+            assessments.append((host, nd_dpdp.assess(hw)))
+        snap = DC.fleet_snapshot(assessments)
+        try:
+            alerts = self.alert_log.recent(5000) if getattr(self, "alert_log", None) else []
+        except Exception:  # noqa: BLE001
+            alerts = []
+        register = DC.breach_register(alerts)
+
+        w = tk.Toplevel(self)
+        w.title("%s - DPDP dashboard + breach register" % APP)
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w.geometry("%dx%d+%d+%d" % (min(1000, sw - 80), min(700, sh - 120), 60, 50))
+            w.minsize(720, 460)
+        except Exception:  # noqa: BLE001
+            w.geometry("940x680")
+        head = "\n".join(DC.readiness_lines(snap, register))
+        tk.Label(w, text=head, justify="left", anchor="w", wraplength=940, padx=12, pady=10).pack(fill="x")
+
+        # safeguard controls table
+        tk.Label(w, text="Security safeguards (DPDP 'reasonable security safeguards')", anchor="w",
+                 font=("", 10, "bold"), padx=12).pack(fill="x")
+        ctv = make_tree(w, ("pass", "fail", "unknown", "pct"), ("Pass", "Fail", "Unknown", "Pass %"),
+                        (70, 60, 80, 70), first=("Control", 260), sr=True, height=6)
+        for c in snap["controls"]:
+            ctv.insert("", "end", values=(c["pass"], c["fail"], c["unknown"], "%d%%" % c["pass_pct"]),
+                       text=c["label"])
+        ctv.pack(fill="x", padx=12, pady=(0, 8))
+
+        # breach register table
+        tk.Label(w, text="Breach register (security incidents - keep for the 72-hour reporting duty)", anchor="w",
+                 font=("", 10, "bold"), padx=12).pack(fill="x")
+        btv = make_tree(w, ("pc", "sev", "action", "summary"), ("PC", "Severity", "Action", "What happened"),
+                        (130, 80, 150, 420), first=("When", 130), sr=True)
+        if register:
+            for r in register:
+                btv.insert("", "end", text=r["when"],
+                           values=(r["pc"], r["severity"], r["action"], r["summary"]))
+        else:
+            btv.insert("", "end", text="", values=("", "", "", "No security incidents on record."))
+        btv.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+        def _export():
+            from tkinter import filedialog
+            import nd_xlsx
+            p = filedialog.asksaveasfilename(parent=w, defaultextension=".xlsx",
+                                             initialfile="DPDP-compliance-%s.xlsx" % time.strftime("%Y%m%d"),
+                                             filetypes=[("Excel", "*.xlsx")])
+            if not p:
+                return
+            try:
+                header, rows = DC.csv_rows(snap, register)
+                nd_xlsx.write(p, header, rows, sheet="DPDP compliance")
+                messagebox.showinfo(APP, "Saved: %s" % p, parent=w)
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror(APP, "Could not save: %s" % e, parent=w)
+
+        bar = tk.Frame(w)
+        bar.pack(fill="x", padx=12, pady=(0, 10))
+        ttk.Button(bar, text="Export to Excel (for records / management)...", command=_export).pack(side="left")
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
 
     def _dpdp_check(self):
         """A DPDP (India Digital Personal Data Protection Act) device-readiness cross-check: for every reporting PC,

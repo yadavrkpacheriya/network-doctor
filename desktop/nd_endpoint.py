@@ -1014,7 +1014,14 @@ def live_pcs(folder, now=None):
                            else "Good" if verds else "")
         except Exception:  # noqa: BLE001
             disk_status = ""
+        # The signed-in Windows user (Rakesh, 16 Dec: his PC is RAKESH-IT, user IT - show BOTH, so tracking and
+        # rename detection are clearer). The agent reports the real console user in 'user'; hw.logged_on is the
+        # DOMAIN\user form as a fallback. Strip any DOMAIN\ prefix so it reads just "IT".
+        _usr = str(d.get("user") or hw.get("logged_on") or "").strip()
+        if "\\" in _usr:
+            _usr = _usr.split("\\")[-1]
         rows[pc] = {"pc": d.get("hostname") or pc, "ip": d.get("ip", ""),
+                    "user": _usr,
                     "agent": str(d.get("agent") or d.get("version") or ""),
                     "os": str(d.get("os") or d.get("windows") or hw.get("os_name") or "")[:40],
                     "cpu": _blank(cpu), "ram": _blank(ram), "disk": _blank(disk),

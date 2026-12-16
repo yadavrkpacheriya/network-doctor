@@ -1,3 +1,10 @@
+## Network Doctor 9.32
+
+#### agent version 2.9.38   ·   mobile 1.91.0
+
+- The signed-in user is now tracked correctly. The agent runs as SYSTEM, so it used to record the user as "SYSTEM" instead of the real person at the PC. It now resolves the actual console user (e.g. RAKESH-IT shows user IT), so each PC shows both its name and its user - better for tracking and for spotting a rename.
+- New "DPDP dashboard + breach register" (Computers > More). One office-wide view for records and management: how many PCs meet every security safeguard, each control's pass rate (encryption, firewall, antivirus, screen-lock, supported OS), and a breach register listing every real security incident the app detected with date, PC, severity and action - the record the Act's 72-hour breach-report duty expects. Exports to Excel. Internal readiness aid, not legal advice.
+
 ## Network Doctor 9.31
 
 #### agent version 2.9.37   ·   mobile 1.91.0

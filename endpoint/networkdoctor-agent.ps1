@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.37"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.38"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -93,7 +93,30 @@ if ($Mode -eq "shot") {
     exit
 }
 $pc    = $env:COMPUTERNAME
-$user  = $env:USERNAME
+# The LOGGED-IN user, not the account the agent runs under. The agent runs as SYSTEM, so $env:USERNAME is "SYSTEM"
+# (Rakesh, 16 Dec: his PC is RAKESH-IT, user IT, but tracking showed the wrong name). Resolve the real console user:
+# the owner of explorer.exe is the person actually at the PC; fall back to the quser console session, then to the
+# env var. Returns just the account name ("IT"), not DOMAIN\IT. Never throws - defaults to $env:USERNAME.
+function Get-ConsoleUser {
+    try {
+        $ex = @(Get-WmiObject Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+        foreach ($p in $ex) {
+            try {
+                $o = $p.GetOwner()
+                if ($o -and $o.User -and $o.User -ne 'SYSTEM') { return [string]$o.User }
+            } catch {}
+        }
+    } catch {}
+    try {
+        foreach ($line in @(quser 2>$null)) {
+            # the console session line; the first token is the user name (may be prefixed with '>')
+            if ($line -match '^\s*>?\s*([A-Za-z0-9._\-]+)\s+console\s') { return $Matches[1] }
+        }
+    } catch {}
+    if ($env:USERNAME -and $env:USERNAME -ne 'SYSTEM') { return [string]$env:USERNAME }
+    return ""
+}
+$user  = Get-ConsoleUser
 $local = Join-Path $env:ProgramData "NetworkDoctor\agent"
 New-Item -ItemType Directory -Force -Path $local | Out-Null
 $month = Get-Date -f yyyyMM
