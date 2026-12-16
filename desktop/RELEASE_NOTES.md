@@ -1,3 +1,9 @@
+## Network Doctor 9.36
+
+#### agent version 2.9.39   ·   mobile 1.91.0
+
+- A camera / recorder that moved to a new IP (or came back with a new MAC) no longer shows twice. It was listed both as a live device at the new address AND as a stale "offline" ghost at the old IP. Now, when an online device in the list has the same name or identity, the offline ghost is hidden - so a relocated camera shows once. A genuinely dead device with no live twin is always kept, so a real outage is never hidden.
+
 ## Network Doctor 9.35
 
 #### agent version 2.9.39   ·   mobile 1.91.0

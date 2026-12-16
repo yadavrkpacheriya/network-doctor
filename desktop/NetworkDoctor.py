@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.35"
+VERSION = "9.36"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4662,6 +4662,10 @@ class App(tk.Tk):
         tv.delete(*tv.get_children())
         info["rows"] = {}
         devs = [d for d in self.devices if d.get("category") in info["cats"]]
+        # Hide an OFFLINE ghost of a device that is actually live again under a new IP/MAC (Rakesh, 16 Dec: a camera
+        # whose old .28/.133 no longer answers but is online at a new address was showing TWICE - a live row AND a
+        # stale offline row). core.drop_relocated_ghosts keeps a genuinely dead device (no live twin) visible.
+        devs = core.drop_relocated_ghosts(devs)
 
         def is_new(d):
             return bool(d.get("recent")) and d.get("online")

@@ -1972,6 +1972,29 @@ AUTO_KIND = {CAT_NET: "Switch / AP", CAT_PC: "PC", CAT_CAM: "Camera", CAT_PRN: "
              CAT_PHONE: "Phone", CAT_IOT: "IoT", CAT_UNK: "Device", CAT_ROUTER: "Router"}
 
 
+def drop_relocated_ghosts(devices):
+    """Remove an OFFLINE device that is the SAME physical device as one now ONLINE under a new IP/MAC, so a relocated
+    camera / recorder / PC shows once (its live row) instead of twice (live + a stale offline ghost). Rakesh, 16 Dec:
+    cameras whose old IP (.28/.133) no longer answers but are live at a new address were listed twice. An offline
+    device is dropped only when an ONLINE device in the list has the SAME name or the SAME stable_id - that is the
+    same device relocated. A genuinely dead device (no live twin) is always kept, so a real outage is never hidden.
+    Pure; returns a new list; never raises."""
+    try:
+        online_names = {(d.get("name") or "").strip().lower()
+                        for d in devices if d.get("online") and (d.get("name") or "").strip()}
+        online_sids = {d.get("stable_id") for d in devices if d.get("online") and d.get("stable_id")}
+        out = []
+        for d in devices:
+            if not d.get("online"):
+                nm = (d.get("name") or "").strip().lower()
+                if (nm and nm in online_names) or (d.get("stable_id") and d.get("stable_id") in online_sids):
+                    continue
+            out.append(d)
+        return out
+    except Exception:  # noqa: BLE001
+        return list(devices or [])
+
+
 def pc_confidence(d, has_agent=False):
     """Cross-check whether a device filed as a PC really IS a PC (Rakesh, 16 Dec: "it can also cross check if any
     device is pc or not"). A category is otherwise a best-guess from name / vendor / ports / TTL, so this grades how

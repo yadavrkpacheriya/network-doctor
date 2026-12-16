@@ -71,5 +71,39 @@ class PcConfidence(unittest.TestCase):
         self.assertEqual(lvl, "not_pc")
 
 
+
+class DropRelocatedGhosts(unittest.TestCase):
+    """A camera relocated to a new IP/MAC shows once (live), not twice (live + offline ghost) - Rakesh, 16 Dec."""
+
+    def test_offline_ghost_with_live_twin_by_name_is_dropped(self):
+        devs = [
+            {"name": "Back side outer", "ip": "192.168.0.24", "online": True},    # live at new IP
+            {"name": "Back side outer", "ip": "192.168.0.28", "online": False},   # stale ghost at old IP
+            {"name": "Office NVR", "ip": "192.168.0.12", "online": True},
+        ]
+        out = core.drop_relocated_ghosts(devs)
+        names_offline = [d["name"] for d in out if not d["online"]]
+        self.assertEqual(names_offline, [])                       # the ghost is gone
+        self.assertEqual(len(out), 2)
+
+    def test_genuinely_dead_device_is_kept(self):
+        devs = [
+            {"name": "Office NVR", "ip": "192.168.0.12", "online": True},
+            {"name": "Motion DVR .133", "ip": "192.168.0.133", "online": False},  # no live twin -> real outage
+        ]
+        out = core.drop_relocated_ghosts(devs)
+        self.assertEqual(len(out), 2)                             # dead device still shown
+        self.assertIn("Motion DVR .133", [d["name"] for d in out])
+
+    def test_matched_by_stable_id(self):
+        devs = [
+            {"name": "A", "ip": "192.168.0.50", "online": True, "stable_id": "mac:aa:bb:cc:00:00:01"},
+            {"name": "B", "ip": "192.168.0.28", "online": False, "stable_id": "mac:aa:bb:cc:00:00:01"},
+        ]
+        out = core.drop_relocated_ghosts(devs)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0]["online"])
+
+
 if __name__ == "__main__":
     unittest.main()
