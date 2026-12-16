@@ -543,6 +543,12 @@ class DeepScanDrives(unittest.TestCase):
         self.assertIn('action = "delete"', fn)                  # confirmed family / brain-bad -> delete
         self.assertIn('action = "quarantine"', fn)              # unsigned-in-hide-folder / double-ext / corrupted
         self.assertIn("double extension", fn)                   # invoice.pdf.exe trick
+        # Behaviour-based script detection (Rakesh, 16 Dec: real malware knowledge, not filename/extension).
+        self.assertIn("downloadstring", fn)                     # catches download-and-run breach loaders
+        self.assertIn("behaves like malware", fn)
+        self.assertIn("$hits.Count -ge 2", fn)                  # needs TWO bad signs -> no false positives
+        # A format/extension mismatch is NO LONGER quarantined - it is not malware (Rakesh, 16 Dec).
+        self.assertNotIn("contents are not a valid", fn)
         # corrupted DATA files are quarantined, NEVER deleted (user's choice, 14 Dec)
         drv = self.a[self.a.index("function Deep-Scan-Drives"):self.a.index("function Lower-Priority")]
         self.assertIn("Quarantine-File", drv)

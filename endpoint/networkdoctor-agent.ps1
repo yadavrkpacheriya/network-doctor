@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.31"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.32"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3181,6 +3181,27 @@ function Scan-File-Verdict($file, $badSigs, $okSigs) {
             $signed = $false
             try { $signed = ("$((Get-AuthenticodeSignature -LiteralPath $path).Status)" -eq "Valid") } catch {}
             if (-not $signed) { return @{ action = "quarantine"; reason = "an unsigned program running from a folder malware normally hides in ($([IO.Path]::GetDirectoryName($path)))" } }
+        }
+        # 3) SCRIPT CONTENT - real malware behaviour, not the filename (Rakesh, 16 Dec: use real malware knowledge).
+        #    A script (.ps1/.js/.bat/.hta...) that DOWNLOADS-AND-RUNS code, hides itself with encoded commands, turns
+        #    off the antivirus, or steals credentials is a genuine breach/data-leak tool whatever it is named. We read
+        #    only small scripts (<=512 KB) and need TWO independent bad signs to call it malware, so a normal admin
+        #    script with one keyword is not flagged. This is behaviour-based, so renaming the file does not hide it.
+        if ($SCAN_SCRIPT_EXT -contains $ext -and $file.Length -gt 0 -and $file.Length -le 512000) {
+            try {
+                $txt = [IO.File]::ReadAllText($path)
+                $lt = $txt.ToLower()
+                $hits = @()
+                if ($lt -match 'downloadstring|downloadfile|invoke-webrequest|net\.webclient|start-bitstransfer|certutil\s+-urlcache|bitsadmin\s+/transfer') { $hits += 'downloads code from the internet' }
+                if ($lt -match 'iex\s|invoke-expression|frombase64string|-enc(odedcommand)?\s|[a-z0-9+/]{200,}={0,2}') { $hits += 'runs hidden/encoded code' }
+                if ($lt -match 'set-mppreference\s+-disablerealtimemonitoring|add-mppreference\s+-exclusionpath|disableantispyware|defender.*disable') { $hits += 'tries to turn off the antivirus' }
+                if ($lt -match 'reg\s+add.*\\run|new-itemproperty.*currentversion\\run|schtasks\s+/create|wmic\s+.*call\s+create') { $hits += 'makes itself start automatically' }
+                if ($lt -match 'mimikatz|sekurlsa|lsass|-dumpcreds|vaultcmd|get-credential.*\|\s*out-file') { $hits += 'tries to steal passwords' }
+                if ($lt -match 'bitcoin|monero|stratum\+tcp|wallet\s*=|xmrig|minerd') { $hits += 'crypto-mining code' }
+                if ($hits.Count -ge 2) {
+                    return @{ action = "quarantine"; reason = ("a script that behaves like malware - it " + ($hits -join ", and ") + ". This is a real breach/data-leak risk, not just a wrong file name") }
+                }
+            } catch {}
         }
         return @{ action = ""; reason = "" }
     }

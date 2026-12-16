@@ -1,3 +1,13 @@
+## Network Doctor 9.21
+
+#### agent version 2.9.32   ·   mobile 1.91.0
+
+### Scans by real malware behaviour - to stop breaches and data leaks
+
+Following on from stopping the false file alerts: the scan now looks at what a file actually DOES, not just its name or extension. It reads scripts (.ps1, .js, .bat, .hta and the like) and flags one only when it behaves like real malware - downloading and running hidden code, turning off the antivirus, making itself start automatically, stealing passwords, or mining crypto. It needs two of these signs together before flagging, so a normal admin script that just downloads a report is left alone, and renaming a malicious file no longer hides it (the behaviour is what's caught). This is aimed squarely at breaches and data leaks - a wrongly-named or corrupted document is never treated as a threat.
+
+---
+
 ## Network Doctor 9.20
 
 #### agent version 2.9.31   ·   mobile 1.91.0
