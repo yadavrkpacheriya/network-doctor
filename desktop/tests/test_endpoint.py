@@ -494,3 +494,42 @@ def test_fleet_diagnostics_flags_each_pc(tmp_path):
     assert any("old" in p.lower() for p in diag["STORE"]["problems"])
     assert diag["STORE"]["stale"] is True
     assert diag["GOVIND"]["reporting"] is True and diag["GOVIND"]["agent_old"] is False
+
+
+def test_rename_detected_by_shared_mac_even_without_machine_id(tmp_path):
+    """A PC renamed while on an OLD agent (no machine_id) leaves an orphan old-name row. The same physical PC keeps
+    its network card, so a stale old name sharing a MAC with a fresh new name is flagged renamed_away (Rakesh,
+    16 Dec: SUMIT-DESIGN under SUMIT, RAHUL-ACCOUNTS under Rahul)."""
+    import json
+    import os as _os
+    import time as _t
+    d = str(tmp_path)
+    # live, fresh PC under its new name, sharing MAC AA-...-01 - no machine_id (old-style report)
+    (tmp_path / "pc-SUMIT.json").write_text(json.dumps({
+        "hostname": "SUMIT", "os": "Windows 11 Pro",
+        "adapters": [{"mac": "AA-BB-CC-00-00-01", "ip": "192.168.0.21", "status": "Up"}]}), encoding="utf-8")
+    # orphan old name, same card, stale
+    (tmp_path / "pc-SUMIT-DESIGN.json").write_text(json.dumps({
+        "hostname": "SUMIT-DESIGN", "os": "Windows 11 Pro",
+        "adapters": [{"mac": "AA-BB-CC-00-00-01", "ip": "192.168.0.112", "status": "Up"}]}), encoding="utf-8")
+    now = _t.time()
+    _os.utime(str(tmp_path / "pc-SUMIT.json"), (now, now))                 # fresh
+    _os.utime(str(tmp_path / "pc-SUMIT-DESIGN.json"), (now - 7200, now - 7200))  # 2 h stale
+    rows = {r["pc"]: r for r in E.live_pcs(d, now=now)}
+    assert rows["SUMIT-DESIGN"].get("renamed_away") is True
+    assert rows["SUMIT-DESIGN"].get("renamed_to") == "SUMIT"
+    assert not rows["SUMIT"].get("renamed_away")   # the live row is never retired
+
+
+def test_a_merely_offline_pc_is_not_flagged_renamed(tmp_path):
+    """A different PC that is simply switched off (its own unique MAC, no fresher twin) must NOT be retired."""
+    import json
+    import os as _os
+    import time as _t
+    (tmp_path / "pc-STORE.json").write_text(json.dumps({
+        "hostname": "STORE", "os": "Windows 10 Pro",
+        "adapters": [{"mac": "DD-EE-FF-00-00-09", "ip": "192.168.0.95", "status": "Up"}]}), encoding="utf-8")
+    now = _t.time()
+    _os.utime(str(tmp_path / "pc-STORE.json"), (now - 7200, now - 7200))   # offline 2 h, but unique MAC
+    rows = {r["pc"]: r for r in E.live_pcs(str(tmp_path), now=now)}
+    assert not rows["STORE"].get("renamed_away")

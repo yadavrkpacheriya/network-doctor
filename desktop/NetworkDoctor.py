@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.28"
+VERSION = "9.29"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8816,7 +8816,40 @@ class App(tk.Tk):
                 comp_groups.setdefault(cname.strip().upper(), []).append(d)
             else:
                 others.append(d)
-        merged_rows = [_merge_group(v) for v in comp_groups.values()] + others
+        # One physical PC renamed shows up under two names (SUMIT / SUMIT-DESIGN, Rahul / RAHUL-ACCOUNTS). The two
+        # share the same network card, so merge name-groups that share any MAC into one row - the real PC - instead
+        # of exporting a live row AND a dead orphan row (Rakesh, 16 Dec: "fix these permanently"). Union-find over the
+        # name-groups keyed by MAC; a group with no MAC stays on its own. The kept row prefers the member with agent
+        # hardware (handled in _merge_group), so the merged PC shows full specs, not blanks.
+        def _macs_of(group):
+            s = set()
+            for x in group:
+                if x.get("mac"):
+                    s.add(str(x["mac"]).upper())
+                for m in x.get("macs", []) or []:
+                    if m:
+                        s.add(str(m).upper())
+            return s
+        gnames = list(comp_groups)
+        parent = {n: n for n in gnames}
+        def _find(n):
+            while parent[n] != n:
+                parent[n] = parent[parent[n]]
+                n = parent[n]
+            return n
+        mac_owner = {}
+        for n in gnames:
+            for mac in _macs_of(comp_groups[n]):
+                if mac in mac_owner:
+                    a, b = _find(mac_owner[mac]), _find(n)
+                    if a != b:
+                        parent[a] = b
+                else:
+                    mac_owner[mac] = n
+        fused = {}
+        for n in gnames:
+            fused.setdefault(_find(n), []).extend(comp_groups[n])
+        merged_rows = [_merge_group(v) for v in fused.values()] + others
         merged_rows.sort(key=lambda d: (str(d.get("category", "")), str(d.get("name", "")).upper()))
 
         with open(p, "w", newline="", encoding="utf-8-sig") as f:

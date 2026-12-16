@@ -3,11 +3,13 @@
 #   -Mode background  : (runs at logon) watch USB drives and, every minute, which app uses the network + CPU/RAM
 #   -Mode recorder    : (only on PCs IT made "recorders") save the router's traffic data + DNS log while the
 #                       Network Doctor PC is off, and copy it to the share when the share is back
+#   -Mode update      : (user clicks "Update Network Doctor agent") pull the latest agent from the IT PC over the
+#                       LAN and relaunch - a user-triggered self-update, no IT visit
 # It sends only to the IT PC: its shared folder and (since 1.5.0) the Network Doctor app's own LAN port, for
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
-param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
+param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.34"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.35"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4482,6 +4484,27 @@ function Self-Heal {
                 } catch {}
             }
         }
+        # "Update agent" the user can click (Rakesh, 16 Dec). A tiny launcher runs the agent in -Mode update, which
+        # pulls the latest version from the IT PC over the LAN and relaunches - no IT visit, no admin share. The
+        # launcher opens a visible window so the user sees the result. Written next to fix-launch.cmd and offered as
+        # a desktop shortcut. Checked, not rewritten, so a healthy PC pays nothing.
+        try {
+            $updCmd = Join-Path $DST "update-launch.cmd"
+            $updBody = "@echo off`r`n" +
+                       "powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0networkdoctor-agent.ps1`" -Mode update`r`n"
+            if (-not (Test-Path -LiteralPath $updCmd) -or
+                (Get-Content -LiteralPath $updCmd -Raw -ErrorAction SilentlyContinue) -ne $updBody) {
+                Set-Content -LiteralPath $updCmd -Value $updBody -Encoding ASCII
+            }
+            $ulnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Update Network Doctor agent.lnk'
+            if (-not (Test-Path -LiteralPath $ulnk)) {
+                $usc = (New-Object -ComObject WScript.Shell).CreateShortcut($ulnk)
+                $usc.TargetPath   = $updCmd
+                $usc.IconLocation = 'shell32.dll,46'
+                $usc.Description   = 'Get the latest Network Doctor agent from the IT PC and update this one'
+                $usc.Save()
+            }
+        } catch {}
         # Disk Rescue shortcut: ONLY on the IT PC (the one running Network Doctor). On every other PC we make
         # sure it is NOT present - a disk-repair tool on a normal user's desktop is a way to corrupt a drive
         # (Rakesh, 3 Dec: remove it from every PC except mine). The disk-rescue files themselves stay in the
@@ -4604,6 +4627,47 @@ function Recorder-Running {
 
 function Start-Recorder {
     Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','recorder'
+}
+
+# -Mode update : a user clicks "Update agent" (Fix my PC window / Start-menu shortcut) and the agent pulls the
+# latest version from Network Doctor over the LAN port and relaunches itself - no IT visit, from the user's end
+# (Rakesh, 16 Dec). This is the HTTP self-update run on demand instead of only on the background timer, so a user
+# can force it the moment IT publishes a new agent. Needs only the report URL+key the agent already has (no admin
+# share), so it works on any PC whose agent has HTTP-update (2.3.2+). Placed here, after $DST/$LaunchVbs and the
+# Update-Over-Http function are defined.
+if ($Mode -eq "update") {
+    try { $host.UI.RawUI.WindowTitle = "Update Network Doctor agent" } catch {}
+    # Elevate once so the agent can overwrite its files in %ProgramData%\NetworkDoctor (locked to admins/SYSTEM).
+    $meU = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $adminU = ([Security.Principal.WindowsPrincipal]$meU).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)
+    if (-not $adminU -and -not $meU.IsSystem) {
+        try {
+            Start-Process powershell -Verb RunAs -ArgumentList @(
+                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Mode", "update")
+            return
+        } catch {
+            Write-Host "  (Could not get administrator rights - the update may not be able to replace the agent files.)" -ForegroundColor DarkGray
+        }
+    }
+    Write-Host ""
+    Write-Host "  Network Doctor - updating this PC's agent..." -ForegroundColor Cyan
+    Write-Host "  Current version: $AgentVersion" -ForegroundColor DarkGray
+    $did = $false
+    try { $did = Update-Over-Http } catch { $did = $false }
+    if ($did) {
+        Write-Host "  A newer agent was downloaded. Restarting it now..." -ForegroundColor Green
+        try {
+            if (Test-Path -LiteralPath $LaunchVbs) {
+                Start-Process wscript.exe -ArgumentList '//B','//Nologo',"`"$LaunchVbs`"",'background' -WindowStyle Hidden -ErrorAction SilentlyContinue
+            }
+        } catch {}
+        Write-Host "  Done - this PC is now on the latest agent." -ForegroundColor Green
+    } else {
+        Write-Host "  Already up to date (or Network Doctor is not reachable right now)." -ForegroundColor Yellow
+        Write-Host "  If this PC still shows an old version, make sure Network Doctor is open on the IT PC, then try again." -ForegroundColor DarkGray
+    }
+    Start-Sleep -Seconds 4
+    return
 }
 
 if ($Mode -eq "recorder") {

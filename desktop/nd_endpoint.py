@@ -993,6 +993,10 @@ def live_pcs(folder, now=None):
                     "maker": str(hw.get("maker") or ""),
                     "serial": str(hw.get("serial") or ""),
                     "machine_id": str(d.get("machine_id") or hw.get("machine_id") or ""),
+                    # the PC's own adapter MACs, upper-cased: used to spot a rename even when the OLD agent never
+                    # reported a machine_id - the same physical PC keeps its network card, so a shared MAC links an
+                    # old stale name to the live new one (Rakesh, 16 Dec: SUMIT-DESIGN/RAHUL-ACCOUNTS orphan rows).
+                    "macs": sorted({str(a.get("mac") or "").upper() for a in ads if a.get("mac")}),
                     "last": "", "age_s": None, "worst": "ok", "contained": "", "findings": []}
     # Freshness from the NEWEST of all this PC's report files, not only pc-*.json. The details file (pc-*.json) is
     # rewritten only every ~30 min, but the agent sends connections/health/usage every ~60s - so a live PC was
@@ -1201,6 +1205,28 @@ def live_pcs(folder, now=None):
             if age is not None and age > 3600:   # same machine, different name, not reporting -> the old name
                 r["renamed_away"] = True
                 r["renamed_to"] = current.get("pc") or ""
+    # RENAME DETECTION BY SHARED MAC (Rakesh, 16 Dec). The machine_id pass above only links rows the CURRENT agent
+    # reported (older agents never sent a machine_id), so a PC renamed while on an old agent left an orphan old-name
+    # row that never retired (SUMIT-DESIGN under SUMIT, RAHUL-ACCOUNTS under Rahul). A physical PC keeps its network
+    # card, so the same adapter MAC on two names is the same PC. A STALE row that shares any MAC with a row that is
+    # reporting much more recently is the old name -> retire it. Guards against false merges: only when the live row
+    # is genuinely fresh (<1 h) AND clearly fresher than the stale one, and never touches a row already matched.
+    fresh = [r for r in rows.values()
+             if r.get("age_s") is not None and r["age_s"] <= 3600 and r.get("macs")]
+    for r in rows.values():
+        if r.get("renamed_away"):
+            continue
+        age = r.get("age_s")
+        if age is None or age <= 3600 or not r.get("macs"):
+            continue                              # a live, fresh, or MAC-less row is never retired here
+        rmacs = set(r["macs"])
+        for live in fresh:
+            if live is r or live.get("pc") == r.get("pc"):
+                continue
+            if rmacs & set(live["macs"]) and (live.get("age_s") or 0) + 1800 < age:
+                r["renamed_away"] = True          # shares a card with a much-fresher name -> same PC, old name
+                r["renamed_to"] = live.get("pc") or ""
+                break
     return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
 
 

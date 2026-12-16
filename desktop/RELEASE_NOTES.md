@@ -1,3 +1,10 @@
+## Network Doctor 9.29
+
+#### agent version 2.9.35   ·   mobile 1.91.0
+
+- Duplicate PC rows for one physical machine are gone. When a PC is renamed (SUMIT -> SUMIT-DESIGN, Rahul -> RAHUL-ACCOUNTS), the old name used to linger as a separate blank/offline row. Now the device export and the fleet list merge names that share a network card (MAC) into one row - the real PC, with its full specs - and auto-retire the stale old name even when the old agent never reported a machine_id.
+- New "Update Network Doctor agent" shortcut on each PC. A user can click it to pull the latest agent from the IT PC over the local network and update on the spot - no IT visit, no command typing. Works on any PC whose agent supports LAN self-update (2.3.2+).
+
 ## Network Doctor 9.28
 
 #### agent version 2.9.34   ·   mobile 1.91.0
