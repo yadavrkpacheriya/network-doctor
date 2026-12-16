@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.33"
+VERSION = "9.34"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -860,6 +860,7 @@ class App(tk.Tk):
         self._tab_inventory()
         self._tab_cameras()
         self._tab_computers()
+        self._tab_compliance()
         self._tab_alerts()
         self._tab_history()
         self._tab_setup()
@@ -1627,6 +1628,117 @@ class App(tk.Tk):
         self._page_header(f, "history", "History & trends")
         self.history_tab = nd_tabs.HistoryTab(self, f)
 
+    def _tab_compliance(self):
+        """The Compliance page: DPDP + IT-compliance in one simple, compact view with cards (the headline numbers)
+        and a list (per-PC status), plus the breach register and an Excel export (Rakesh, 16 Dec). Fills on open."""
+        f = self.nav.page("compliance")
+        self._page_header(f, "compliance", "DPDP & IT compliance")
+        import tkinter as tk
+        from tkinter import ttk
+        wrap = nd_tabs.scroll_area(f)
+        self._compliance_body = wrap
+        ttk.Button(wrap, text="Refresh", command=self._fill_compliance).pack(anchor="w", padx=12, pady=(8, 0))
+        self._compliance_inner = tk.Frame(wrap)
+        self._compliance_inner.pack(fill="both", expand=True)
+        # fill it the first time it is shown (reading reports is a little heavy, so not at startup)
+        self._compliance_filled = False
+
+    def _fill_compliance(self):
+        import tkinter as tk
+        from tkinter import ttk, filedialog, messagebox
+        import nd_dpdp
+        import nd_dpdp_compliance as DC
+        inner = getattr(self, "_compliance_inner", None)
+        if inner is None:
+            return
+        for w in inner.winfo_children():
+            w.destroy()
+        try:
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            reports = EP.read_reports(folder)
+        except Exception as e:  # noqa: BLE001
+            tk.Label(inner, text="Could not read PC reports: %s" % e, fg="#b42318").pack(padx=12, pady=12)
+            return
+        seen, assessments = set(), []
+        for d in reports:
+            host = (d.get("hostname") or "").strip()
+            if not host or host.upper() in seen:
+                continue
+            seen.add(host.upper())
+            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+            assessments.append((host, nd_dpdp.assess(hw)))
+        snap = DC.fleet_snapshot(assessments)
+        try:
+            alerts = self.alert_log.recent(5000) if getattr(self, "alert_log", None) else []
+        except Exception:  # noqa: BLE001
+            alerts = []
+        register = DC.breach_register(alerts)
+
+        # --- CARDS: the headline numbers, compact ---
+        cards = tk.Frame(inner)
+        cards.pack(fill="x", padx=10, pady=(8, 4))
+        v = snap["verdicts"]
+        _, n72 = DC.register_within_hours(register, 72)
+
+        def card(parent, big, label, color):
+            c = tk.Frame(parent, bg=color, bd=0)
+            c.pack(side="left", padx=6, ipadx=14, ipady=8)
+            tk.Label(c, text=str(big), bg=color, fg="#ffffff", font=("", 20, "bold")).pack()
+            tk.Label(c, text=label, bg=color, fg="#ffffff", font=("", 9)).pack()
+
+        card(cards, "%d%%" % snap["compliant_pct"], "Fully compliant", "#047857")
+        card(cards, v.get("FIX", 0), "Need a fix", "#b45309")
+        card(cards, v.get("UPGRADE", 0), "Need upgrade", "#9a3412")
+        card(cards, v.get("REPLACE", 0), "Must replace", "#b42318")
+        card(cards, len(register), "Incidents logged", "#7c3aed")
+        card(cards, n72, "In last 72h", "#be123c")
+
+        for ln in DC.readiness_lines(snap, register):
+            tk.Label(inner, text="• " + ln, justify="left", anchor="w", wraplength=940,
+                     padx=14).pack(fill="x")
+
+        # --- LIST 1: safeguard controls ---
+        tk.Label(inner, text="Security safeguards (DPDP reasonable safeguards)", anchor="w",
+                 font=("", 10, "bold"), padx=12, pady=(10, 2)).pack(fill="x")
+        ctv = make_tree(inner, ("pass", "fail", "unknown", "pct"), ("Pass", "Fail", "Unknown", "Pass %"),
+                        (70, 60, 80, 70), first=("Control", 260), height=6)
+        for c in snap["controls"]:
+            ctv.insert("", "end", text=c["label"],
+                       values=(c["pass"], c["fail"], c["unknown"], "%d%%" % c["pass_pct"]))
+        ctv.pack(fill="x", padx=12)
+
+        # --- LIST 2: breach register ---
+        tk.Label(inner, text="Breach register (keep for the 72-hour reporting duty)", anchor="w",
+                 font=("", 10, "bold"), padx=12, pady=(10, 2)).pack(fill="x")
+        btv = make_tree(inner, ("pc", "sev", "action", "summary"), ("PC", "Severity", "Action", "What happened"),
+                        (130, 80, 150, 380), first=("When", 130), height=8)
+        if register:
+            for r in register:
+                btv.insert("", "end", text=r["when"], values=(r["pc"], r["severity"], r["action"], r["summary"]))
+        else:
+            btv.insert("", "end", text="", values=("", "", "", "No security incidents on record."))
+        btv.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+        def _export():
+            import nd_xlsx
+            p = filedialog.asksaveasfilename(parent=self, defaultextension=".xlsx",
+                                             initialfile="DPDP-compliance-%s.xlsx" % time.strftime("%Y%m%d"),
+                                             filetypes=[("Excel", "*.xlsx")])
+            if not p:
+                return
+            try:
+                header, rows = DC.csv_rows(snap, register)
+                nd_xlsx.write(p, header, rows, sheet="DPDP compliance")
+                messagebox.showinfo(APP, "Saved: %s" % p)
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror(APP, "Could not save: %s" % e)
+
+        bar = tk.Frame(inner)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+        ttk.Button(bar, text="Export to Excel (for records / management)...", command=_export).pack(side="left")
+        ttk.Button(bar, text="Per-PC device check...", command=self._dpdp_check).pack(side="left", padx=6)
+        self._compliance_filled = True
+
     def show_tab(self, name):
         """Opens a page by its key ('devices', 'usage', 't_guard'...); 'tools' opens the Security section."""
         self.nav.select({"tools": "t_guard"}.get(name, name))
@@ -1673,6 +1785,13 @@ class App(tk.Tk):
                 if getattr(self, "livepcs_tv", None) and \
                         time.monotonic() - getattr(self, "_livepcs_read_at", 0) > 25:
                     self._livepcs_refresh()
+                # Re-pack the toolbar buttons now the page has a real width, so the wrapping bar collapses to the
+                # rows it actually needs instead of leaving a tall empty band above the list (Rakesh, 16 Dec: "white
+                # space still between menu and list"). The bar's own <Configure> sometimes fires before the page is
+                # visible (width 1), leaving its grid at the initial tall height until a manual resize.
+                bar = getattr(self, "_livepcs_bar", None)
+                if bar is not None:
+                    self.after(30, lambda: bar._reflow(force=True))
             elif cur == "monitor":
                 if self.mon:
                     self._graph()
@@ -1687,6 +1806,9 @@ class App(tk.Tk):
                 self.home.refresh()
             elif cur == "slow":
                 self.slow.refresh()
+            elif cur == "compliance":
+                # fill the first time, then on every reopen so the numbers stay current (reading reports is quick)
+                self._fill_compliance()
             elif cur == "rca":
                 # Auto-run so the page is never blank when opened (Rakesh, 14 Dec: "root cause still showing blank").
                 self.run_rca()
@@ -1800,6 +1922,7 @@ class App(tk.Tk):
         barwrap = tk.Frame(top, bg=nd_theme.PANEL)
         barwrap.pack(side="left", fill="x", expand=True)
         bar = nd_tabs.ButtonBar(barwrap, pady=(0, 0))
+        self._livepcs_bar = bar     # kept so _tab_changed can force a reflow when the page becomes visible
         bar.add("Fix everything + update agents", self._livepcs_fix_everything, style="Big.TButton")
         bar.add("Quick scan", lambda: self._livepcs_scan_all("quickscan"))
         bar.add("Deep scan + clean", lambda: self._livepcs_scan_all("fullscan"))
@@ -2077,6 +2200,13 @@ class App(tk.Tk):
         import time as _t
         when = _t.strftime("%H:%M:%S")
         self.livepcs_count.set("%d PC(s) reporting - %d need attention%s   (updated %s)" % (len(rows), bad, tail, when))
+        # Keep the user's chosen column sort after the 30-s auto-refresh rebuilds the list, so a filter/sort stays
+        # put instead of snapping back to the default every half-minute (Rakesh, 16 Dec: "filter automatically
+        # changed... did not stay filtered"). tree_resort is a no-op when no column was clicked.
+        try:
+            nd_tabs.tree_resort(tv)
+        except Exception:  # noqa: BLE001
+            pass
         self._update_disconnected(rows)
 
     def _autofix_blocked_on_router_login(self):
@@ -7691,6 +7821,15 @@ class App(tk.Tk):
             if not self.oui:
                 self.oui = core.load_oui()
             devices = core.build_devices(raw, self.oui, self.db)
+            # Keep ONE identity per physical device across name / IP / MAC-rotation changes, so a renamed PC or a
+            # phone that randomized its MAC updates in place instead of showing up as a new or stale device
+            # (Rakesh, 16 Dec). Adds d['stable_id'] (+ d['same_as_mac'] when a MAC rotated) and keeps db['identity'].
+            try:
+                import nd_identity as _ID
+                _ID.resolve(devices, self.db)
+                _ID.prune_identity(self.db)
+            except Exception:  # noqa: BLE001
+                pass
             issues, checks = core.analyse(raw, devices, self.db)
             before = set(self.db.get("devices") or {})
             raw["meta"]["new_macs"] = [d["mac"] for d in devices if d.get("online") and d.get("mac")

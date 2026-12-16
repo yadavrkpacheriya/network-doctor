@@ -1,3 +1,13 @@
+## Network Doctor 9.34
+
+#### agent version 2.9.38   ·   mobile 1.91.0
+
+- One identity per device across name / IP / MAC changes. A renamed PC or a phone that randomized its Wi-Fi MAC now updates the SAME device in place instead of showing as a new or stale one: each device gets a stable id (a fixed network card, else the hostname it announces), and a rotated MAC is linked back to the same device so its tags and first-seen date carry forward.
+- Scan & Devices and Inventory are merged into one section, "Scan, Devices & Inventory" (they showed the same data) - All devices, Inventory, Network map, Login sweep, Guests and IP-MAC binding are now under one menu.
+- New "Compliance" menu: DPDP + IT-compliance in one compact view - headline cards (how many PCs compliant / need a fix / upgrade / replace, incidents logged and in the last 72h), the safeguard-control pass rates, the breach register, and an Excel export.
+- The Computers list keeps your chosen column sort after the 30-second auto-refresh (it used to snap back to the default every half-minute, so a filter/sort never stayed).
+- Less empty space above the Computers list: the toolbar buttons re-pack to the rows they actually need when the page opens, instead of leaving a tall blank band.
+
 ## Network Doctor 9.33
 
 #### agent version 2.9.38   ·   mobile 1.91.0

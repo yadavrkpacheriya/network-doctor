@@ -3601,11 +3601,13 @@ class AssistantTab:
 SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     ("home", "Home", "#334155", "#e2e8f0", [("home", "Overview")]),
     ("assist_s", "Assistant", "#0e7490", "#cffafe", [("assist", "Fix Assistant")]),
-    # IP scan + the devices it finds
-    ("devices_s", "Scan & Devices", "#1d4ed8", "#dbeafe", [("devices", "All devices"), ("map", "Network map"),
-                                                           ("sweep", "Login sweep"), ("guests", "Guests")]),
-    # the asset register
-    ("inventory_s", "Inventory", "#4338ca", "#e0e7ff", [("inventory", "Inventory"), ("binding", "IP-MAC binding")]),
+    # IP scan + the devices it finds + the asset register, in ONE section (Rakesh, 16 Dec: "scan and devices and
+    # inventory is showing same data so merge them with all their data available"). The old separate Inventory
+    # section is folded in here: All devices is the live list, Inventory is the saved asset register, and the map /
+    # sweep / guests / binding pages all work on the same device set.
+    ("devices_s", "Scan, Devices & Inventory", "#1d4ed8", "#dbeafe",
+     [("devices", "All devices"), ("inventory", "Inventory"), ("map", "Network map"),
+      ("sweep", "Login sweep"), ("guests", "Guests"), ("binding", "IP-MAC binding")]),
     # everything about the CCTV cameras / recorders in one place
     ("cameras_s", "Cameras", "#b45309", "#fef3c7", [("cameras", "Cameras & DVR/NVR")]),
     # Everything about the office PCs / laptops in ONE place (Rakesh, 10 Dec: merge the three sub-menus so each
@@ -3619,6 +3621,9 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
                                                     ("problems", "Problems"), ("commands", "Commands"),
                                                     ("pccare", "PC Care (repair & clean-up)"),
                                                     ("checks", "Health checks"), ("history", "History & trends")]),
+    # DPDP + government IT-compliance, in one simple place (Rakesh, 16 Dec: "a new menu named compliance... where
+    # everything related to dpdp or other govt IT compliance updates available in simple and compact view").
+    ("compliance_s", "Compliance", "#9333ea", "#f3e8ff", [("compliance", "DPDP & IT compliance")]),
     ("internet_s", "Internet & Usage", "#047857", "#d1fae5", [("monitor", "Live monitor"), ("usage", "Usage"),
                                                               ("bwplan", "Bandwidth plan"), ("slow", "Slow website?")]),
     # advanced network tools + line tests

@@ -42,6 +42,7 @@ nd_camline.py
 nd_xlsx.py
 nd_dpdp.py
 nd_dpdp_compliance.py
+nd_identity.py
 nd_dvrip.py
 nd_pccare.py
 nd_pcengine.py
