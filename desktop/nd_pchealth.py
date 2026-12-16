@@ -528,6 +528,22 @@ def judge_alert(kind, item, detail, fleet=None):
         return {"verdict": "likely_false",
                 "reason": "This file is in the Recycle Bin - it is already deleted and cannot run, so it is not a "
                           "live threat. Emptying the Recycle Bin removes it; no action needed."}
+    # A document flagged only because its CONTENTS don't match its extension is NOT malware (Rakesh, 16 Dec: the
+    # list was full of harmless xls/png files). This covers Office owner/lock files ("~$Purchase.xlsx"), old .xls,
+    # password-protected files, and app asset images under Program Files. Real malware is caught by the family
+    # names, double extensions and proof markers below - not by a format mismatch.
+    _lo = _blob_sp.lower()
+    _is_corrupt_doc = ("not a valid" in _lo or "corrupted or the wrong type" in _lo or "0-byte" in _lo
+                       or "empty (0-byte)" in _lo)
+    _is_office_temp = "~$" in str(item or "") or "/~$" in _lo or "\\~$" in _lo
+    _in_app_folder = ("\\program files" in _lo or "/program files" in _lo or "\\windows\\" in _lo)
+    if (_is_corrupt_doc or _is_office_temp) and not any(f in d for f in _MALWARE_FAMILIES):
+        where = ("an Office temporary/lock file" if _is_office_temp else
+                 "an app file under Program Files" if _in_app_folder else
+                 "a document whose format doesn't match its extension")
+        return {"verdict": "likely_false",
+                "reason": "Not malware - this is %s. A file being corrupted or the wrong format is not a virus, so "
+                          "no action is needed. Fixer AI only holds real malware/viruses for you." % where}
     if k == "ransomware" or "ransomware signs" in d or "ransom note" in d:
         return {"verdict": "genuine", "reason": "Ransomware signs on this PC (a ransom note and/or files being encrypted). This is the most time-critical breach - quarantine the PC now and restore from backup."}
     if any(f in d for f in _MALWARE_FAMILIES):

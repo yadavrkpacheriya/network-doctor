@@ -1,3 +1,13 @@
+## Network Doctor 9.20
+
+#### agent version 2.9.31   ·   mobile 1.91.0
+
+### Stop flagging harmless files as threats - only real malware now
+
+The alert list was filling up with ordinary files - Office lock files like "~$Purchase.xlsx", old .xls files, and Office/Adobe images inside Program Files - flagged only because the file's contents didn't exactly match its extension. That is not a virus, and it was never your decision to make. The agent no longer quarantines a file just because its format doesn't match its extension; a corrupted or odd-format document is not a security threat. Any such alerts already on your list are now recognised as false alarms and clear by themselves. Fixer AI now holds only genuine malware and viruses - known bad-family files, double-extension tricks (like invoice.pdf.exe), and unsigned programs calling out - which is what actually needs your attention.
+
+---
+
 ## Network Doctor 9.19
 
 #### agent version 2.9.30   ·   mobile 1.91.0

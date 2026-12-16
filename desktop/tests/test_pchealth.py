@@ -108,6 +108,25 @@ class JudgeAlert(unittest.TestCase):
         self.assertNotEqual(PH.judge_alert("malware", "xmrig.exe  (C:\\Users\\a\\AppData\\xmrig.exe)",
                                            "known bad")["verdict"], "likely_false")
 
+    def test_corrupted_or_wrong_format_document_is_not_malware(self):
+        # Rakesh, 16 Dec: the list was full of harmless files flagged only because contents didn't match the
+        # extension - Office ~$ lock files, old .xls, app PNGs under Program Files. These are NOT viruses.
+        cases = [
+            ("SANDEEP: ~$Purchase.xlsx  (E:\\Brijesh\\~$Purchase.xlsx)",
+             "quarantined (not deleted, recoverable) - a .xlsx file whose contents are not a valid .xlsx"),
+            ("PLANT-HEAD: epc-tips.png  (C:\\Program Files\\Microsoft Office\\assets\\epc.png)",
+             "quarantined - a .png file whose contents are not a valid .png (corrupted or the wrong type)"),
+            ("BRIJESH: Flakt Capex.xls  (E:\\Download\\Desktop\\Flakt Capex.xls)",
+             "quarantined - a .xls file whose contents are not a valid .xls"),
+            ("PC: empty.docx  (D:\\x\\empty.docx)", "an empty (0-byte) .docx file - the data is gone/corrupted"),
+        ]
+        for item, detail in cases:
+            self.assertEqual(PH.judge_alert("quarantined", item, detail)["verdict"], "likely_false", item)
+        # real malware with a bad-family name in the SAME 'not a valid' wording is still genuine
+        self.assertEqual(PH.judge_alert("quarantined", "x.xlsx  (C:\\Users\\a\\x.xlsx)",
+                                        "a .xlsx whose contents are not a valid .xlsx - xmrig miner")["verdict"],
+                         "genuine")
+
     def test_signed_business_app_calling_out_on_low_score_is_false(self):
         # Rakesh, 14 Dec: OfficeClickToRun/OneDrive/wpp (score 6-7) sat as open 'breach' alerts that Security clean
         # could never remove - they're signed business apps that phone home by design, not malware.

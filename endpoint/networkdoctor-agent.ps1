@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.30"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.31"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3185,21 +3185,13 @@ function Scan-File-Verdict($file, $badSigs, $okSigs) {
         return @{ action = ""; reason = "" }
     }
 
-    # 3) data file corruption (cheap magic-byte check) -> quarantine (recoverable), never delete
-    if ($SCAN_DOC_MAGIC.ContainsKey($ext)) {
-        try {
-            if ($file.Length -eq 0) { return @{ action = "quarantine"; reason = "an empty (0-byte) $ext file - the data is gone/corrupted" } }
-            $want = $SCAN_DOC_MAGIC[$ext]
-            $fs = [IO.File]::OpenRead($path)
-            try {
-                $buf = New-Object byte[] $want.Length
-                $n = $fs.Read($buf, 0, $want.Length)
-            } finally { $fs.Close() }
-            $okMagic = ($n -eq $want.Length)
-            if ($okMagic) { for ($i = 0; $i -lt $want.Length; $i++) { if ($buf[$i] -ne $want[$i]) { $okMagic = $false; break } } }
-            if (-not $okMagic) { return @{ action = "quarantine"; reason = "a $ext file whose contents are not a valid $ext (corrupted or the wrong type)" } }
-        } catch {}
-    }
+    # NOTE (Rakesh, 16 Dec): a document whose CONTENTS don't match its extension is NOT malware, so it is no longer
+    # quarantined. That check flooded the list with harmless files - Office owner/lock files ("~$Purchase.xlsx"),
+    # Office/Adobe asset images under Program Files, old .xls, and password-protected files - none of which are a
+    # threat. The user is right: Fixer AI should catch REAL malware/viruses (bad-family names, double extensions
+    # like invoice.pdf.exe, unsigned executables calling out), not flag any corrupted or odd-format document. Real
+    # malware is still caught by sections 1 and 2 above (confirmed-bad families, double extensions, suspicious
+    # executables in temp/user folders). File corruption, if ever needed, belongs in disk/health - not security.
     return @{ action = ""; reason = "" }
 }
 
