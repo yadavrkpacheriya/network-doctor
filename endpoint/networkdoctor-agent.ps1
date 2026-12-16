@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.38"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.39"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2018,7 +2018,10 @@ function Sample-Activity {
         $script:LastActive = ($state -eq "active")   # cheap signal reused to pace the per-minute screenshot (Rakesh, 12 Dec)
         $logName = "activity-" + $pc + "-" + (Get-Date -Format "yyyyMMdd") + ".csv"
         $header = "epoch,state,idle_s,app,title"
-        $line = @([int64](Get-Date -UFormat %s), $state, [int]$idleSec, $app, $title) -join ","
+        # UTC epoch, unambiguous. `Get-Date -UFormat %s` returns LOCAL seconds on some PowerShell builds, so on an
+        # IST PC the day timeline showed a "last seen" 5.5 h in the FUTURE (Rakesh, 16 Dec: it was 16:19 but it said
+        # last 21:46). Use ToUnixTimeSeconds, the same true-UTC epoch the screenshots already use.
+        $line = @([int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()), $state, [int]$idleSec, $app, $title) -join ","
         # IT-PC ONLY: the day timeline is a monitoring record - it must not sit on the user's own PC (Rakesh, 11 Dec)
         [void](Append-Private $logName $header $line)
         Flush-Private
@@ -4025,7 +4028,7 @@ if ($Mode -eq "fix") {
             try {
                 $j = @{ pc = $pc; state = "RUNNING"; label = $label; step = $n; total = $keys.Count
                         in_step = [int]$inStep; left = $left; history = $FixHist
-                        updated = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress
+                        updated = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } | ConvertTo-Json -Compress
                 Set-Content -LiteralPath $ProgFile -Value $j -Encoding ASCII -ErrorAction SilentlyContinue
             } catch {}
         } elseif ($state -eq "DONE" -or $state -eq "FAILED") {
@@ -4035,7 +4038,7 @@ if ($Mode -eq "fix") {
                 }
                 ($FixRun | ConvertTo-Json -Compress) | Set-Content -LiteralPath $HistFile -Encoding ASCII -ErrorAction SilentlyContinue
                 $j = @{ pc = $pc; state = $state; label = ""; note = ($parts[1] -replace '\|', ' ')
-                        updated = [int][double]::Parse((Get-Date -UFormat %s)) } | ConvertTo-Json -Compress
+                        updated = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } | ConvertTo-Json -Compress
                 Set-Content -LiteralPath $ProgFile -Value $j -Encoding ASCII -ErrorAction SilentlyContinue
             } catch {}
         }

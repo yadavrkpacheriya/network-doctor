@@ -1,3 +1,9 @@
+## Network Doctor 9.35
+
+#### agent version 2.9.39   ·   mobile 1.91.0
+
+- Fixed a wrong time on the day timeline: it could show a "last seen" in the future (e.g. "last 21:46" when it was only 16:19). The agent was writing the activity log's time with a function that returns LOCAL seconds on some Windows builds, so on an IST PC every timeline time was 5.5 hours ahead. It now writes a true UTC timestamp, so first-seen / last-seen and the per-minute rows read correctly. (The same fix was applied to the Fix-my-PC progress timestamps.)
+
 ## Network Doctor 9.34
 
 #### agent version 2.9.38   ·   mobile 1.91.0
