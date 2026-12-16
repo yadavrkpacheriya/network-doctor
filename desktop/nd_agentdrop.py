@@ -24,12 +24,12 @@ import re
 import threading
 import time
 
-NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
+NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|events|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
 # 8.20 (Rakesh, 11 Dec: "I can't see screenshot in my phone till now"): the agent's screenshots, its day timeline
 # and the browsing log now arrive here too - before, they went only to the shared folder that has never worked in
 # this office. They are monitoring records, so they are stored straight in the owner-only private subfolder.
 SHOT = re.compile(r"^shot-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.jpg$")
-PRIVATE = ("histlog", "activity", "screennames")
+PRIVATE = ("histlog", "activity", "screennames", "events")
 JSON_KINDS = ("pc", "usage", "prog")   # replaced whole; every other report kind only grows
 MAX_SHOTS = 4000                    # a rolling store: the oldest screenshots go first beyond this
 MAX_PIECE = 512 * 1024              # one request
@@ -45,7 +45,7 @@ def valid_name(name):
     m = NAME.match(str(name or ""))
     if not m or ".." in name:
         return False
-    if m.group(1) in ("activity", "screennames") and m.group(2) != "csv":
+    if m.group(1) in ("activity", "screennames", "events") and m.group(2) != "csv":
         return False
     # The .json names are pc-*.json, usage-*.json and prog-*.json (full replace); everything else is a .csv/.txt
     # (append-only). prog-*.json (Fix my PC progress) was REFUSED here since 7.43 while the agent kept sending it:

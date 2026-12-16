@@ -533,3 +533,30 @@ def test_a_merely_offline_pc_is_not_flagged_renamed(tmp_path):
     _os.utime(str(tmp_path / "pc-STORE.json"), (now - 7200, now - 7200))   # offline 2 h, but unique MAC
     rows = {r["pc"]: r for r in E.live_pcs(str(tmp_path), now=now)}
     assert not rows["STORE"].get("renamed_away")
+
+
+def test_read_user_events_parses_and_filters(tmp_path):
+    """The event-driven activity log (events-<PC>-<date>.csv): app/process/download events, newest first, per-PC."""
+    import time as _t
+    now = _t.time()
+    e1 = int(now - 10)
+    e2 = int(now - 20)
+    old = int(now - 40 * 86400)   # older than the default 7-day window
+    (tmp_path / "events-HR-20261216.csv").write_text(
+        "epoch,kind,what,detail\n"
+        f"{e2},app,chrome,Instagram - Google Chrome\n"
+        f"{e1},download,movie.mkv,downloaded (700000 KB): C:\\Users\\hr\\Downloads\\movie.mkv\n"
+        f"{old},app,oldthing,should be filtered out\n", encoding="utf-8")
+    (tmp_path / "events-SUMIT-20261216.csv").write_text(
+        "epoch,kind,what,detail\n"
+        f"{e1},process,setup.exe,a program started\n", encoding="utf-8")
+    allev = E.read_user_events(str(tmp_path), now=now)
+    kinds = [(x["pc"], x["kind"], x["what"]) for x in allev]
+    assert ("HR", "download", "movie.mkv") in kinds
+    assert ("HR", "app", "chrome") in kinds
+    assert ("SUMIT", "process", "setup.exe") in kinds
+    assert all(x["what"] != "oldthing" for x in allev)        # old row filtered by the day window
+    assert allev[0]["epoch"] >= allev[-1]["epoch"]            # newest first
+    # per-PC filter
+    hr = E.read_user_events(str(tmp_path), pc="hr", now=now)
+    assert {x["pc"] for x in hr} == {"HR"}

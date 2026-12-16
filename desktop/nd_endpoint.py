@@ -48,7 +48,7 @@ def reports_dir(configured=""):
 # The monitoring records that must be readable by the IT-PC owner ONLY (Rakesh, 11 Dec): screenshots, the day
 # timeline, the clear-proof browsing log, and the screen-name log. They are swept into reports_dir/private, whose
 # ACL grants only the owner + SYSTEM/Administrators.
-_PRIVATE_PREFIXES = ("shot-", "screennames-", "activity-", "histlog-")
+_PRIVATE_PREFIXES = ("shot-", "screennames-", "activity-", "histlog-", "events-")
 PRIVATE_SUBDIR = "private"
 
 
@@ -104,6 +104,43 @@ def shot_status(folder, now=None):
         g["newest_when"] = time.strftime("%d-%b %H:%M", time.localtime(g["newest"])) if g["newest"] else ""
     out.sort(key=lambda g: -g["newest"])
     return out
+
+
+def read_user_events(folder, pc=None, days=7, now=None, limit=5000):
+    """The agent's event-driven activity log: every new app/window, new process and download the user did, captured
+    the moment it happened (events-<PC>-<yyyymmdd>.csv, columns epoch,kind,what,detail). Newest first. Optional pc
+    filter (case-insensitive). Read-only, tolerant of a half-written trailing line, never raises. Rakesh, 16 Dec:
+    "whenever a new app or site is opened or download something, everything should be on screenshot and in log"."""
+    import csv as _csv
+    now = float(now if now is not None else time.time())
+    cut = now - days * 86400
+    want = (pc or "").strip().upper() or None
+    out = []
+    for path in _files(folder, "events-*.csv"):
+        base = os.path.basename(path)
+        # events-<PC>-<yyyymmdd>.csv  -> the PC name is everything between "events-" and the final -<date>.csv
+        m = re.match(r"events-(.+)-(\d{8})\.csv$", base, re.I)
+        if not m:
+            continue
+        rpc = m.group(1).upper()
+        if want and rpc != want:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+                rd = _csv.DictReader(fh)
+                for r in rd:
+                    try:
+                        ep = int(r.get("epoch") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if ep < cut:
+                        continue
+                    out.append({"pc": rpc, "epoch": ep, "kind": (r.get("kind") or "").strip(),
+                                "what": (r.get("what") or "").strip(), "detail": (r.get("detail") or "").strip()})
+        except OSError:
+            continue
+    out.sort(key=lambda x: x["epoch"], reverse=True)
+    return out[:limit]
 
 
 def fleet_diagnostics(folder, now=None, latest_agent=None, stale_s=3600):
@@ -890,7 +927,7 @@ def _uptime_days(last_boot):
 # and the text reports. The file times are the IT PC's own receive times, so a wrong clock on a PC never matters.
 FRESHNESS_PATTERNS = ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
                       "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv", "activity-*.csv",
-                      "screennames-*.csv", "report-*.txt", "NetworkDoctor-*.txt")
+                      "screennames-*.csv", "events-*.csv", "report-*.txt", "NetworkDoctor-*.txt")
 
 
 _FRESH_RE = re.compile("|".join(fnmatch.translate(p) for p in FRESHNESS_PATTERNS), re.I if os.name == "nt" else 0)

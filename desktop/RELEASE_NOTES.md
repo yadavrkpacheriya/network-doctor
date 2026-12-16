@@ -1,3 +1,9 @@
+## Network Doctor 9.31
+
+#### agent version 2.9.37   ·   mobile 1.91.0
+
+- The agent now captures activity the moment it happens, so nothing slips between the per-minute samples. Every ~3 seconds it watches for a new app or window the user opened, a new program that started, and any new download - and the instant one happens it writes it to a complete event log (events-<PC>-<date>.csv: time, kind, what, detail) AND takes a screenshot right then. Screenshots are rate-limited (about one every 8 seconds) so a burst of changes can't flood the PC, and the whole thing backs off while a PC is overloaded. The event log is stored IT-PC-only like the other monitoring records. This gives a clear-proof, DPDP-style record of what was opened, run and downloaded, with a picture to match each event.
+
 ## Network Doctor 9.30
 
 #### agent version 2.9.36   ·   mobile 1.91.0

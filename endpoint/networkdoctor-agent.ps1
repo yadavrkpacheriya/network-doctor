@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.36"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.37"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1866,6 +1866,103 @@ function Get-ForegroundApp {
         if (-not $app -and -not $title) { return $null }
         return @{ app = $app; title = $title; pid = 0 }
     } catch { return $null }
+}
+
+# ---------- EVENT-DRIVEN CAPTURE: nothing missed between the per-minute samples ----------
+# Rakesh, 16 Dec: "whenever a new app or site is opened or download something, everything should be on screenshot and
+# in log". The per-minute timeline/screenshot can miss something opened and closed between two 60s samples. This runs
+# EVERY loop tick (~3s) and reacts the instant something changes: a new foreground app/window, a brand-new process
+# that just started, or a new file in Downloads. Each event is written to events-<PC>-<yyyymmdd>.csv (a complete,
+# clear-proof record) AND triggers an immediate screenshot, so the moment is captured both ways. All of it goes to
+# the IT PC only (monitoring record), never left on the user's disk. Cheap: it compares against small in-memory sets
+# and only acts on a real change, so an idle PC costs almost nothing.
+$script:EvLastApp   = ""      # last foreground "app|title" seen
+$script:EvKnownProc = $null   # set of process "name:pid" already seen
+$script:EvKnownDl   = $null   # set of Download file paths already seen
+$script:EvShotAt    = [DateTime]::MinValue   # last event-triggered screenshot (rate-limited)
+
+function Log-Event($kind, $what, $detail) {
+    try {
+        $epoch = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+        $name = "events-" + $pc + "-" + (Get-Date -Format "yyyyMMdd") + ".csv"
+        $hdr = "epoch,kind,what,detail"
+        $line = @($epoch, ($kind -replace '[",\r\n]',' '), ($what -replace '[",\r\n]',' '),
+                  ($detail -replace '[",\r\n]',' ')) -join ","
+        [void](Append-Private $name $hdr $line)
+        Flush-Private
+    } catch {}
+}
+
+function Event-Screenshot {
+    # One screenshot tied to an event, rate-limited so a burst of changes doesn't fire 20 captures in 3 seconds.
+    # Minimum ~8 s between event shots; the per-minute routine shot is unaffected. Only when someone is at the PC.
+    try {
+        if (([DateTime]::UtcNow - $script:EvShotAt).TotalSeconds -lt 8) { return }
+        if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -le 0) { return }
+        $script:EvShotAt = [DateTime]::UtcNow
+        [void](Capture-Screen)
+    } catch {}
+}
+
+function Watch-UserEvents {
+    # Runs every tick. Returns fast when nothing changed.
+    try {
+        if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -le 0) { return }   # nobody signed in
+
+        # 1) NEW APP / WINDOW the user switched to (opening an app, a new browser tab's title, a new document).
+        $fg = Get-ForegroundApp
+        if ($fg) {
+            $cur = "$($fg.app)|$($fg.title)"
+            if ($cur -ne $script:EvLastApp -and ($fg.app -or $fg.title)) {
+                $script:EvLastApp = $cur
+                Log-Event "app" "$($fg.app)" "$($fg.title)"
+                Event-Screenshot
+            }
+        }
+
+        # 2) A BRAND-NEW PROCESS that just started (catches an app launched in the background, an installer, a tool).
+        #    First pass only learns what is already running (no flood of events at startup).
+        $nowProc = @{}
+        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+            try { $nowProc["$($p.ProcessName):$($p.Id)"] = $p.ProcessName } catch {}
+        }
+        if ($null -eq $script:EvKnownProc) {
+            $script:EvKnownProc = $nowProc            # warm-up: remember, don't report
+        } else {
+            foreach ($k in $nowProc.Keys) {
+                if (-not $script:EvKnownProc.ContainsKey($k)) {
+                    $nm = $nowProc[$k]
+                    # skip the agent's own helpers and constant OS churn so the log stays about the USER's activity
+                    if ($nm -match '^(conhost|WmiPrvSE|backgroundTaskHost|RuntimeBroker|SearchProtocolHost|SearchFilterHost|dllhost|svchost|csrss|wininit|smss|audiodg|taskhostw|sihost|ctfmon|powershell|pwsh|wscript|cscript)$') { continue }
+                    Log-Event "process" $nm "a program started"
+                }
+            }
+            $script:EvKnownProc = $nowProc
+        }
+
+        # 3) A NEW DOWNLOAD (any file, not only the risky ones Guard-Downloads flags) - the complete record.
+        $dlNow = @{}
+        foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue)) {
+            $dl = Join-Path $u.FullName "Downloads"
+            if (-not (Test-Path -LiteralPath $dl)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $dl -File -ErrorAction SilentlyContinue |
+                             Where-Object { $_.Extension -notmatch '^\.(crdownload|tmp|part)$' } | Select-Object -First 200)) {
+                $dlNow[$f.FullName] = $true
+            }
+        }
+        if ($null -eq $script:EvKnownDl) {
+            $script:EvKnownDl = $dlNow                # warm-up
+        } else {
+            foreach ($path in $dlNow.Keys) {
+                if (-not $script:EvKnownDl.ContainsKey($path)) {
+                    $sz = 0; try { $sz = (Get-Item -LiteralPath $path -ErrorAction SilentlyContinue).Length } catch {}
+                    Log-Event "download" ([System.IO.Path]::GetFileName($path)) ("downloaded (" + [int]($sz/1KB) + " KB): " + $path)
+                    Event-Screenshot
+                }
+            }
+            $script:EvKnownDl = $dlNow
+        }
+    } catch {}
 }
 
 function Sample-Activity {
@@ -5103,6 +5200,12 @@ while ($true) {
             exit
         }
         continue
+    }
+    # EVERY TICK (~3s): event-driven capture so nothing between the per-minute samples is missed - a new app/window,
+    # a new process, or a new download is logged AND screenshotted the moment it happens (Rakesh, 16 Dec). Back off
+    # while the PC is overloaded so it never adds load to a struggling PC (the per-minute samples still run).
+    if (-not (([int]$script:HiCpu -gt 0) -or ([int]$script:HiRam -gt 0) -or ([int]$script:HiDisk -gt 0))) {
+        try { Watch-UserEvents } catch {}
     }
     if ($tick % 20 -eq 0) { try { Watch-Overload } catch {} }  # every ~60s: catch a sustained 100% hang and get it onto the list (Rakesh, 12 Dec)
     if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
