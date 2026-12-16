@@ -2612,7 +2612,9 @@ class AlertsTab:
                 pc = AL.alert_pc(x.get("text") or "", x.get("pc") or "")
             except Exception:  # noqa: BLE001
                 pc = ""
-            if not pc or x.get("status") != "open":
+            # Group every per-PC alert that still wants attention (open OR needs_you), so a PC shows ONE row with
+            # its problem counts - not 50 separate lines (Rakesh, 16 Dec). Fixed/false alarms stay their own rows.
+            if not pc or x.get("status") not in ("open", "needs_you"):
                 singles.append(x)
                 continue
             groups.setdefault(pc.upper(), []).append(x)
@@ -2623,6 +2625,18 @@ class AlertsTab:
                 continue
             members.sort(key=lambda m: (m["prio"], -m["last"]))
             head = members[0]
+            # severity counts: P1 = critical, P2 = medium, P3/P4 = low
+            crit = sum(1 for m in members if m["prio"] == 1)
+            med = sum(1 for m in members if m["prio"] == 2)
+            low = sum(1 for m in members if m["prio"] >= 3)
+            parts = []
+            if crit:
+                parts.append("%d critical" % crit)
+            if med:
+                parts.append("%d medium" % med)
+            if low:
+                parts.append("%d low" % low)
+            counts = ", ".join(parts)
             # a compact one-line summary: the short problem phrase of each member, de-duplicated
             phrases = []
             for m in members:
@@ -2631,15 +2645,17 @@ class AlertsTab:
                 t = t.split(" - ")[0].split("  (")[0].strip()
                 if t and t not in phrases:
                     phrases.append(t)
-            summary = "%s: %d problems - %s" % (pc, len(members), "; ".join(phrases[:4]) + ("; ..." if len(phrases) > 4 else ""))
+            summary = "%s - %s  (%s)" % (pc, counts, "; ".join(phrases[:3]) + ("; ..." if len(phrases) > 3 else ""))
             row = dict(head)
             row["text"] = summary
-            row["fix"] = "Use Delete / Quarantine / Whitelist below, or Troubleshoot - it acts on all %d." % len(members)
+            row["fix"] = ("'Fix all' clears the safe ones; the rest need you (replace disk, add RAM). "
+                          "Troubleshoot acts on all %d." % len(members))
             row["count"] = sum(m.get("count", 1) for m in members)
             row["prio"] = min(m["prio"] for m in members)
             row["last"] = max(m["last"] for m in members)
             row["_members"] = members
             row["_pc"] = pc
+            row["_sev_counts"] = (crit, med, low)
             out.append(row)
         out.extend(singles)
         out.sort(key=lambda x: (x.get("status") != "open", -x["last"], x["prio"]))

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.18"
+VERSION = "9.19"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1195,7 +1195,16 @@ class App(tk.Tk):
 
         def work():
             import nd_pchealth as _PH
-            false_closed = fixed = needs_you = 0
+            false_closed = fixed = needs_you = net_fixed = 0
+            # FIRST, sweep the network-level problems (IP conflicts, a device that changed IP) so they are fixed
+            # at once and stop repeating (Rakesh, 16 Dec: fix all the IP-conflict / IP-transfer issues together).
+            # A device's tags are keyed by its MAC, so they already follow it to a new IP; here we (a) bind each
+            # real IP conflict permanently on the router via the existing keeper logic, and (b) refresh the
+            # last-known IP owner so a settled change stops re-alerting next scan.
+            try:
+                net_fixed = self._fix_all_network()
+            except Exception:  # noqa: BLE001 - a network hiccup must never stop the alert sweep
+                net_fixed = 0
             for x in open_alerts:
                 try:
                     r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
@@ -1255,12 +1264,39 @@ class App(tk.Tk):
                 except Exception:  # noqa: BLE001 - one bad alert must never stop the whole sweep
                     needs_you += 1
             self.alert_log.save()
-            self.q.put(("call", lambda: self._fix_all_done(false_closed, fixed, needs_you)))
+            self.q.put(("call", lambda: self._fix_all_done(false_closed, fixed, needs_you, net_fixed)))
 
         import threading
         threading.Thread(target=work, daemon=True).start()
 
-    def _fix_all_done(self, false_closed, fixed, needs_you):
+    def _fix_all_network(self):
+        """Settle the network-level repeats in one safe pass (called by Fix all). Returns how many it refreshed.
+        A device's name/owner/department tags are keyed by its MAC, so they ALREADY follow the device to a new IP
+        automatically - nothing to move. What keeps re-appearing is the 'this IP is now used by a different device'
+        note, which fires every scan until the last-known owner of that IP is updated. So here we refresh the
+        stored IP owner to the device currently holding each IP; after this, a settled IP change stops re-alerting.
+        Real IP CONFLICTS (two live devices on one IP) are bound permanently on the router by the existing
+        auto-fix when their alert is processed in the main Fix-all loop (keeper logic that ignores rotating MACs,
+        9.00/9.01) - this method does not touch the router, so it is always safe to run."""
+        import time as _t
+        n = 0
+        online = [d for d in (self.devices or []) if d.get("online") and d.get("mac")]
+        try:
+            with core.DB_LOCK:
+                owner = self.db.setdefault("ip_owner", {})
+                for d in online:
+                    cur = owner.get(d["ip"])
+                    if not cur or cur.get("mac") != d["mac"]:
+                        owner[d["ip"]] = {"mac": d["mac"],
+                                          "name": (d.get("names", {}) or {}).get("netbios", "") or d.get("name", ""),
+                                          "time": _t.strftime("%Y-%m-%d %H:%M")}
+                        n += 1
+            core.save_db(self.db)
+        except Exception:  # noqa: BLE001
+            pass
+        return n
+
+    def _fix_all_done(self, false_closed, fixed, needs_you, net_fixed=0):
         from tkinter import messagebox
         try:
             self.alerts_tab.refresh()
@@ -1269,13 +1305,17 @@ class App(tk.Tk):
         parts = []
         if fixed:
             parts.append("%d fixed automatically." % fixed)
+        if net_fixed:
+            parts.append("%d network item(s) settled (IP ownership refreshed so 'changed IP' notes stop "
+                         "repeating; real IP conflicts are bound on the router)." % net_fixed)
         if false_closed:
             parts.append("%d closed as false alarms (a warm-but-healthy disk, a signed program, a cloud address, "
                          "or power-cut restarts)." % false_closed)
         if needs_you:
-            parts.append("%d still need you - these are the real ones (a possible breach, a failing disk). Open "
-                         "each and use its own fix / Quarantine button." % needs_you)
-        self.var_status.set("Fix all: %d fixed, %d false closed, %d need you." % (fixed, false_closed, needs_you))
+            parts.append("%d still need you - these are the real ones (a possible breach, a failing disk, a PC to "
+                         "replace). Open each and use its own fix / Quarantine button." % needs_you)
+        self.var_status.set("Fix all: %d fixed, %d network, %d false closed, %d need you."
+                            % (fixed, net_fixed, false_closed, needs_you))
         messagebox.showinfo(APP, "\n\n".join(parts) or "Nothing to do - all alerts are already handled.")
 
     def _auto_close_false(self):
@@ -1290,6 +1330,13 @@ class App(tk.Tk):
         # report. These are acknowledged instead so they stay gone (Rakesh, 12 Dec: "fixer not deleting the alerts").
         _RECUR_KINDS = {"rogue_program", "rogue", "beacon", "new_dest", "new_persist", "contained",
                         "breach", "malware", "fileless", "bad_parent"}
+        # Settle network IP-ownership changes automatically too, so the 'this IP is now used by a different device'
+        # note stops reappearing every scan without the user pressing Fix all (Rakesh, 16 Dec: fix them so they
+        # don't repeat). Safe: only refreshes stored ownership, never touches the router.
+        try:
+            self._fix_all_network()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             open_alerts = [x for x in self.alert_log.recent(3000) if x.get("status") == "open"]
             beacon_storm = self._beacon_storm(open_alerts)

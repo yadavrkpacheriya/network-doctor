@@ -1,3 +1,15 @@
+## Network Doctor 9.19
+
+#### agent version 2.9.30   ·   mobile 1.91.0
+
+### Alerts grouped per PC with counts, and network issues settled by Fix all
+
+**One row per PC, with its problem counts.** With "One line per PC" on (the default), each PC now shows a single row reading like "MUKESH-DESIGN - 1 critical, 3 medium, 6 low" instead of ten separate lines. So ~24 PCs give ~24 rows, and you see at a glance how serious each PC is. This now also groups the "Needs you" items (a slow PC, a worn disk) that were staying on their own lines before.
+
+**Fix all now settles the network issues too.** As well as clearing the safe alerts, Fix all refreshes which device owns each IP, so the "this IP is now used by a different device" note stops reappearing every scan. Real IP conflicts are still bound permanently on the router (using the keeper logic that ignores phones' rotating MACs, so they don't come back). A device's name, owner and department tags are tied to its hardware, so they already follow it to a new IP automatically - nothing to move by hand. This IP-ownership refresh also runs by itself every few minutes, so these notes settle without you pressing anything.
+
+---
+
 ## Network Doctor 9.18
 
 #### agent version 2.9.30   ·   mobile 1.91.0
