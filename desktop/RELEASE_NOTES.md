@@ -1,3 +1,13 @@
+## Network Doctor 9.22
+
+#### agent version 2.9.32   ·   mobile 1.91.0
+
+### Device export: one row per PC, not one per network card
+
+PCs were appearing twice in the exported list because many have two network cards (Ethernet and Wi-Fi), each with its own IP and MAC - so the same PC showed up as two devices. The export now puts **one row per PC**: it groups by computer name and lists all of that PC's IPs and MACs together on a single line, shows it as Online if any of its cards are online, and keeps its full hardware/DPDP details. So ~24 PCs give ~24 rows. Cameras, phones and other unmanaged devices are never merged - each stays its own row.
+
+---
+
 ## Network Doctor 9.21
 
 #### agent version 2.9.32   ·   mobile 1.91.0

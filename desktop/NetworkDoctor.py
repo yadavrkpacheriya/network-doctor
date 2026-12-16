@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.21"
+VERSION = "9.22"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8751,6 +8751,47 @@ class App(tk.Tk):
                     a.get("verdict", ""), a.get("cpu_win11_text", ""),
                     "; ".join(a.get("fixes", [])[:2])]
 
+        # Merge the ADAPTERS of one physical PC into a single row (Rakesh, 16 Dec: every PC showed twice because it
+        # has two network cards - Ethernet + Wi-Fi - each with its own MAC/IP). We group computers by their computer
+        # name (netbios), and when several rows share a name we emit ONE row that lists all its IPs and MACs, prefers
+        # the Online status, and keeps the richest PC/DPDP details. Devices with no computer name (cameras, phones,
+        # unmanaged) are never merged - each stays its own row.
+        def _merge_group(ds):
+            ds = sorted(ds, key=lambda x: (not x.get("online"), x.get("ip", "")))  # online first
+            head = dict(ds[0])
+            ips, macs, allips = [], [], []
+            for x in ds:
+                if x.get("ip") and x["ip"] not in ips:
+                    ips.append(x["ip"])
+                if x.get("mac") and x["mac"] not in macs:
+                    macs.append(x["mac"])
+                for a in x.get("ips", []):
+                    if a not in allips:
+                        allips.append(a)
+            head["_merged_ips"] = ips
+            head["_merged_macs"] = macs
+            head["_merged_allips"] = allips
+            head["status"] = "Online" if any(x.get("online") for x in ds) else head.get("status", "")
+            head["online"] = any(x.get("online") for x in ds)
+            # keep the member that actually has PC hardware details, so the DPDP columns aren't blank
+            for x in ds:
+                if self._dpdp_verdict_for(x.get("name", "")) not in ("", "-"):
+                    head["name"] = x.get("name", head.get("name", ""))
+                    break
+            return head
+
+        comp_groups = {}
+        others = []
+        for d in self.devices:
+            cat = str(d.get("category", ""))
+            cname = (d.get("names", {}) or {}).get("netbios", "") or (d.get("name", "") if "Computer" in cat else "")
+            if "Computer" in cat and cname:
+                comp_groups.setdefault(cname.strip().upper(), []).append(d)
+            else:
+                others.append(d)
+        merged_rows = [_merge_group(v) for v in comp_groups.values()] + others
+        merged_rows.sort(key=lambda d: (str(d.get("category", "")), str(d.get("name", "")).upper()))
+
         with open(p, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow(["Category", "Status", "Name", "IP", "All IPs", "IP type", "IP type evidence", "MAC", "Randomized",
@@ -8758,16 +8799,20 @@ class App(tk.Tk):
                         "Computer name", "First seen", "Notes",
                         "CPU", "RAM GB", "Windows", "Disk GB", "Disks", "Firmware/BIOS",
                         "DPDP verdict", "Win11 CPU", "DPDP - what to do"])
-            for d in self.devices:
+            for d in merged_rows:
                 typ, ev = M.ip_type(d, self.mon, self.db, self.raw) if d["online"] else ("", "")
                 r = (rates.get(d["ip"]) or {}) if d["online"] else {}   # no live rate for an offline device
-                w.writerow([d["category"], d["status"], d["name"], d["ip"], " ".join(sorted(d["ips"], key=core.ip_key)),
-                            typ, ev, d["mac"], "yes" if d["random"] else "", d["vendor"],
+                ips = d.get("_merged_ips") or [d.get("ip", "")]
+                macs = d.get("_merged_macs") or [d.get("mac", "")]
+                allips = d.get("_merged_allips") or d.get("ips", [])
+                w.writerow([d["category"], d["status"], d["name"], ", ".join(ips),
+                            " ".join(sorted(allips, key=core.ip_key)),
+                            typ, ev, ", ".join(macs), "yes" if d["random"] else "", d["vendor"],
                             M.fmt_rate(r["down_bps"]) if r else "", M.fmt_rate(r["up_bps"]) if r else "",
                             ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"],
                             d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])]
                            + pc_cols(d))
-        self.var_status.set(f"Saved {p}  (now includes CPU / RAM / Windows / DPDP for reporting PCs)")
+        self.var_status.set(f"Saved {p}  (one row per PC - adapters merged; CPU / RAM / Windows / DPDP included)")
 
     def _dpdp_check(self):
         """A DPDP (India Digital Personal Data Protection Act) device-readiness cross-check: for every reporting PC,
