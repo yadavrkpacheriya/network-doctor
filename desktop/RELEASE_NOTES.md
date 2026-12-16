@@ -1,3 +1,9 @@
+## Network Doctor 9.26
+
+#### agent version 2.9.33   ·   mobile 1.91.0
+
+- Remote reporting "Test" button no longer reports a working tunnel as failed. The app answers a keyless test ping with 403/401 (correct - it refuses a ping with no real report), which the Test button was wrongly showing as "Could not reach". It now treats the app's own 403/401 as proof the tunnel reaches the app, and only a real connection error (wrong tunnel / 502 / 1033) counts as failure.
+
 ## Network Doctor 9.25
 
 #### agent version 2.9.33   ·   mobile 1.91.0

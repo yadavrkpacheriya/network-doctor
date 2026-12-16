@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.25"
+VERSION = "9.26"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11705,7 +11705,7 @@ class App(tk.Tk):
         """Check that the public address actually reaches this PC's reporting endpoint, so you find a wrong
         tunnel/port NOW, not after deploying to 30 laptops."""
         from tkinter import messagebox
-        import urllib.request
+        import urllib.request, urllib.error
         url = (self.var_pubrep.get() or "").strip().rstrip("/")
         if not DP._REPORT_URL.match(url):
             messagebox.showwarning(APP, "Enter a valid https:// address first.")
@@ -11713,19 +11713,28 @@ class App(tk.Tk):
         key = self._settings().setdefault("share", {}).get("report_key", "")
 
         def work():
+            # Success means the request REACHED this PC's reporting endpoint - not that it was accepted. The app
+            # answers a ping with no real report piece as HTTP 403 "not accepted" / 401 "not paired"; both prove the
+            # tunnel/port-forward reaches the app (a wrong tunnel gives a connection error or a 502/1033 from
+            # Cloudflare instead). So treat 200 and the app's own 401/403 as "reachable" (Rakesh, 16 Dec: the Test
+            # button kept reporting a working tunnel as failed because the app rejected the keyless ping).
             try:
                 req = urllib.request.Request(url + "/api/agent?name=__ping__.json&replace=1", data=b"",
                                              headers={"X-ND-Report": key}, method="POST")
                 with urllib.request.urlopen(req, timeout=8) as r:
                     return (True, r.status)
+            except urllib.error.HTTPError as e:  # the app answered, just refused the ping - still proves reachability
+                if e.code in (401, 403):
+                    return (True, e.code)
+                return (False, "HTTP %s" % e.code)
             except Exception as e:  # noqa: BLE001
                 return (False, str(e)[:160])
 
         def done(res):
             ok, info = res
             if ok:
-                messagebox.showinfo(APP, "Reached the reporting endpoint through %s (HTTP %s). Remote agents "
-                                    "pointed here will report." % (url, info))
+                messagebox.showinfo(APP, "Reached Network Doctor on this PC through %s (HTTP %s). The tunnel works - "
+                                    "remote agents pointed here with the report key will report in." % (url, info))
             else:
                 messagebox.showwarning(APP, "Could not reach %s:\n%s\n\nCheck that the tunnel/port-forward points "
                                        "to this PC's port %d, and that it's HTTPS. The office firewall must allow "
