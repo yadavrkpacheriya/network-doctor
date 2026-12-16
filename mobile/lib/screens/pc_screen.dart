@@ -12,6 +12,7 @@ import '../net/probe.dart';
 import '../net/telemetry.dart';
 import 'common.dart';
 import 'pc_actions.dart';
+import 'day_timeline_screen.dart';
 import 'pc_more.dart';
 
 /// "Office PC": pair with the Network Doctor PC app and show its results.
@@ -367,8 +368,15 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
       // or when the saved one is an expiring Cloudflare quick-tunnel address - so remote access keeps working
       // without the user pasting a new address each time.
       final hint = (s['remote_hint'] ?? '').toString();
-      if (hint.isNotEmpty && hint != widget.pc.remote &&
-          (widget.pc.remote.isEmpty || widget.pc.remote.contains('trycloudflare'))) {
+      final cur = widget.pc.remote;
+      // Adopt the PC's advertised stable address when ours is empty, an expiring quick-tunnel, OR an old direct
+      // IP:port while the PC now offers a proper https:// tunnel (Rakesh, 16 Dec: the phone was stuck on the old
+      // unstable direct public IP and never switched to https://nd.pacheriya.com). A bare IP/port remote replaced
+      // by an https tunnel is always an upgrade.
+      final curIsOldDirect = RegExp(r'^(https?://)?\d{1,3}(\.\d{1,3}){3}(:\d+)?/?$').hasMatch(cur.trim());
+      final hintIsTunnel = hint.startsWith('https://');
+      if (hint.isNotEmpty && hint != cur &&
+          (cur.isEmpty || cur.contains('trycloudflare') || (curIsOldDirect && hintIsTunnel))) {
         await PcLink.setRemote(widget.pc, hint);
       }
       if (mounted) {
@@ -641,6 +649,9 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
       PcSection('Internet & Usage', Icons.insights, sectionColors[3], [
         ('Live monitor', () => _MonitorTab(s: s, onRefresh: _load)),
         ('Usage', () => UsageTab(s: s, onRefresh: _load)),
+        // Day timeline + SCREENSHOTS, reachable in one tap from a main tab (Rakesh, 16 Dec: "I can't find
+        // screenshots in mobile" - they were buried under Devices > Live PCs > a PC). Opens the full screen.
+        ('Day timeline & screenshots', () => DayTimelineScreen(pcName: '${s['pc'] ?? ''}')),
         ('Slow website?', () => PcToolsTab(s: s, only: const ['slow'])),
         ('Ping / traceroute', () => PcToolsTab(s: s, only: const ['ping'])),
       ]),

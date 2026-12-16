@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.38"
+VERSION = "9.39"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13377,15 +13377,26 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _remote_hint(self):
-        """A STABLE address the phone can use from outside the office. Two ways, in order:
-        1. A direct port-forward the user turned on (no Tailscale, nothing on the phone) - saved as 'remote_addr'
-           in settings, e.g. http://<public-ip>:8787. This is preferred because it needs no VPN and no app.
-        2. The PC's Tailscale IP, when Tailscale is running. Cached for 5 minutes either way."""
+        """A STABLE address the phone can use from outside the office. In order of preference:
+        0. The public HTTPS tunnel (public_report_url, e.g. https://nd.pacheriya.com) - the MOST stable: real HTTPS,
+           no port-forward, survives the office IP changing, nothing to install on the phone. Rakesh, 16 Dec: the
+           phone was auto-adopting the OLD direct public-IP (unstable) instead of the tunnel; the tunnel now wins so
+           the phone auto-switches to it.
+        1. A direct port-forward the user turned on - saved as 'remote_addr', e.g. http://<public-ip>:8787.
+        2. The PC's Tailscale IP, when Tailscale is running. Cached for 5 minutes."""
         now = time.time()
         c = getattr(self, "_rhint", None)
         if c and now - c[0] < 300:
             return c[1]
-        # 1. a saved direct-remote address wins (no Tailscale needed)
+        # 0. the public tunnel wins - it is the stable remote address
+        try:
+            tunnel = (self._settings().get("public_report_url") or "").strip()
+        except Exception:  # noqa: BLE001
+            tunnel = ""
+        if tunnel.startswith("http"):
+            self._rhint = (now, tunnel)
+            return tunnel
+        # 1. a saved direct-remote address (no Tailscale needed)
         try:
             direct = (self._settings().get("remote_addr") or "").strip()
         except Exception:  # noqa: BLE001

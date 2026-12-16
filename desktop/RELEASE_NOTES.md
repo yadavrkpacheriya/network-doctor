@@ -1,3 +1,10 @@
+## Network Doctor 9.39
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- Screenshots are easy to reach on the phone now. "Day timeline & screenshots" is a one-tap item under Internet & Usage, instead of being buried under Devices > Live PCs > a PC.
+- Remote access from outside the office is stable now. The phone was auto-adopting the OLD direct public-IP (which was unstable) and never switching to the Cloudflare tunnel. The PC now advertises the tunnel (https://nd.pacheriya.com) as its preferred remote address, and the phone upgrades an old IP:port remote to the https tunnel automatically.
+
 ## Network Doctor 9.38
 
 #### agent version 2.9.39   ·   mobile 1.92.0
