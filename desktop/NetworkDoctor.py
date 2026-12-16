@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.36"
+VERSION = "9.37"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1635,10 +1635,12 @@ class App(tk.Tk):
         self._page_header(f, "compliance", "DPDP & IT compliance")
         import tkinter as tk
         from tkinter import ttk
-        wrap = nd_tabs.scroll_area(f)
-        self._compliance_body = wrap
-        ttk.Button(wrap, text="Refresh", command=self._fill_compliance).pack(anchor="w", padx=12, pady=(8, 0))
-        self._compliance_inner = tk.Frame(wrap)
+        # A plain frame, NOT a scroll_area: the per-PC table inside scrolls itself (make_tree sr=True), and nesting a
+        # treeview in a vertical scroll canvas collapses it to zero height - that was the big empty band under the
+        # cards (Rakesh, 16 Dec: "it's just showing [cards], I can't open the list"). The cards are compact, so the
+        # page fits without an outer scroll.
+        ttk.Button(f, text="Refresh", command=self._fill_compliance).pack(anchor="w", padx=12, pady=(8, 0))
+        self._compliance_inner = tk.Frame(f)
         self._compliance_inner.pack(fill="both", expand=True)
         # fill it the first time it is shown (reading reports is a little heavy, so not at startup)
         self._compliance_filled = False
@@ -1686,26 +1688,53 @@ class App(tk.Tk):
             tk.Label(c, text=str(big), bg=color, fg="#ffffff", font=("", 20, "bold")).pack()
             tk.Label(c, text=label, bg=color, fg="#ffffff", font=("", 9)).pack()
 
-        card(cards, "%d%%" % snap["compliant_pct"], "Fully compliant", "#047857")
-        card(cards, v.get("FIX", 0), "Need a fix", "#b45309")
-        card(cards, v.get("UPGRADE", 0), "Need upgrade", "#9a3412")
-        card(cards, v.get("REPLACE", 0), "Must replace", "#b42318")
+        # Each verdict card is CLICKABLE and filters the per-PC list below to just those PCs (Rakesh, 16 Dec: "I
+        # can't open the list or PC which need to replace"). A filter value of None shows all.
+        self._compliance_assess = assessments   # kept so the filter + per-PC list can read them
+        self._compliance_filter = tk.StringVar(value="")
+
+        def card(parent, big, label, color, verdict=None):
+            c = tk.Frame(parent, bg=color, bd=0, cursor=("hand2" if verdict is not None else ""))
+            c.pack(side="left", padx=6, ipadx=14, ipady=8)
+            l1 = tk.Label(c, text=str(big), bg=color, fg="#ffffff", font=("", 20, "bold"))
+            l1.pack()
+            l2 = tk.Label(c, text=label, bg=color, fg="#ffffff", font=("", 9))
+            l2.pack()
+            if verdict is not None:
+                for widget in (c, l1, l2):
+                    widget.bind("<Button-1>", lambda _e, v=verdict: self._compliance_show(v))
+
+        card(cards, "%d%%" % snap["compliant_pct"], "Fully compliant", "#047857", "OK")
+        card(cards, v.get("FIX", 0), "Need a fix", "#b45309", "FIX")
+        card(cards, v.get("UPGRADE", 0), "Need upgrade", "#9a3412", "UPGRADE")
+        card(cards, v.get("REPLACE", 0), "Must replace", "#b42318", "REPLACE")
         card(cards, len(register), "Incidents logged", "#7c3aed")
         card(cards, n72, "In last 72h", "#be123c")
 
+        tk.Label(inner, text="Click a card above to list those PCs.  (OK / Need a fix / Need upgrade / Must replace)",
+                 anchor="w", fg="#6b7280", padx=14).pack(fill="x", pady=(4, 0))
         for ln in DC.readiness_lines(snap, register):
             tk.Label(inner, text="• " + ln, justify="left", anchor="w", wraplength=940,
                      padx=14).pack(fill="x")
 
-        # --- LIST 1: safeguard controls ---
-        tk.Label(inner, text="Security safeguards (DPDP reasonable safeguards)", anchor="w",
-                 font=("", 10, "bold"), padx=12, pady=(10, 2)).pack(fill="x")
-        ctv = make_tree(inner, ("pass", "fail", "unknown", "pct"), ("Pass", "Fail", "Unknown", "Pass %"),
-                        (70, 60, 80, 70), first=("Control", 260), height=6)
-        for c in snap["controls"]:
-            ctv.insert("", "end", text=c["label"],
-                       values=(c["pass"], c["fail"], c["unknown"], "%d%%" % c["pass_pct"]))
-        ctv.pack(fill="x", padx=12)
+        # --- PER-PC LIST (always visible; filters when a card is clicked) ---
+        hdr = tk.Frame(inner)
+        hdr.pack(fill="x", padx=12, pady=(10, 2))
+        self._compliance_list_title = tk.Label(hdr, text="All PCs - compliance verdict", anchor="w",
+                                                font=("", 10, "bold"))
+        self._compliance_list_title.pack(side="left")
+        ttk.Button(hdr, text="Show all", command=lambda: self._compliance_show(None)).pack(side="right")
+        self._compliance_pctv = make_tree(inner, ("verdict", "os", "win11", "reason"),
+                                          ("Verdict", "Windows", "Win11 CPU", "What to do / why"),
+                                          (90, 150, 90, 420), first=("PC", 150), height=12)
+        self._compliance_pctv.tag_configure("REPLACE", background="#fde8e8", foreground="#b42318")
+        self._compliance_pctv.tag_configure("UPGRADE", background="#ffedd5", foreground="#9a3412")
+        self._compliance_pctv.tag_configure("FIX", background="#fef3c7")
+        self._compliance_pctv.tag_configure("OK", background="#e9f9ef", foreground="#047857")
+        self._compliance_pctv.pack(fill="both", expand=True, padx=12)
+        # double-click a PC row -> open its full window
+        self._compliance_pctv.bind("<Double-1>", self._compliance_open_pc)
+        self._compliance_show(None)     # fill with all PCs
 
         # --- LIST 2: breach register ---
         tk.Label(inner, text="Breach register (keep for the 72-hour reporting duty)", anchor="w",
@@ -1717,7 +1746,7 @@ class App(tk.Tk):
                 btv.insert("", "end", text=r["when"], values=(r["pc"], r["severity"], r["action"], r["summary"]))
         else:
             btv.insert("", "end", text="", values=("", "", "", "No security incidents on record."))
-        btv.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+        btv.pack(fill="x", padx=12, pady=(0, 8))   # fixed height (height=8), the per-PC list above is the expanding one
 
         def _export():
             import nd_xlsx
@@ -1738,6 +1767,47 @@ class App(tk.Tk):
         ttk.Button(bar, text="Export to Excel (for records / management)...", command=_export).pack(side="left")
         ttk.Button(bar, text="Per-PC device check...", command=self._dpdp_check).pack(side="left", padx=6)
         self._compliance_filled = True
+
+    def _compliance_show(self, verdict):
+        """Fill the per-PC compliance list, optionally filtered to one verdict (OK/FIX/UPGRADE/REPLACE). Called when
+        a card is clicked or 'Show all' is pressed (Rakesh, 16 Dec: be able to open the list of PCs that need
+        replacing etc)."""
+        tv = getattr(self, "_compliance_pctv", None)
+        if tv is None or not tv.winfo_exists():
+            return
+        tv.delete(*tv.get_children())
+        label = {"OK": "Fully compliant", "FIX": "Need a fix", "UPGRADE": "Need upgrade",
+                 "REPLACE": "Must replace"}.get(verdict, "All PCs")
+        try:
+            self._compliance_list_title.configure(
+                text="%s - compliance verdict   (double-click a PC to open it)" % label)
+        except Exception:  # noqa: BLE001
+            pass
+        order = {"REPLACE": 0, "UPGRADE": 1, "FIX": 2, "OK": 3}
+        rows = sorted(getattr(self, "_compliance_assess", []),
+                      key=lambda it: (order.get(it[1].get("verdict"), 4), it[0]))
+        for host, a in rows:
+            vd = a.get("verdict", "")
+            if verdict and vd != verdict:
+                continue
+            reason = "; ".join(a.get("fixes", [])) or ("Compliant - no action needed" if vd == "OK" else "")
+            tv.insert("", "end", text=host, tags=(vd,),
+                      values=(vd, a.get("os_text", ""), a.get("cpu_win11_text", ""), reason[:200]))
+
+    def _compliance_open_pc(self, _event=None):
+        """Double-click a PC in the compliance list -> open its full details window (same as the Computers page)."""
+        tv = getattr(self, "_compliance_pctv", None)
+        if tv is None:
+            return
+        sel = tv.selection()
+        if not sel:
+            return
+        pc = tv.item(sel[0], "text")
+        if pc:
+            try:
+                self._livepcs_open_window_for(pc)
+            except Exception:  # noqa: BLE001
+                pass
 
     def show_tab(self, name):
         """Opens a page by its key ('devices', 'usage', 't_guard'...); 'tools' opens the Security section."""
@@ -2919,16 +2989,25 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
 
-    def _livepcs_open_window(self, _=None):
+    def _livepcs_open_window_for(self, pc):
+        """Open a PC's full-details window by NAME (used by the Compliance list's double-click)."""
+        if pc:
+            self._livepcs_open_window(pc_name=pc)
+
+    def _livepcs_open_window(self, _=None, pc_name=None):
         """Double-click a PC -> a dedicated window with EVERYTHING about it in one place: full details, every issue
-        with its own single-fix button, all-at-once fix buttons, scans and history (Rakesh, 10 Dec)."""
-        sel = self.livepcs_tv.selection()
-        if not sel:
-            return
-        r = self._livepcs_rows.get(sel[0])
-        if not r:
-            return
-        pc = r["pc"]
+        with its own single-fix button, all-at-once fix buttons, scans and history (Rakesh, 10 Dec). pc_name opens a
+        named PC directly (from the Compliance list); otherwise the Computers-tree selection is used."""
+        if pc_name:
+            pc = pc_name
+        else:
+            sel = self.livepcs_tv.selection()
+            if not sel:
+                return
+            r = self._livepcs_rows.get(sel[0])
+            if not r:
+                return
+            pc = r["pc"]
         # If this PC's window is already open, just raise it - don't spawn a second one (single-click can fire more
         # than once, Rakesh 12 Dec: click opens the PC in a window).
         self._pcwin = getattr(self, "_pcwin", {})

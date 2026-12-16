@@ -1,3 +1,9 @@
+## Network Doctor 9.37
+
+#### agent version 2.9.39   ·   mobile 1.91.0
+
+- The Compliance page now shows the actual PCs, not just the numbers. Clicking a card (Fully compliant / Need a fix / Need upgrade / Must replace) filters a per-PC list to exactly those PCs, with each one's verdict, Windows version, Win11-CPU status and what to do; double-click a PC to open its full window. The per-PC list and breach register are always visible (they were collapsing to an empty band before, because the page was wrapped in an outer scroll that squeezed the tables to zero height).
+
 ## Network Doctor 9.36
 
 #### agent version 2.9.39   ·   mobile 1.91.0
