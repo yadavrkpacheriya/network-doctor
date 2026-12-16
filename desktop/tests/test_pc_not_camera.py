@@ -46,5 +46,30 @@ class PcVsCamera(unittest.TestCase):
         self.assertEqual(c, core.CAT_PC)
 
 
+class PcConfidence(unittest.TestCase):
+    """Cross-check whether a device filed as a PC really is one (Rakesh, 16 Dec)."""
+
+    def test_agent_report_is_confirmed(self):
+        d = dict(dev(name="rakesh-it"), category=core.CAT_PC)
+        lvl, _ = core.pc_confidence(d, has_agent=True)
+        self.assertEqual(lvl, "confirmed")
+
+    def test_windows_ports_are_strong(self):
+        d = dict(dev(ports=(445, 139), netbios="HR"), category=core.CAT_PC)
+        lvl, why = core.pc_confidence(d, has_agent=False)
+        self.assertEqual(lvl, "strong")
+        self.assertIn("Windows", why)
+
+    def test_soft_signal_only_is_weak(self):
+        d = dict(dev(name="desktop-abc"), category=core.CAT_PC, reason="computer-style name")
+        lvl, _ = core.pc_confidence(d, has_agent=False)
+        self.assertEqual(lvl, "weak")
+
+    def test_non_pc_category_returns_not_pc(self):
+        d = dict(dev(), category=core.CAT_CAM)
+        lvl, _ = core.pc_confidence(d, has_agent=True)
+        self.assertEqual(lvl, "not_pc")
+
+
 if __name__ == "__main__":
     unittest.main()

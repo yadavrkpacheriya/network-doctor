@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.32"
+VERSION = "9.33"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8858,6 +8858,7 @@ class App(tk.Tk):
             w = csv.writer(f)
             w.writerow(["Category", "Status", "Name", "IP", "All IPs", "IP type", "IP type evidence", "MAC", "Randomized",
                         "Vendor", "Download (10 min avg)", "Upload (10 min avg)", "Services", "Why category",
+                        "PC verified?",
                         "Computer name", "First seen", "Notes",
                         "CPU", "RAM GB", "Windows", "Disk GB", "Disks", "Firmware/BIOS",
                         "DPDP verdict", "Win11 CPU", "Replace / upgrade reason",
@@ -8868,11 +8869,19 @@ class App(tk.Tk):
                 ips = d.get("_merged_ips") or [d.get("ip", "")]
                 macs = d.get("_merged_macs") or [d.get("mac", "")]
                 allips = d.get("_merged_allips") or d.get("ips", [])
+                # Cross-check that a device filed as a PC really is one (Rakesh, 16 Dec): confirmed by an agent
+                # report, strong (Windows ports/name), or weak (soft guess - maybe not a PC, or a PC missing the
+                # agent). Blank for non-PC devices.
+                _cn = (d.get("names", {}).get("netbios", "") or d.get("name", "")).strip().upper()
+                _has_agent = bool(_cn and _cn in rep_by_name)
+                _lvl, _ = core.pc_confidence(d, has_agent=_has_agent)
+                _verify = {"confirmed": "Confirmed (agent)", "strong": "Likely (Windows signals)",
+                           "weak": "Unverified - check", "not_pc": ""}.get(_lvl, "")
                 w.writerow([d["category"], d["status"], d["name"], ", ".join(ips),
                             " ".join(sorted(allips, key=core.ip_key)),
                             typ, ev, ", ".join(macs), "yes" if d["random"] else "", d["vendor"],
                             M.fmt_rate(r["down_bps"]) if r else "", M.fmt_rate(r["up_bps"]) if r else "",
-                            ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"],
+                            ", ".join(core.PORTS.get(x, str(x)) for x in d["ports"]), d["reason"], _verify,
                             d["names"].get("netbios", ""), d.get("first_seen", ""), "; ".join(d["notes"])]
                            + pc_cols(d))
         self.var_status.set(f"Saved {p}  (one row per PC - adapters merged; CPU / RAM / Windows / DPDP included)")

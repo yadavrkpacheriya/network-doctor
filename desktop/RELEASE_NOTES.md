@@ -1,3 +1,9 @@
+## Network Doctor 9.33
+
+#### agent version 2.9.38   ·   mobile 1.91.0
+
+- The device export now cross-checks whether each device filed as a PC really is one ("PC verified?" column): Confirmed (agent) when the Network Doctor agent reported Windows hardware, Likely (Windows signals) when it shows Windows file-sharing ports or a Windows computer name, or Unverified - check when it was filed as a PC only on a soft guess (name/vendor/TTL) with no agent - which could be a non-PC mislabelled or a real PC missing the agent.
+
 ## Network Doctor 9.32
 
 #### agent version 2.9.38   ·   mobile 1.91.0

@@ -1970,6 +1970,40 @@ def build_devices(raw, oui, db):
 
 AUTO_KIND = {CAT_NET: "Switch / AP", CAT_PC: "PC", CAT_CAM: "Camera", CAT_PRN: "Printer", CAT_BIO: "Biometric",
              CAT_PHONE: "Phone", CAT_IOT: "IoT", CAT_UNK: "Device", CAT_ROUTER: "Router"}
+
+
+def pc_confidence(d, has_agent=False):
+    """Cross-check whether a device filed as a PC really IS a PC (Rakesh, 16 Dec: "it can also cross check if any
+    device is pc or not"). A category is otherwise a best-guess from name / vendor / ports / TTL, so this grades how
+    sure we are and says why. Returns (level, reason):
+      'confirmed'  - an agent reported real Windows hardware from it, OR it is this very PC. Definitive.
+      'strong'     - Windows file-sharing ports (135/139/445/3389) or a Windows computer name - a camera/printer
+                     never shows these, so it is almost certainly a PC, just without the agent yet.
+      'weak'       - filed as a PC only on a soft signal (a computer-style name, a PC NIC brand, a Windows-like TTL).
+                     It MIGHT be a non-PC mislabelled, or a real PC missing the agent - worth a look.
+      'not_pc'     - not categorised as a PC at all.
+    Pure; never raises."""
+    try:
+        cat = d.get("category", "")
+        if cat != CAT_PC:
+            return "not_pc", "not filed as a computer"
+        if has_agent:
+            return "confirmed", "the Network Doctor agent reported Windows hardware from it"
+        if d.get("self"):
+            return "confirmed", "this is the PC running Network Doctor"
+        ports = set(d.get("ports") or [])
+        nb = bool((d.get("names") or {}).get("netbios") or (d.get("names") or {}).get("smb"))
+        winports = ports & {135, 139, 445, 3389}
+        if winports or nb:
+            why = []
+            if winports:
+                why.append("Windows file-sharing ports (" + ", ".join(str(x) for x in sorted(winports)) + ")")
+            if nb:
+                why.append("answers with a Windows computer name")
+            return "strong", "; ".join(why)
+        return "weak", (d.get("reason") or "a soft signal (name / NIC brand / TTL) - no Windows ports, no agent")
+    except Exception:  # noqa: BLE001
+        return "weak", "could not cross-check"
 CAM_BRANDS = (("hikvision", "Hikvision"), ("dahua", "Dahua"), ("xmeye", "XMeye"), ("netsurveillance", "XMeye"),
               ("cp plus", "CP Plus"), ("uniview", "Uniview"), ("tp-link", "TP-Link"), ("ezviz", "EZVIZ"),
               ("godrej", "Godrej"), ("honeywell", "Honeywell"))
