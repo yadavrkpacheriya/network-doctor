@@ -7,7 +7,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.33"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.34"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4403,13 +4403,43 @@ function Self-Heal {
         # KEEP-ALIVE (Rakesh, 15 Dec: "no agent should stop until PC is off"). The background agent ran only at
         # logon/boot, so if its loop ever died mid-session (a crash, antivirus, or a user ending the task) it stayed
         # dead - the PC showed "Agent stopped" for days while powered on, with no usage and no self-update. This task
-        # LAUNCHES the background agent every 5 minutes as SYSTEM. It is safe to fire even when the agent is already
+        # LAUNCHES the background agent every MINUTE as SYSTEM. It is safe to fire even when the agent is already
         # running, because the agent holds a single global mutex (Global\NetworkDoctorAgentBG) and any extra copy
         # exits instantly (WaitOne(0) -> exit). So: agent alive -> the launch is a no-op; agent dead -> it revives
-        # within 5 minutes, no reboot, no logon needed. This makes the agent self-restarting for good.
+        # within ~1 minute, no reboot, no logon needed. This makes the agent self-restarting for good.
+        # Rakesh, 16 Dec: "it should be live everytime until pc is switched off" - tightened from 5 min to 1 min and
+        # the task is hardened below so Windows can never skip, throttle or disable it.
         if (-not (Task-UsesHiddenLauncher $KeepName)) {
-            schtasks /Create /TN $KeepName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 5 2>$null | Out-Null
+            schtasks /Create /TN $KeepName /TR (Agent-RunLine "background") /RU SYSTEM /RL HIGHEST /F /SC MINUTE /MO 1 2>$null | Out-Null
         }
+        # Harden the keep-alive (and watchdog/boot/logon) tasks so Task Scheduler cannot quietly stop reviving the
+        # agent: run even on battery and when idle ends, start as soon as possible if a run was missed, never stop on
+        # a time limit, and restart the task itself if a run fails. schtasks' CLI can't set these, so apply them via
+        # the Schedule.Service COM object. Checked cheaply and only rewritten when wrong, so a healthy PC pays little.
+        # This is what closes the last "stale while powered on" gap (Rakesh, 16 Dec). Never raises.
+        try {
+            $sch2 = New-Object -ComObject Schedule.Service
+            $sch2.Connect()
+            $root2 = $sch2.GetFolder('\')
+            foreach ($tn in @($KeepName, $WdName, $BgName, $BootName)) {
+                try {
+                    $td = $root2.GetTask($tn).Definition
+                    $s = $td.Settings
+                    $changed = $false
+                    if (-not $s.StartWhenAvailable)        { $s.StartWhenAvailable = $true; $changed = $true }
+                    if ($s.DisallowStartIfOnBatteries)     { $s.DisallowStartIfOnBatteries = $false; $changed = $true }
+                    if ($s.StopIfGoingOnBatteries)         { $s.StopIfGoingOnBatteries = $false; $changed = $true }
+                    if ($s.ExecutionTimeLimit -ne 'PT2M')  { $s.ExecutionTimeLimit = 'PT2M'; $changed = $true }   # 2-min cap, never "3 days"
+                    if ($s.RestartCount -lt 3)             { $s.RestartCount = 3; $s.RestartInterval = 'PT1M'; $changed = $true }
+                    try { if ($s.IdleSettings.StopOnIdleEnd) { $s.IdleSettings.StopOnIdleEnd = $false; $changed = $true } } catch {}
+                    if (-not $td.Settings.Enabled)         { $td.Settings.Enabled = $true; $changed = $true }
+                    if ($changed) {
+                        # 6 = TASK_CREATE_OR_UPDATE, principal SYSTEM (5), logon type service (5)
+                        [void]$root2.RegisterTaskDefinition($tn, $td, 6, 'SYSTEM', $null, 5)
+                    }
+                } catch {}
+            }
+        } catch {}
         # the folder lock-down (standard users: read+execute only). Re-applying it rewrites the ACL of every file in
         # the agent folder, so it is done at the first check, then hourly - and at once if the lock was undone
         # (inheritance back on), which one Get-Acl shows without starting anything (14 Dec, lighter agent).

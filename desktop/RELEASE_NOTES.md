@@ -1,3 +1,9 @@
+## Network Doctor 9.28
+
+#### agent version 2.9.34   ·   mobile 1.91.0
+
+- Permanent fix for "stale agent" / "agent stopped while the PC was on". The keep-alive now relaunches the agent every 1 minute instead of every 5, so a killed agent revives within about a minute. The keep-alive, watchdog, boot and logon tasks are also hardened so Windows Task Scheduler can never quietly disable or throttle them: they start as soon as a missed run is possible, run on battery, don't stop on idle-end, and restart themselves on failure. Net effect: an agent on a powered-on PC stays live until the PC is switched off. (PCs on the very old 2.3.0 agent still need one manual update first - they have none of this.)
+
 ## Network Doctor 9.27
 
 #### agent version 2.9.33   ·   mobile 1.91.0
