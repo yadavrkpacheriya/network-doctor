@@ -1,3 +1,9 @@
+## Network Doctor 9.40
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- A search box on the Home tab. Type what you want - "screenshot", "compliance", "backup", "firewall", "wake", "login attempts" - and matching menus appear as clickable chips; click one (or press Enter for the first) to jump straight there, instead of hunting through the tabs. Covers every page and the DPDP tools.
+
 ## Network Doctor 9.39
 
 #### agent version 2.9.39   ·   mobile 1.93.0

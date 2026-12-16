@@ -31,7 +31,12 @@ class HomeTab:
         b = self.body
         self.var_head = tk.StringVar(value="")
         tk.Label(b, text="Your network", font=(FONT, 18, "bold"), bg=BG, fg=INK).pack(anchor="w")
-        tk.Label(b, textvariable=self.var_head, font=(FONT, 10), bg=BG, fg=MUTE).pack(anchor="w", pady=(0, 10))
+        tk.Label(b, textvariable=self.var_head, font=(FONT, 10), bg=BG, fg=MUTE).pack(anchor="w", pady=(0, 6))
+
+        # SEARCH: type what you want (e.g. "screenshot", "compliance", "backup") and jump straight to it, instead of
+        # hunting through the menus (Rakesh, 16 Dec: "add a search at home where I can write screenshot and open that
+        # menu directly"). Matches against each feature's keywords; the first few matches show as clickable chips.
+        self._build_search(b)
 
         # A banner that only appears when some problem recurs and the app can't fix it - one click packages the
         # whole thing (issue + history + code) for Claude. No hunting through tabs.
@@ -141,6 +146,124 @@ class HomeTab:
         try:
             self.app.tools.show(key)
         except Exception:
+            pass
+
+    # ---- Home search: type a word, jump to the menu ----
+    def _search_index(self):
+        """Every place the search can jump to: (label, keywords, action). Action is either a tab key (string, opened
+        with show_tab) or a callable. Rakesh, 16 Dec: find things fast instead of hunting menus."""
+        app = self.app
+
+        def tab(k):
+            return k
+        return [
+            ("Day timeline & screenshots", "screenshot screenshots shots photo screen capture timeline productivity activity what they did", self._open_screenshots),
+            ("Compliance (DPDP)", "compliance dpdp audit replace upgrade safeguard breach register law legal secure", tab("compliance")),
+            ("All devices", "devices list all scan network ip mac", tab("devices")),
+            ("Inventory", "inventory asset register excel export serial model ram", tab("inventory")),
+            ("Computers", "computers pcs laptops live agent fix", tab("livepcs")),
+            ("Cameras & NVR/DVR", "camera cctv nvr dvr recorder video", tab("cameras")),
+            ("Alerts & Fix all", "alerts fix problems issues needs attention", tab("alerts")),
+            ("Root cause", "root cause why reason diagnose", tab("rca")),
+            ("Health checks", "health check status", tab("checks")),
+            ("Usage / who uses internet", "usage internet data websites apps productivity per person who", tab("usage")),
+            ("Live monitor", "monitor live bandwidth traffic graph", tab("monitor")),
+            ("Bandwidth plan", "bandwidth plan speed priority backup", tab("bwplan")),
+            ("Slow website?", "slow website latency sheets gmail", tab("slow")),
+            ("Network map", "map topology diagram layout", tab("map")),
+            ("Login sweep", "login sweep password camera credentials", tab("sweep")),
+            ("Guests", "guest guests phone block unblock visitor", tab("guests")),
+            ("IP-MAC binding", "fixed ip binding reserve dhcp static", tab("binding")),
+            ("Network guard (firewall)", "firewall guard block dns private mac rogue", tab("t_guard")),
+            ("Website firewall", "block website site youtube games adult filter", tab("t_website")),
+            ("Login attempts", "login attempts attack brute force security who", tab("t_login")),
+            ("Passkey prompts", "passkey password prompt hello", tab("t_passkey")),
+            ("Critical devices watch", "watch critical device down monitor", tab("t_watch")),
+            ("SNMP switches", "snmp switch port managed", tab("t_switch")),
+            ("Port scanner", "port scan open ports", tab("t_ports")),
+            ("MAC lookup", "mac lookup vendor address find", tab("t_mac")),
+            ("Wake-on-LAN", "wake wol turn on power", tab("t_wol")),
+            ("Remote access (VPN)", "remote vpn tailscale outside tunnel access", tab("t_remote")),
+            ("Speed test", "speed test internet mbps line", tab("t_speed")),
+            ("DNS test", "dns test resolve lookup", tab("t_dns")),
+            ("Wi-Fi analyzer", "wifi wireless channel analyzer signal", tab("t_wifi")),
+            ("Config backup & diff", "backup config router diff restore", tab("t_backup")),
+            ("Setup", "setup settings router login update pro activate", tab("setup")),
+            ("What is missing", "missing npcap install ready requirements", tab("t_ready")),
+            ("DPDP compliance check (per PC)", "dpdp per pc check replace upgrade", self._open_dpdp_check),
+            ("DPDP dashboard + breach register", "dpdp dashboard breach register records management", self._open_dpdp_dashboard),
+        ]
+
+    def _open_screenshots(self):
+        # On the desktop, screenshots live in the Computers page (click a PC -> its day timeline). Jump to Computers.
+        self.app.show_tab("livepcs")
+
+    def _open_dpdp_check(self):
+        try:
+            self.app._dpdp_check()
+        except Exception:  # noqa: BLE001
+            self.app.show_tab("compliance")
+
+    def _open_dpdp_dashboard(self):
+        try:
+            self.app._dpdp_dashboard()
+        except Exception:  # noqa: BLE001
+            self.app.show_tab("compliance")
+
+    def _build_search(self, parent):
+        row = tk.Frame(parent, bg=BG)
+        row.pack(fill="x", pady=(0, 12))
+        tk.Label(row, text="🔍", bg=BG, font=(FONT, 12)).pack(side="left", padx=(0, 4))
+        self._search_var = tk.StringVar()
+        ent = tk.Entry(row, textvariable=self._search_var, font=(FONT, 11), relief="solid", bd=1)
+        ent.pack(side="left", fill="x", expand=True, ipady=4)
+        ent.insert(0, "")
+        # placeholder behaviour
+        self._search_ph = "Search a menu…  try: screenshot, compliance, backup, firewall"
+        ph = tk.Label(row, text="", bg=BG)  # not used; keep simple
+        ph.pack_forget()
+        self._search_results = tk.Frame(parent, bg=BG)
+        self._search_results.pack(fill="x", pady=(0, 10))
+        self._search_var.trace_add("write", lambda *_a: self._do_search())
+        # show a hint line under the box
+        self._search_hint = tk.Label(parent, text=self._search_ph, bg=BG, fg=MUTE, font=(FONT, 9))
+        self._search_hint.pack(anchor="w", pady=(0, 6))
+        ent.bind("<Return>", lambda _e: self._search_go_first())
+
+    def _do_search(self):
+        for w in self._search_results.winfo_children():
+            w.destroy()
+        q = (self._search_var.get() or "").strip().lower()
+        if not q:
+            self._search_hint.configure(text=self._search_ph)
+            return
+        hits = []
+        for label, keywords, action in self._search_index():
+            hay = (label + " " + keywords).lower()
+            if all(part in hay for part in q.split()):
+                hits.append((label, action))
+        self._search_hint.configure(text=("%d match(es)" % len(hits)) if hits else "No menu matches that - try another word")
+        self._search_last_hits = hits
+        for label, action in hits[:8]:
+            chip = tk.Button(self._search_results, text=label, font=(FONT, 10), bg="#e8eefc", fg=ACCENT,
+                             relief="flat", padx=12, pady=5, cursor="hand2",
+                             command=lambda a=action: self._search_open(a))
+            chip.pack(side="left", padx=4, pady=2)
+
+    def _search_go_first(self):
+        hits = getattr(self, "_search_last_hits", [])
+        if hits:
+            self._search_open(hits[0][1])
+
+    def _search_open(self, action):
+        try:
+            if callable(action):
+                action()
+            else:
+                self.app.show_tab(action)
+            # clear the box after jumping
+            self._search_var.set("")
+        except Exception:  # noqa: BLE001
             pass
 
     def _refresh_threats(self):
