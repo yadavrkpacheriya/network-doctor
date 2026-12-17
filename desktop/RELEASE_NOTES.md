@@ -1,3 +1,9 @@
+## Network Doctor 9.67
+
+#### agent version 2.9.45   ·   mobile 1.94.0
+
+- **The repeating "photolaunch.exe breach" is fixed - it was a false alarm.** photolaunch.exe is part of WPS Office - a legitimate, signed program. It kept getting flagged (56 times on HITESH-STORE) because it calls WPS's own cloud, which the agent didn't recognise, and a "Security clean" could never remove a genuine signed app, so the alert never cleared. Now: a validly-signed program from a real publisher (WPS, Tally, Adobe, Google...) calling its own cloud is no longer scored as a breach - only living-off-the-land tools (rundll32, mshta, powershell, etc.) still score even when signed, so a real abuse can't hide. WPS helpers (photolaunch and friends) are also on the known-safe list. Existing photolaunch alerts will auto-clear within a few minutes and won't come back.
+
 ## Network Doctor 9.66
 
 #### agent version 2.9.44   ·   mobile 1.94.0

@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.44"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.45"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1243,7 +1243,18 @@ function Scan-Rogue {
             $nb = Ptr-Name $c[0]
             if (-not $nb) { $hasUnknownCall = $true; break }
         }
-        if ((Test-Path -LiteralPath $exe) -and -not $hasUnknownCall) {
+        # A genuinely signed program calling its OWN maker's cloud is normal - WPS Office (photolaunch/wpscloudsvr),
+        # Tally, Adobe, Google etc. all reach clouds we don't list, and that is not a breach (Rakesh, 17 Dec:
+        # photolaunch.exe flagged 56 times, never clears - it's WPS Office, signed, legitimate). The real risk from a
+        # signed binary is a LOLBin (rundll32/mshta/regsvr32/certutil/powershell) or a stolen cert abused to call a C2.
+        # So: trust a valid signature and SKIP it even when it calls an unknown address, UNLESS the process is one of
+        # those living-off-the-land tools - those still score so a real abuse can't hide behind "it's signed".
+        $isLolbin = $false
+        foreach ($lb in @("rundll32.exe","mshta.exe","regsvr32.exe","certutil.exe","bitsadmin.exe",
+                          "installutil.exe","msbuild.exe","powershell.exe","pwsh.exe","cmd.exe","wscript.exe","cscript.exe")) {
+            if ($low -like ("*\" + $lb)) { $isLolbin = $true; break }
+        }
+        if ((Test-Path -LiteralPath $exe) -and (-not $isLolbin -or -not $hasUnknownCall)) {
             # Only a signature that is BOTH valid AND from a real publisher is a pass; self-signed is not (Sig-Status).
             if ((Sig-Status $exe) -eq "trusted") { continue }
         }

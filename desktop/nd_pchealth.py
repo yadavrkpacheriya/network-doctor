@@ -355,6 +355,7 @@ def _is_hosting_ip(text):
 # "a program is hiding - OneDrive/WPS/Tally/Office/Chrome" alerts, all normal apps, burying the 4 real issues).
 _SAFE_PROG_NAMES = (
     "onedrive", "wps", "wpscloudsvr", "wpscenter", "ksomisc", "et.exe", "wpp.exe", "wps.exe",
+    "photolaunch", "wpsoffice", "ksolaunch", "kxescore", "pdfpro", "wpsnotifycenter",   # WPS Office helpers (Rakesh, 17 Dec)
     "tally", "tallyupdate", "tallygateserver",
     "winword", "excel", "powerpnt", "outlook", "msaccess", "onenote", "officeclicktorun", "clicktorun",
     "ms-teams", "teams", "msedge", "msedgewebview2", "chrome", "firefox", "brave", "iexplore",
