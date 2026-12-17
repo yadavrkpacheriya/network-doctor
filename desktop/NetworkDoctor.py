@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.62"
+VERSION = "9.63"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2218,10 +2218,10 @@ class App(tk.Tk):
         a.pack(fill="both", expand=True, pady=(0, 0))
         self.livepcs_tv = make_tree(
             a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
-                "agent", "live", "shot", "alerts", "dpdp", "state"),
+                "agent", "live", "shot", "alerts", "dpdp", "state", "fix"),
             ("IP", "CPU %", "RAM free", "RAM", "Disk free", "Disk", "Disk health", "Ethernet",
-             "Agent", "Live", "Shot", "Alerts", "DPDP", "State"),
-            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 48, 58, 86, 120), first=("PC", 150), sr=True)
+             "Agent", "Live", "Shot", "Alerts", "DPDP", "State", "Fix"),
+            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 48, 58, 86, 120, 90), first=("PC", 150), sr=True)
         # Distinct bands so the eye never confuses the four states (Rakesh, 17 Dec: "critical, stale and OK look the
         # same colour"): critical = clear red, warning = amber, stale/not-reporting = a solid blue-grey with muted
         # grey text (plainly "this is dimmed/asleep", not an OK white row and not a red problem), contained = indigo.
@@ -2234,8 +2234,23 @@ class App(tk.Tk):
         self.livepcs_tv.tag_configure("renamed", background="#efe6ff", foreground="#5b21b6")
         # single click on a row opens that PC's full window (its name is the obvious thing to click); Enter does too
         def _click_open(e):
-            if self.livepcs_tv.identify_row(e.y):      # only when a real row was clicked, not the header/empty space
-                self.after(1, self._livepcs_open_window)
+            row = self.livepcs_tv.identify_row(e.y)
+            if not row:                               # header / empty space
+                return
+            # Clicking the "⚡ Fix" cell fixes JUST that PC through the agent, instead of opening its window (Rakesh,
+            # 17 Dec: a Fixer button on each PC so I fix them one by one). Any other cell opens the PC's full window.
+            try:
+                col = self.livepcs_tv.identify_column(e.x)      # "#N" - the Fix column is the last one, #15
+                if col == "#15" and (self.livepcs_tv.set(row, "fix") or "").strip().startswith("⚡"):
+                    from tkinter import messagebox
+                    if messagebox.askyesno(APP, "Fix %s now?\n\nNetwork Doctor will tell this PC's agent to free "
+                                           "CPU/RAM, clean and check the disk, repair slow/hang and run a security "
+                                           "clean - whatever it needs. Safe; nothing destructive." % row):
+                        self._livepcs_fix_one(row, "fix-all", "Fix everything")
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+            self.after(1, self._livepcs_open_window)
         self.livepcs_tv.bind("<ButtonRelease-1>", _click_open)
         self.livepcs_tv.bind("<Return>", self._livepcs_open_window)
         self.livepcs_tv.bind("<Button-3>", self._livepcs_right_click)
@@ -2401,6 +2416,11 @@ class App(tk.Tk):
                 return (str(v) + "%") if v not in ("", None) else "-"
             def gb(v):
                 return ("%g GB" % v) if v not in ("", None) else "-"
+            def _pctnum(v):
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    return 0.0
             agent = r.get("agent", "") or "?"
             if r.get("agent_old"):
                 agent += " (old)"
@@ -2426,10 +2446,19 @@ class App(tk.Tk):
             label = r["pc"]
             if rename:
                 label = "%s  (was %s - right-click)" % (r["pc"], rename.get("old", ""))
+            # Per-PC Fix cell (Rakesh, 17 Dec): show "⚡ Fix" only when the agent can actually DO something about this
+            # PC right now - it must be REPORTING (a stale/off PC can't be fixed from here) and have a real problem the
+            # agent fixes (a warning/critical finding, or heavy CPU/RAM/disk it can clear). Click the cell to run it on
+            # that one PC. Quarantined / renamed rows show "-" (those are decisions, handled by right-click).
+            fixable = (not r.get("stale") and not r.get("contained") and not rename
+                       and (r.get("worst") in ("warning", "critical")
+                            or _pctnum(r.get("cpu")) >= 85 or _pctnum(r.get("ram")) >= 90
+                            or _pctnum(r.get("disk")) >= 90))
+            fixcell = "⚡ Fix" if fixable else "-"
             tv.insert("", "end", iid=r["pc"], text=label,
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), dh,
-                              r.get("eth") or "-", agent, fresh, shot, alerts, dpdp, state),
+                              r.get("eth") or "-", agent, fresh, shot, alerts, dpdp, state, fixcell),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
@@ -2871,6 +2900,11 @@ class App(tk.Tk):
         row_stale = (self._livepcs_rows or {}).get(pc) or {}
         tag_label = ("Rename / edit details here (this PC is stale - it can't report its new name)..."
                      if row_stale.get("stale") else "Edit details (Tag: name, user, owner, dept)...")
+        # Fixer AI on just this PC (Rakesh, 17 Dec) - only when it's reporting; a stale/off PC can't be fixed from here.
+        if not row_stale.get("stale"):
+            menu.add_command(label="⚡  Fixer AI - fix this PC now (free CPU/RAM, disk, slow, security)",
+                             command=lambda p=pc: self._livepcs_fix_one(p, "fix-all", "Fix everything"))
+            menu.add_separator()
         menu.add_command(label="🖥  Remote desktop - connect to this PC now",
                          command=lambda p=pc: self.open_remote_desktop(p))
         menu.add_separator()

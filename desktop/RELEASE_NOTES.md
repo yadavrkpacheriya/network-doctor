@@ -1,3 +1,9 @@
+## Network Doctor 9.63
+
+#### agent version 2.9.43   ·   mobile 1.94.0
+
+- **A "Fix" button on every computer row.** The Computer list now has a last column that shows **⚡ Fix** on any PC that is reporting and has something the agent can actually fix (a warning/critical finding, or heavy CPU/RAM/disk). Click it to run the full fix on just that one PC - free CPU/RAM, clean & check the disk, repair slow/hang, security clean - so you fix PCs one by one without opening each. A stale/off or quarantined PC shows "-" (can't be fixed from here). The same action is in the right-click menu too. For alerts, keep using **Fix all** on the Alerts list.
+
 ## Network Doctor 9.62
 
 #### agent version 2.9.43   ·   mobile 1.94.0
