@@ -175,8 +175,8 @@ def page_header(parent, title, colour=ACCENT, subtitle=""):
     row.pack(fill="x")
     tk.Frame(row, bg=colour, width=5).pack(side="left", fill="y")
     box = tk.Frame(row, bg=CARD)
-    box.pack(side="left", fill="x", expand=True, padx=(10, 0), pady=(7, 7))
-    tk.Label(box, text=title, bg=CARD, fg=INK, font=(FAMILY, 13, "bold"), anchor="w").pack(fill="x")
+    box.pack(side="left", fill="x", expand=True, padx=(10, 0), pady=(3, 3))   # compact header (Rakesh, 17 Dec)
+    tk.Label(box, text=title, bg=CARD, fg=INK, font=(FAMILY, 12, "bold"), anchor="w").pack(fill="x")
     if subtitle:
         tk.Label(box, text=subtitle, bg=CARD, fg=MUTED, font=(FAMILY, 9), anchor="w").pack(fill="x")
     tk.Frame(wrap, bg=LINE, height=1).pack(fill="x")

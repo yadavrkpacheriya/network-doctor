@@ -1,3 +1,9 @@
+## Network Doctor 9.52
+
+#### agent version 2.9.41   ·   mobile 1.94.0
+
+- More room for your lists. The scan toolbar, progress bar and summary now show only on the Home page; every other tab (Computers, Cameras, Compliance, etc.) gets that whole strip back for its own data. The menu and submenu bars and the page titles are more compact, and the empty band between the menu and the list is gone - the important lists now fill the screen.
+
 ## Network Doctor 9.51
 
 #### agent version 2.9.41   ·   mobile 1.94.0

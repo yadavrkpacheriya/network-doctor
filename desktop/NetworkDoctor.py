@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.51"
+VERSION = "9.52"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -817,6 +817,7 @@ class App(tk.Tk):
         # instead of controls floating on grey (Rakesh, 30 Nov: "make the app look more better").
         head = tk.Frame(self, bg=nd_theme.CARD, highlightthickness=0)
         head.pack(fill="x")
+        self._head = head        # the scan toolbar + progress + summary band; shown on Home only (Rakesh, 17 Dec)
         tk.Frame(head, bg=nd_theme.LINE, height=1).pack(fill="x", side="bottom")
         top = ttk.Frame(head, padding=(12, 10, 12, 6), style="Card.TFrame")
         top.pack(fill="x")
@@ -1896,6 +1897,19 @@ class App(tk.Tk):
 
     def _tab_changed(self, _=None):
         cur = self.nav.current()
+        # Scan toolbar + progress + summary band shows ONLY on Home; every other tab gets that whole strip back for
+        # its own data (Rakesh, 17 Dec: "i don't need to see scan status from everywhere; other tabs can use full
+        # tab"). The scan still runs in the background and its status is on Home.
+        try:
+            head = getattr(self, "_head", None)
+            if head is not None:
+                if cur == "home":
+                    if not head.winfo_ismapped():
+                        head.pack(fill="x", before=self.nav.modebar)
+                elif head.winfo_ismapped():
+                    head.pack_forget()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if cur == "livepcs":
                 # the 30-s refresh pauses while the page is hidden: catch up at once when it comes back

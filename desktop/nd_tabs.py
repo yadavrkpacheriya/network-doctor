@@ -3674,7 +3674,8 @@ class SectionNav:
         self.simple = bool(simple)   # Store copy: hide advanced IT tabs (pages still built, just not in the menu)
         self.fam = TH.FAMILY
         modebar = tk.Frame(master, bg=TH.PANEL)
-        modebar.pack(fill="x", padx=12, pady=(4, 0))
+        self.modebar = modebar   # the app packs the scan band before this when on Home (Rakesh, 17 Dec)
+        modebar.pack(fill="x", padx=12, pady=(2, 0))
         tk.Label(modebar, text="Mode", bg=TH.PANEL, fg=TH.MUTED, font=(self.fam, 9)).pack(side="left")
         self._mode_var = tk.StringVar(value=mode or "auto")
         ttk.OptionMenu(modebar, self._mode_var, (mode or "auto"), "auto", "online", "offline",
@@ -3697,7 +3698,7 @@ class SectionNav:
         self.sub.pack(fill="x", padx=12)
         tk.Frame(master, height=1, bg=TH.LINE).pack(fill="x", padx=12)
         self.body = ttk.Frame(master)
-        self.body.pack(fill="both", expand=True, padx=12, pady=(8, 8))
+        self.body.pack(fill="both", expand=True, padx=12, pady=(2, 6))   # compact: lists get the space (Rakesh, 17 Dec)
         self.pages, self.labels, self.sec_btn, self.sub_btn = {}, {}, {}, {}
         self.sub_mark = {}
         self.sec_of, self.last = {}, {}
@@ -3711,7 +3712,7 @@ class SectionNav:
                     self.sec_of[p] = key
                 continue
             b = tk.Label(self.top, text=title, font=(self.fam, 10), fg=TH.TEXT, bg=TH.PANEL,
-                         padx=11, pady=7, cursor="hand2")
+                         padx=10, pady=4, cursor="hand2")
             b.bind("<Button-1>", lambda e, k=key: self.select_section(k))
             b.bind("<Enter>", lambda e, k=key: self._hover(k, True))
             b.bind("<Leave>", lambda e, k=key: self._hover(k, False))
@@ -3884,7 +3885,7 @@ class SectionNav:
             for p, _t in self.visible_subs(sec):
                 cell = tk.Frame(self.sub, bg=TH.PANEL)
                 b = tk.Label(cell, text=self.labels[p], font=(self.fam, 10), bg=TH.PANEL, fg=TH.MUTED,
-                             padx=12, pady=6, cursor="hand2")
+                             padx=11, pady=3, cursor="hand2")
                 b.pack(fill="x")
                 mark = tk.Frame(cell, height=3, bg=TH.PANEL)          # the underline of the open page
                 mark.pack(fill="x")
