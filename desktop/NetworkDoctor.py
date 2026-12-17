@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.55"
+VERSION = "9.56"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2077,6 +2077,7 @@ class App(tk.Tk):
         # everything else (less frequent) in a compact menu
         mb = ttk.Menubutton(bar.frame, text="More  ▾")
         mm = tk.Menu(mb, tearoff=0)
+        mm.add_command(label="Loop rescue (network very slow / internet dropped)...", command=self.loop_rescue)
         mm.add_command(label="Update agents only", command=self._livepcs_update_all)
         mm.add_command(label="Fix stale / old-agent PCs (one-click command)...", command=self._stale_fix_command)
         mm.add_command(label="Back up all PCs now", command=self._backup_all)
@@ -7461,6 +7462,111 @@ class App(tk.Tk):
             messagebox.showinfo(APP, "No router login is saved.\n\nSetup > Router login (user + password), or copy "
                                      "the commands and paste them in WinBox > New Terminal.")
         return c
+
+    def loop_rescue(self):
+        """LOOP RESCUE (Rakesh, 17 Dec): when a switching loop floods the LAN, this PC's internet dies and the app
+        can freeze - exactly when you need to fix it. This runs ENTIRELY off the UI thread, connects to the router
+        with a short timeout and several retries (a tiny API call squeezes through a flooded link), finds the looping
+        port, and offers to block it in one click. So you can kill the loop even in the middle of the storm."""
+        import tkinter as tk
+        from tkinter import ttk
+        w = tk.Toplevel(self)
+        w.title("Loop rescue - fix a flood even when the network is choked")
+        w.geometry("640x420")
+        ttk.Label(w, text="Use this when the office network has gone very slow / your internet dropped and the app "
+                          "feels stuck - it's usually a looped cable flooding the network. This talks to the router "
+                          "with short, repeated tries so it works even during the flood, finds the port causing it, "
+                          "and lets you block that one port in a click (reversible).",
+                  wraplength=600, justify="left").pack(anchor="w", padx=12, pady=8)
+        status = tk.StringVar(value="")
+        ttk.Label(w, textvariable=status, foreground="#5b21b6").pack(anchor="w", padx=12)
+        box = nd_tabs.UI["text_box"](w)
+        box.configure(font=("Consolas", 10))
+        state = {"found": []}
+
+        def _say(s):
+            self.q.put(("call", lambda: status.set(s)))
+
+        def _fill(findings):
+            def do():
+                box.configure(state="normal")
+                box.delete("1.0", "end")
+                if not findings:
+                    box.insert("end", "  No loop or broadcast flood found on the router right now.\n", "ok")
+                for f in findings:
+                    box.insert("end", "  " + f["title"] + "\n", "crit")
+                    for e in f.get("evidence", []):
+                        box.insert("end", "      " + e + "\n", "mute")
+                    if f.get("port"):
+                        box.insert("end", "      culprit port: %s\n" % f["port"], "warn")
+                box.configure(state="disabled")
+            self.q.put(("call", do))
+
+        def work():
+            import nd_routeros as RO
+            import nd_lanhealth as LH
+            _say("Reaching the router through the flood (short, repeated tries)...")
+            try:
+                c = RO.rescue_connect(self._settings(), self.gw)
+            except Exception as e:  # noqa: BLE001
+                _say("Could not reach the router: %s" % e)
+                return
+            _say("Connected. Checking for a loop / flood...")
+            try:
+                findings = [f for f in LH.diagnose(c) if f.get("action") == "block_port"]
+            except Exception as e:  # noqa: BLE001
+                _say("Check failed: %s" % e)
+                return
+            state["found"] = findings
+            _fill(findings)
+            _say("Done." if findings else "No loop/flood right now - if the office is slow for another reason, run "
+                 "the full LAN check.")
+
+        def block():
+            findings = state.get("found") or []
+            if not findings:
+                from tkinter import messagebox
+                messagebox.showinfo(APP, "Run the check first (or nothing to block).", parent=w)
+                return
+            f = findings[0]
+            port = f.get("port", "")
+            from tkinter import messagebox
+            if port and not messagebox.askyesno(APP, "Block (disable) port '%s' on the router now to stop the loop? "
+                                                      "Reversible - re-enable it after you pull the duplicate cable."
+                                                      % port, parent=w):
+                return
+
+            def bw():
+                import nd_routeros as RO
+                import nd_lanhealth as LH
+                try:
+                    c = RO.rescue_connect(self._settings(), self.gw)
+                    ok, msg = LH.apply_fix(c, "block_port", port=port)
+                except Exception as e:  # noqa: BLE001
+                    ok, msg = False, str(e)
+                self.q.put(("call", lambda: status.set(msg)))
+                self._health_log("Loop rescue", "warning" if ok else "info", msg)
+            threading.Thread(target=bw, daemon=True).start()
+
+        def protect():
+            def pw():
+                import nd_routeros as RO
+                import nd_lanhealth as LH
+                try:
+                    c = RO.rescue_connect(self._settings(), self.gw)
+                    ok, msg = LH.apply_fix(c, "loop_protect")
+                except Exception as e:  # noqa: BLE001
+                    ok, msg = False, str(e)
+                self.q.put(("call", lambda: status.set(msg)))
+            threading.Thread(target=pw, daemon=True).start()
+
+        bar = ttk.Frame(w)
+        bar.pack(fill="x", padx=12, pady=8)
+        ttk.Button(bar, text="Find the loop now", style="Big.TButton",
+                   command=lambda: threading.Thread(target=work, daemon=True).start()).pack(side="left")
+        ttk.Button(bar, text="Block the culprit port", command=block).pack(side="left", padx=6)
+        ttk.Button(bar, text="Turn on loop protection (no port disabled)", command=protect).pack(side="left")
+        threading.Thread(target=work, daemon=True).start()
 
     def router_apply(self, script, what, done=None, detail=""):
         """Runs a RouterOS script on the router in the background; reports the result. `detail` is shown only in

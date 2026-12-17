@@ -625,10 +625,29 @@ class RouterOS:
         raise RosError("the command gave no output in 15 seconds")
 
 
-def from_settings(st, gw=None):
-    """A RouterOS client from the saved Setup values, or None when no login is saved."""
+def from_settings(st, gw=None, timeout=8):
+    """A RouterOS client from the saved Setup values, or None when no login is saved. `timeout` is lowered for the
+    loop-rescue path (Rakesh, 17 Dec: during a loop the link is flooded, so use a short timeout and retry)."""
     r = (st or {}).get("router_api") or {}
     if not r.get("user"):
         return None
     return RouterOS(clean_host(r.get("host")) or gw, r["user"], unprotect(r.get("pw", "")),
-                    int(r.get("port") or 0) or None, bool(r.get("ssl")))
+                    int(r.get("port") or 0) or None, bool(r.get("ssl")), timeout=timeout)
+
+
+def rescue_connect(st, gw=None, tries=6, timeout=3):
+    """Connect to the router even on a FLOODED link (a loop storm drops most packets, but a tiny API call can still
+    get through on a retry). Short timeout, several quick tries. Returns a connected RouterOS or raises RosError.
+    Meant to run OFF the UI thread so the app never freezes during a loop."""
+    import time as _t
+    last = None
+    for _ in range(max(1, tries)):
+        c = from_settings(st, gw, timeout=timeout)
+        if not c:
+            raise RosError("no router login saved")
+        try:
+            return c.connect()      # returns self, connected
+        except RosError as e:
+            last = e
+            _t.sleep(0.6)
+    raise last or RosError("router not reachable")

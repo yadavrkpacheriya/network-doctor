@@ -1,3 +1,9 @@
+## Network Doctor 9.56
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- New **Loop rescue** (search "loop rescue", or Computers > More): the fix for when a looped cable floods the office, your own internet drops, and the app feels stuck. It talks to the router with short, repeated tries so it gets through even while the link is flooded, finds the exact looping port, and lets you block that one port - or turn on loop protection - in a click. It runs completely in the background, so the window stays responsive during the storm.
+
 ## Network Doctor 9.55
 
 #### agent version 2.9.42   ·   mobile 1.94.0

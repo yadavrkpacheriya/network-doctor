@@ -243,6 +243,8 @@ class HomeTab:
             ("Bandwidth plan", "bandwidth plan speed priority backup", tab("bwplan")),
             ("Slow website?", "slow website latency sheets gmail", tab("slow")),
             ("Network map", "map topology diagram layout", tab("map")),
+            ("Loop rescue (network very slow / internet dropped)", "loop rescue flood storm network slow internet down frozen stuck fix loop broadcast block port offline",
+             lambda: self.app.loop_rescue()),
             ("Login sweep", "login sweep password camera credentials", tab("sweep")),
             ("Guests", "guest guests phone block unblock visitor", tab("guests")),
             ("IP-MAC binding (fixed / free IPs)", "fixed ip binding reserve dhcp static free ip available ip spare ip unused ip next free ip ip pool range assign address", tab("binding")),
