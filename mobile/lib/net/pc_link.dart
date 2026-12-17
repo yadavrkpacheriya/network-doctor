@@ -298,6 +298,13 @@ class PcLink {
 
   static Future<void> _cacheState(PairedPc pc, Map<String, dynamic> data) async {
     try {
+      // Adopt the PC's CURRENT remote address whenever we reached it on the LAN, so the saved address never goes
+      // stale after a tunnel-URL change and the phone still connects from outside (Rakesh, 17 Dec). Only when we
+      // are NOT already going through the remote address (i.e. we're on the LAN) and the PC actually sent one.
+      final adv = (data['remote'] ?? '').toString().trim();
+      if (adv.isNotEmpty && adv != pc.remote && !PcLink.viaRemote.contains(pc.host)) {
+        await setRemote(pc, adv);
+      }
       // remember the standby agent IP so we can fail over to it when the main PC goes offline
       final sb = (data['standby'] ?? '').toString();
       if (sb.isNotEmpty) {

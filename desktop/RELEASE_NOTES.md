@@ -1,3 +1,9 @@
+## Network Doctor 9.76
+
+#### agent version 2.9.47   ·   mobile 1.95.0
+
+- **Phone now keeps working from outside the office after a restart.** The remote (internet) address a phone uses can change when the PC's tunnel restarts, which left the phone able to connect on office Wi-Fi but not from outside (Rakesh, 17 Dec). The PC now tells the phone its current remote address every time they talk on the LAN, and the phone adopts it automatically - so being on Wi-Fi once refreshes outside access. (Remote access still needs Pro ON and at least one user added in Setup > Users & sign-in; without a user the PC refuses outside connections by design.)
+
 ## Network Doctor 9.75
 
 #### agent version 2.9.47   ·   mobile 1.94.0

@@ -236,8 +236,13 @@ class ShareServer:
                 return self._send(h, 403, {"error": "remote access is off on this PC"})
         try:
             if path == "/api/hello" and method == "GET":
+                # Include the PC's CURRENT remote address so a phone on the LAN refreshes it and keeps working from
+                # outside even after the tunnel URL changed on a restart (Rakesh, 17 Dec: remote works on Wi-Fi, not
+                # outside - the saved address had gone stale). remote_enabled tells the phone if remote is actually on.
                 return self._send(h, 200, {"app": "network-doctor", "name": socket.gethostname(),
-                                           "version": self.version, "api": API_VERSION})
+                                           "version": self.version, "api": API_VERSION,
+                                           "remote": getattr(self, "remote_addr", "") or "",
+                                           "remote_on": bool(getattr(self, "remote_enabled", False))})
             if path == "/api/pair" and method == "POST":
                 if not self.pairing_enabled:
                     return self._send(h, 403, {"error": "the phone link is switched off on the PC"})
@@ -282,6 +287,10 @@ class ShareServer:
                     snap = self.snapshot_fn()
                     snap["api"] = API_VERSION
                     self._cache = (now, snap)
+                # Advertise the PC's current remote address in every state reply, so a phone on the LAN keeps its saved
+                # remote address current and still reaches the PC from outside after a tunnel-URL change (Rakesh, 17 Dec).
+                snap["remote"] = getattr(self, "remote_addr", "") or ""
+                snap["remote_on"] = bool(getattr(self, "remote_enabled", False))
                 return self._send(h, 200, snap)
             if path == "/api/threat-news" and method == "GET":
                 res = self.command_fn("threat_news", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})

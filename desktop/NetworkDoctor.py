@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.75"
+VERSION = "9.76"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13312,6 +13312,7 @@ class App(tk.Tk):
                                         auth=getattr(self, "accounts", None), agent_fn=self._agent_drop,
                                         want_fn=self._agent_want_token, rd=self.rd)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
+            self.share.remote_addr = (self._settings().get("remote_addr") or "").strip()   # phone refreshes this on LAN
             self._save_settings()
             if not self.share.start():
                 if on:
@@ -14411,6 +14412,11 @@ class App(tk.Tk):
                             addr = "http://%s:%d" % (pub, port)
                             self._settings()["remote_addr"] = addr      # phone adopts this as its remote hint
                             self._save_settings()
+                            try:
+                                if getattr(self, "share", None):
+                                    self.share.remote_addr = addr       # so /api/hello hands the new address to phones
+                            except Exception:  # noqa: BLE001
+                                pass
                             self._rhint = None                          # clear the cache so the hint updates now
                         # widen the Windows Firewall rule to accept the connection coming from the INTERNET (the
                         # port-forward delivers it from an internet source, which the local-subnet rule would drop)
