@@ -560,3 +560,22 @@ def test_read_user_events_parses_and_filters(tmp_path):
     # per-PC filter
     hr = E.read_user_events(str(tmp_path), pc="hr", now=now)
     assert {x["pc"] for x in hr} == {"HR"}
+
+
+def test_shot_status_pc_name(tmp_path):
+    """shot_status must attribute shots AND screennames to the right PC, even a hyphenated name, and must NOT invent
+    a phantom 'PC-202612' from the month suffix (Rakesh, 17 Dec: screenshots/history blank for everyone)."""
+    priv = os.path.join(str(tmp_path), "private")
+    os.makedirs(priv)
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(os.path.join(priv, "shot-RAHUL-ACCOUNTS-20261217-120000.jpg"), "wb") as fh:
+        fh.write(b"J" * 40)
+    with open(os.path.join(priv, "screennames-RAHUL-ACCOUNTS-202612.csv"), "w") as fh:
+        fh.write("time,app,title\n%s,chrome,Google\n" % now)
+    rows = E.shot_status(str(tmp_path))
+    pcs = {r["pc"] for r in rows}
+    assert "RAHUL-ACCOUNTS" in pcs
+    assert "RAHUL-ACCOUNTS-202612" not in pcs          # no phantom PC from the month suffix
+    r = next(r for r in rows if r["pc"] == "RAHUL-ACCOUNTS")
+    assert r["shots"] == 1
+    assert r["rows"] >= 1                               # screennames counted on the SAME PC

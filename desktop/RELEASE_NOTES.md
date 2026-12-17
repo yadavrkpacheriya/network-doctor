@@ -1,3 +1,10 @@
+## Network Doctor 9.57
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- Screenshots and browser history now attach to the right PC. A parsing bug was filing each PC's screenshot/screen-name records under a made-up name built from the month (e.g. "RAHUL-ACCOUNTS-202612"), so the real PC looked like it had none - that's why the pictures and website history were blank. Fixed, including for PC names that contain a hyphen.
+- The Alerts list now hides the "all clear / nothing needed" and repeat-noise rows: it shows only the issues that actually need you, so the list is short and real.
+
 ## Network Doctor 9.56
 
 #### agent version 2.9.42   ·   mobile 1.94.0

@@ -2599,6 +2599,16 @@ class AlertsTab:
                 v = self._verdict_of(x)
                 if show == "Real issues only" and v == "likely_false":
                     continue
+                # Also drop the "all clear / nothing needed / noted" noise from the REAL list: an informational note
+                # or a routine-housekeeping item is not something that needs you (Rakesh, 17 Dec: list still full of
+                # 'all clear'/'Noted' rows). Keep only warning/critical findings that aren't just an acknowledged note.
+                if show == "Real issues only":
+                    sev = (x.get("sev") or "").lower()
+                    txt = (x.get("text") or "").lower()
+                    if sev not in ("warning", "critical"):
+                        continue
+                    if "all clear" in txt or "no action needed" in txt or "nothing needed" in txt:
+                        continue
                 if show == "Likely false alarms" and v != "likely_false":
                     continue
             elif show == "Open alerts" and x.get("status") not in AL.NEEDS_ATTENTION \

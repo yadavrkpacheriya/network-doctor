@@ -90,7 +90,9 @@ def shot_status(folder, now=None):
                 except ValueError:
                     pass
                 continue
-            m = _re.match(r"screennames-(.+?)\.csv$", low)
+            # strip the trailing -YYYYMM month so 'screennames-TESTPC-202612.csv' -> PC 'TESTPC' (not 'TESTPC-202612').
+            # A PC name itself can contain '-' (RAHUL-ACCOUNTS), so only the final 6-digit month group is removed.
+            m = _re.match(r"screennames-(.+?)(?:-\d{6})?\.csv$", low)
             if m:
                 pc = m.group(1).upper()
                 g = by.setdefault(pc, {"pc": pc, "shots": 0, "rows": 0, "newest": 0})
