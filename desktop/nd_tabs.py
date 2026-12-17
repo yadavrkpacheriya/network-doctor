@@ -2565,7 +2565,42 @@ class AlertsTab:
                                   background=TH.tint(c, 0.92 if p == 1 else 0.96) if p <= 2 else TH.CARD)
         self.tv.tag_configure("fixed", foreground=TH.MUTED, background=TH.CARD)
         self.tv.bind("<Double-1>", lambda e: self.troubleshoot())
+        # Right-click any alert to act on it WITHOUT opening a page (Rakesh, 17 Dec: "need action showing but no option
+        # after it so I don't have to open the page each time"). Every button along the bottom is here too.
+        self.tv.bind("<Button-3>", self._row_menu)
         self.rows = {}
+
+    def _row_menu(self, e):
+        row = self.tv.identify_row(e.y)
+        if row:
+            if row not in self.tv.selection():
+                self.tv.selection_set(row)
+        if not self.tv.selection():
+            return
+        m = tk.Menu(self.tv, tearoff=0)
+        m.add_command(label="Fix this now", command=self._fix_selected_now)
+        m.add_command(label="Troubleshoot...", command=self.troubleshoot)
+        m.add_separator()
+        m.add_command(label="Quarantine the PC (cut its internet)", command=lambda: self.act_selected("quarantine"))
+        m.add_command(label="Clean / repair the PC", command=lambda: self.act_selected("clean"))
+        m.add_command(label="Whitelist (it's safe - stop alerting)", command=lambda: self.act_selected("whitelist"))
+        m.add_separator()
+        m.add_command(label="Mark fixed / remove from list", command=lambda: self.mark("fixed"))
+        m.add_command(label="Re-open", command=lambda: self.mark("open"))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _fix_selected_now(self):
+        """Apply the safe auto-fix (or quarantine a real breach) for the selected alert(s), in place - the same thing
+        'Fix all' does, but just for what's picked, so a 'Needs action' row is actionable without opening its page."""
+        alerts = self._selected_alerts()
+        if not alerts:
+            messagebox.showinfo(APP, "Pick one or more alerts first.")
+            return
+        self.app.fix_alerts_now(alerts)
+        self.refresh()
 
     def names(self):
         return {d.get("ip"): (d.get("tag") or {}).get("name") or d.get("name") or "" for d in self.app.devices}

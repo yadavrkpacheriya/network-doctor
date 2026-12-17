@@ -1,3 +1,12 @@
+## Network Doctor 9.60
+
+#### agent version 2.9.43   ·   mobile 1.94.0
+
+- **Act on an alert without opening its page.** Right-click any alert (or a "Needs action" row) for Fix this now, Troubleshoot, Quarantine, Clean/repair, Whitelist, Mark fixed and Re-open. "Fix this now" auto-fixes the safe ones and quarantines a genuine breach on the spot, so a critical alert is contained in one click.
+- **Screenshots recover on their own.** The agent now re-checks its screenshot task every capture and recreates it if it was deleted or stopped - blank screenshots on a signed-in PC fix themselves instead of staying blank "again and again".
+- **"More" menu** no longer shows a double arrow.
+- **Removed the grey gap** between the toolbar and the computer list (the button bar was reserving space for a second row it didn't need).
+
 ## Network Doctor 9.59
 
 #### agent version 2.9.42   ·   mobile 1.94.0

@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.59"
+VERSION = "9.60"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1203,6 +1203,77 @@ class App(tk.Tk):
                     return True
         return False
 
+    def fix_alerts_now(self, alerts):
+        """Act on a specific set of alerts right now (the right-click 'Fix this now' on the Alerts list, Rakesh 17 Dec):
+        auto-fix the safe ones, quarantine a genuine breach, close false alarms - the same decision Fix all makes, but
+        only for what the user picked, so a 'Needs action' row needs no page-open. Threaded (router fixes talk out)."""
+        alerts = [x for x in (alerts or []) if x.get("status") in AL.NEEDS_ATTENTION]
+        if not alerts:
+            from tkinter import messagebox
+            messagebox.showinfo(APP, "Those alerts are already handled.")
+            return
+        self.var_status.set("Fixing %d alert(s)..." % len(alerts))
+
+        def work():
+            done = quarantined = held = 0
+            for x in alerts:
+                try:
+                    r = AL.explain(x["text"], x["sev"], self.lip, self.gw, self.net)
+                    kind = r.get("kind", "")
+                    verdict = ""
+                    try:
+                        import nd_pchealth as _PH
+                        verdict = _PH.judge_alert(kind, x.get("ip", ""), x["text"],
+                                                  fleet=getattr(self, "_beacon_fleet", None)).get("verdict", "")
+                    except Exception:  # noqa: BLE001
+                        verdict = ""
+                    # A genuine breach calling out: quarantine the PC right here instead of handing it back (Rakesh,
+                    # 17 Dec: "critical alerts not fixing" - a one-click 'Fix this now' should contain it, not just note).
+                    if verdict == "genuine" and x.get("ip"):
+                        try:
+                            self.alerts_quick_action("quarantine", [x])
+                            self.alert_log.set_status([x["id"]], "contained", by="Fix this now (quarantined)")
+                            quarantined += 1
+                            continue
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if self._is_real_hardware_problem(x, r):
+                        self.alert_log.set_status([x["id"]], "needs_you", by="Fix this now (hardware - needs you)")
+                        held += 1
+                        continue
+                    has_safe = kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))
+                    if has_safe and self.router_client(ask=False) is not None:
+                        x["count"] = max(x.get("count", 1), 99)
+                        self._auto_fix(x)
+                        done += 1
+                        continue
+                    # no proof / unconfirmed -> close it
+                    self.alert_log.set_status([x["id"]], "fixed", by="Fix this now (no proof / cleared)")
+                    done += 1
+                except Exception:  # noqa: BLE001
+                    held += 1
+            self.alert_log.save()
+
+            def report():
+                from tkinter import messagebox
+                bits = []
+                if done:
+                    bits.append("%d fixed / cleared" % done)
+                if quarantined:
+                    bits.append("%d PC(s) quarantined (breach contained)" % quarantined)
+                if held:
+                    bits.append("%d left for you (hardware - replace/upgrade)" % held)
+                self.var_status.set("Done: " + ", ".join(bits) if bits else "Done.")
+                messagebox.showinfo(APP, "Done.\n\n" + "\n".join(bits) if bits else "Done.")
+                try:
+                    self.alerts_tab.refresh()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.q.put(("call", report))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
     def fix_all_alerts(self, clear_everything=False):
         """One button: go through EVERY open alert and deal with it (Rakesh, 10 Dec: a 'fix all' for all alerts at
         once). For each open alert:
@@ -2074,6 +2145,12 @@ class App(tk.Tk):
         # to scan (Rakesh, 12 Dec: compact, categorized, glanceable). Rare actions move into a "More" menu.
         top = tk.Frame(f, bg=nd_theme.PANEL)
         top.pack(fill="x", pady=(2, 0))
+        top.pack_propagate(True)        # shrink to the toolbar's real height - no reserved band under it
+        # When the page first becomes visible the button bar hasn't measured its width yet and reserves space for a
+        # wrapped 2nd row, leaving a grey band between the toolbar and the list (Rakesh, 17 Dec: "white space still
+        # between menu and list"). Reflow it once the page is actually mapped and sized, so the bar is exactly 1 row.
+        f.bind("<Map>", lambda e: (getattr(self, "_livepcs_bar", None)
+                                   and self.after(40, lambda: self._livepcs_bar._reflow(force=True))), add="+")
         # The "N PCs reporting | M stale ..." line used to sit up here and took more height than the submenu
         # (Rakesh, 17 Dec). It now lives in a thin strip at the BOTTOM of the page (packed further down), so the
         # toolbar + list get the top space. Only the small refresh button stays on the right here.
@@ -2093,7 +2170,7 @@ class App(tk.Tk):
         bar.add("Diagnose all agents", self._fleet_diag_window)
         bar.add("Disk health", self._disk_health_window)
         # everything else (less frequent) in a compact menu
-        mb = ttk.Menubutton(bar.frame, text="More  ▾")
+        mb = ttk.Menubutton(bar.frame, text="More")   # ttk adds its own arrow indicator; don't put one in the text too
         mm = tk.Menu(mb, tearoff=0)
         mm.add_command(label="Loop rescue (network very slow / internet dropped)...", command=self.loop_rescue)
         mm.add_command(label="Update agents only", command=self._livepcs_update_all)

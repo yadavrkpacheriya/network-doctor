@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.42"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.43"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2273,7 +2273,13 @@ function Flush-Private {
 $ShotName = "NetworkDoctor Screen"
 $script:ShotTaskOk = $false
 function Ensure-ShotTask {
-    if ($script:ShotTaskOk) { return }
+    # Re-verify the task STILL EXISTS even after we once registered it: if the user (or a cleanup tool) deletes the
+    # scheduled task, blank screenshots followed forever because this used to return early on a stale "ok" flag
+    # (Rakesh, 17 Dec: "no screenshot ... again and again"). Now a quick existence check re-registers it when gone.
+    if ($script:ShotTaskOk) {
+        try { if (Get-ScheduledTask -TaskName $ShotName -ErrorAction SilentlyContinue) { return } } catch { return }
+        $script:ShotTaskOk = $false   # it vanished - fall through and recreate it
+    }
     try {
         Ensure-HiddenLauncher
         $grp = (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")).Translate([System.Security.Principal.NTAccount]).Value
