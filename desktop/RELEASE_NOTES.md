@@ -1,3 +1,9 @@
+## Network Doctor 9.74
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **Compliance list finally shows the PCs (real root cause found).** The per-PC list under the cards was blank because the code called .pack() on a table that was already grid-placed - that raised an error mid-build and left the list empty while the cards still showed counts. Removed that one call; clicking "Must replace" / "Need a fix" / "Fully compliant" now lists the PCs as it should.
+
 ## Network Doctor 9.73
 
 #### agent version 2.9.46   ·   mobile 1.94.0

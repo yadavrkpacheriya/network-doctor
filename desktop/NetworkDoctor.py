@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.73"
+VERSION = "9.74"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1917,7 +1917,9 @@ class App(tk.Tk):
         self._compliance_pctv.tag_configure("UPGRADE", background="#ffedd5", foreground="#9a3412")
         self._compliance_pctv.tag_configure("FIX", background="#fef3c7")
         self._compliance_pctv.tag_configure("OK", background="#e9f9ef", foreground="#047857")
-        self._compliance_pctv.pack(fill="both", expand=True, padx=12)
+        # NOTE: make_tree already places the tree inside its own frame with grid AND packs that frame. Do NOT call
+        # .pack() on the tree here - it is grid-managed, so packing it raises and can leave the list unmapped (blank
+        # with a count on the card). That was the real reason the compliance list showed nothing (Rakesh, 17 Dec).
         # double-click a PC row -> open its full window
         self._compliance_pctv.bind("<Double-1>", self._compliance_open_pc)
         self._compliance_show(None)     # fill with all PCs
