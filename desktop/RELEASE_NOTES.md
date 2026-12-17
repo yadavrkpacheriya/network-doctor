@@ -1,3 +1,9 @@
+## Network Doctor 9.41
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- A phone is no longer mistaken for a router. A device whose network-card maker is a phone brand (Google, Apple, Samsung, Xiaomi, OnePlus, etc.) is now filed as a phone even if a management-style port (TR-069 / 7547) looks open - that port alone was wrongly tagging phones as "Network equipment - router management port". Real networking gear is unaffected: a MikroTik/Winbox API port (8291/8728) or a UPnP router type still keeps a device as network equipment, which a phone never exposes.
+
 ## Network Doctor 9.40
 
 #### agent version 2.9.39   ·   mobile 1.93.0

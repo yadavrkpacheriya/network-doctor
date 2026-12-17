@@ -1240,6 +1240,20 @@ def categorize(d, gw):
         return CAT_PC, "; ".join(why) or "computer-style name"
     if "internetgatewaydevice" in uptxt or "wandevice" in uptxt:
         return CAT_NET, "UPnP router (" + (up.get("modelName") or up.get("manufacturer") or "gateway") + ")"
+    # A PHONE whose network-card maker is a phone brand (Google/Apple/Samsung/Xiaomi...) is a phone even if a
+    # management-ish port looks open. Rakesh, 17 Dec: his Pixel (Google MAC E8:D5:2B) was filed as "Network
+    # equipment - router management port" only because TR-069 (7547) appeared open. TR-069 by itself is NOT proof of
+    # a router - a phone can briefly answer on it, and a VPN/tether/management profile can too. So a phone-brand MAC
+    # (or a phone-style host name) outranks the TR-069/management-port guess. It does NOT outrank a real router's
+    # own API ports (MikroTik 8291/8728) or a UPnP router type, which a phone never exposes - those were already
+    # settled just above, or are kept below. Apple's 62078 still names an Apple device.
+    phone_vendor = _has(v, V_PHONE) or bool(re.search(PHONE_NAMES, name))
+    router_api = bool(p & {8291, 8728})           # MikroTik Winbox / API - real networking gear, never a phone
+    if phone_vendor and not router_api:
+        if 62078 in p:
+            return CAT_PHONE, "Apple device port"
+        return CAT_PHONE, ("phone brand (" + (d["vendor"] or "known phone maker") + ")"
+                           + ("; a management port is open but the maker is a phone brand" if 7547 in p else ""))
     if p & {8291, 8728, 7547} or (_has(v, V_NET) and not d["random"]):
         return CAT_NET, "router management port" if p & {8291, 8728, 7547} else "network-equipment brand"
     if 62078 in p or _has(v, V_PHONE) or re.search(PHONE_NAMES, name):

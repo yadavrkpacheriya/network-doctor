@@ -107,3 +107,37 @@ class DropRelocatedGhosts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhoneVsRouter(unittest.TestCase):
+    """A phone must not be filed as a router just because a management port (TR-069 7547) looks open.
+    Real case (17 Dec): Rakesh's Pixel (Google MAC) showed as 'Network equipment - router management port'."""
+
+    def cat(self, **kw):
+        return core.categorize(dev(**kw), "192.168.0.1")
+
+    def test_google_phone_with_tr069_is_a_phone(self):
+        c, why = self.cat(ports=(7547,), vendor="Google, Inc.")
+        self.assertEqual(c, core.CAT_PHONE)
+
+    def test_apple_phone_with_tr069_is_a_phone(self):
+        c, why = self.cat(ports=(7547, 443), vendor="Apple, Inc.")
+        self.assertEqual(c, core.CAT_PHONE)
+
+    def test_samsung_phone_plain_is_a_phone(self):
+        c, why = self.cat(ports=(), vendor="Samsung Electronics")
+        self.assertEqual(c, core.CAT_PHONE)
+
+    def test_real_mikrotik_router_still_a_router(self):
+        # MikroTik API/Winbox ports (8291/8728) are real networking gear - a phone never exposes these
+        c, why = self.cat(ports=(8291, 8728), vendor="MikroTik")
+        self.assertEqual(c, core.CAT_NET)
+
+    def test_tplink_router_still_network_equipment(self):
+        c, why = self.cat(ports=(7547,), vendor="TP-LINK Technologies")
+        self.assertEqual(c, core.CAT_NET)
+
+    def test_phone_vendor_does_not_override_mikrotik_api(self):
+        # defensive: even if a vendor string somehow matched a phone brand, a MikroTik API port keeps it network gear
+        c, why = self.cat(ports=(8291,), vendor="Google, Inc.")
+        self.assertEqual(c, core.CAT_NET)
