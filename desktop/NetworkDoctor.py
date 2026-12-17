@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.67"
+VERSION = "9.68"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2035,7 +2035,13 @@ class App(tk.Tk):
             if head is not None:
                 if cur == "home":
                     if not head.winfo_ismapped():
-                        head.pack(fill="x", before=self.nav.modebar)
+                        # _head is a child of the window, packed at the very top (before the nav). Re-show it there;
+                        # packing 'before' a widget inside the nav is a different parent and fails, so use the nav
+                        # frame itself as the anchor (Rakesh, 17 Dec).
+                        try:
+                            head.pack(fill="x", before=self.nav)
+                        except Exception:  # noqa: BLE001
+                            head.pack(fill="x")
                 elif head.winfo_ismapped():
                     head.pack_forget()
         except Exception:  # noqa: BLE001

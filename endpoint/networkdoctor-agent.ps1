@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.45"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.46"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1946,12 +1946,20 @@ public static extern long sqlite3_column_int64(System.IntPtr stmt, int col);
 public static extern int sqlite3_finalize(System.IntPtr stmt);
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
 public static extern int sqlite3_close(System.IntPtr db);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
+public static extern int sqlite3_exec(System.IntPtr db, string sql, System.IntPtr cb, System.IntPtr arg, System.IntPtr err);
 "@ -ErrorAction Stop
         }
     } catch { return @() }
     $db = [System.IntPtr]::Zero
     if ([ND.Sq]::sqlite3_open($Db, [ref]$db) -ne 0) { return @() }
     try {
+        # Merge the copied write-ahead log into the main DB first. Chrome runs in WAL mode and the day's visits (the
+        # Google Sheets pages the user had open all day) live ONLY in History-wal until Chrome checkpoints - a plain
+        # copy+open read the stale main file and returned 0 rows (Rakesh, 17 Dec: "no visits in last 7 days" while the
+        # timeline clearly shows all-day browsing). A checkpoint folds the WAL in so those visits become visible.
+        [void][ND.Sq]::sqlite3_exec($db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);",
+                                    [System.IntPtr]::Zero, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
         $sql = "SELECT url,title,visit_count,last_visit_time FROM urls WHERE last_visit_time>=$CutoffUs ORDER BY last_visit_time DESC LIMIT $Max"
         $stmt = [System.IntPtr]::Zero
         if ([ND.Sq]::sqlite3_prepare_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -ne 0) { return @() }

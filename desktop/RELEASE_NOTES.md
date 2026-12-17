@@ -1,3 +1,10 @@
+## Network Doctor 9.68
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **Browser history now really captures today's visits.** The diagnostic added last build confirmed the cause: the agent read the History DB but found "no visits in the last 7 days" even when the PC browsed all day, because Chrome keeps the day's visits in a write-ahead log that hadn't been merged into the copied database. The agent now checkpoints (merges) that log before reading, so same-day Google Sheets / web visits show up.
+- Hardened the scan band so returning to Home always re-shows it correctly.
+
 ## Network Doctor 9.67
 
 #### agent version 2.9.45   ·   mobile 1.94.0
