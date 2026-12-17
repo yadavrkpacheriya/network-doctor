@@ -1,3 +1,10 @@
+## Network Doctor 9.65
+
+#### agent version 2.9.44   ·   mobile 1.94.0
+
+- **Compliance list no longer looks blank.** Clicking a card (Need a fix / Must replace / Fully compliant) now always fills the list below, and if there is genuinely nothing to show it says why ("press Refresh", "no PC has this verdict") instead of an empty panel. The list is also tolerant of the report shape so a mismatch can't silently blank it.
+- **Blank browser-history now explains itself.** When a PC's history is empty, the message now says the actual reason the agent reports (no browser profile, file was locked, or no visits in the last 7 days) instead of a generic line.
+
 ## Network Doctor 9.64
 
 #### agent version 2.9.44   ·   mobile 1.94.0

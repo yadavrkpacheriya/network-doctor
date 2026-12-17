@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.64"
+VERSION = "9.65"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -198,6 +198,25 @@ def _wire_search(tv):
         tv._all_rows = [i for i in tv._all_rows if i not in ids]
 
     tv.insert, tv.delete = _insert, _delete
+
+
+def _hist_blank_msg(me):
+    """Why a PC's browser history is blank, from the agent's own diagnostic (agent 2.9.44+). Turns a bare 'nothing
+    here' into a concrete cause so a fleet-wide blank is debuggable (Rakesh, 17 Dec)."""
+    d = (me or {}).get("hist_diag") or {}
+    if not d:
+        return ("No browsing history yet - update this PC's agent to 2.9.44+ (right-click the PC > Update agent), "
+                "then it reports Chrome/Edge history on the next cycle.")
+    prof, copied, rows, fail = (d.get("profiles", 0), d.get("copied", 0), d.get("rows", 0), d.get("copyfail", 0))
+    if prof == 0:
+        return "No Chrome/Edge/Brave profile found on this PC (no supported browser installed, or no one signed in yet)."
+    if copied == 0 and fail:
+        return ("Found %d browser profile(s) but couldn't read the History file (browser had it locked). It retries "
+                "every cycle - this usually clears on its own." % prof)
+    if rows == 0:
+        return ("Found %d profile(s) and read the History DB, but no visits in the last 7 days. If the user browses "
+                "in a different browser or in private/incognito, it won't appear." % prof)
+    return "No browsing history in the window yet - it fills in on the next agent cycle."
 
 
 def make_tree(parent, cols, heads, widths, first, height=None, selectmode="browse", search=False, sr=False):
@@ -1921,15 +1940,37 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         order = {"REPLACE": 0, "UPGRADE": 1, "FIX": 2, "OK": 3}
-        rows = sorted(getattr(self, "_compliance_assess", []),
-                      key=lambda it: (order.get(it[1].get("verdict"), 4), it[0]))
+        src = getattr(self, "_compliance_assess", []) or []
+        # Be tolerant of either shape: a list of (host, assess) pairs, or of assess dicts carrying their own name.
+        norm = []
+        for it in src:
+            if isinstance(it, (list, tuple)) and len(it) == 2:
+                host, a = it
+            elif isinstance(it, dict):
+                a = it
+                host = it.get("pc") or it.get("host") or it.get("hostname") or ""
+            else:
+                continue
+            if isinstance(a, dict):
+                norm.append((host, a))
+        rows = sorted(norm, key=lambda it: (order.get(it[1].get("verdict"), 4), it[0]))
+        shown = 0
         for host, a in rows:
             vd = a.get("verdict", "")
             if verdict and vd != verdict:
                 continue
             reason = "; ".join(a.get("fixes", [])) or ("Compliant - no action needed" if vd == "OK" else "")
             tv.insert("", "end", text=host, tags=(vd,),
-                      values=(vd, a.get("os_text", ""), a.get("cpu_win11_text", ""), reason[:200]))
+                      values=(vd, a.get("os_text", "") or a.get("os", ""),
+                              a.get("cpu_win11_text", "") or a.get("win11", ""), reason[:200]))
+            shown += 1
+        if shown == 0:
+            # Never leave a blank panel: say why there's nothing to list (Rakesh, 17 Dec: card has a number but the
+            # list is blank). If the whole source is empty, the reports haven't loaded; press Refresh.
+            msg = ("No PC reports loaded yet - press Refresh above." if not norm
+                   else "No PC currently has this verdict." if verdict
+                   else "No PCs to show.")
+            tv.insert("", "end", text="", values=("", "", "", msg))
 
     def _compliance_open_pc(self, _event=None):
         """Double-click a PC in the compliance list -> open its full details window (same as the Computers page)."""
@@ -4239,8 +4280,7 @@ class App(tk.Tk):
             for (d, b), v in dom.most_common(200):
                 ts.insert("", "end", values=(d, b, v))
             if not dom:
-                ts.insert("", "end", values=("No website history collected yet - the agent reports it from the PC's "
-                                             "browser once it has run there.", "", ""))
+                ts.insert("", "end", values=(_hist_blank_msg(me), "", ""))
             ts.pack(fill="both", expand=True)
             # --- Full history timeline (URLs + times) ---
             ft = ttk.Frame(nb); nb.add(ft, text="Full history (URLs + time)")
@@ -4250,8 +4290,7 @@ class App(tk.Tk):
             for h in sorted(hist, key=lambda x: x.get("last", ""), reverse=True)[:500]:
                 tt.insert("", "end", values=(h.get("last", ""), h.get("user", ""), h.get("title", ""), h.get("url", "")))
             if not hist:
-                tt.insert("", "end", values=("", "", "No browsing history collected yet",
-                                             "The agent reports it from the PC's browser once it has run there."))
+                tt.insert("", "end", values=("", "", "No browsing history collected yet", _hist_blank_msg(me)))
             tt.pack(fill="both", expand=True)
             # --- Day timeline (productivity): idle vs working, per-app run-time, screenshots ---
             fd = ttk.Frame(nb); nb.add(fd, text="Day timeline (productivity)")

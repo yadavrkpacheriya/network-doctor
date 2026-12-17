@@ -1964,6 +1964,9 @@ function Get-BrowserHistory {
     # The live History file is locked, so we COPY it first and read the copy. Light: last $Days days, capped.
     param([int]$Days = 7, [int]$Max = 500)
     $out = New-Object System.Collections.ArrayList
+    # Diagnostic so a still-blank PC says WHY instead of us guessing (Rakesh, 17 Dec: blank on ALL PCs). Counts how
+    # many browser profiles were found, how many History DBs copied, and how many rows read. Shown in the app.
+    $script:HistDiag = @{ profiles = 0; copied = 0; rows = 0; copyfail = 0 }
     $epoch = [datetime]"1601-01-01"
     # Chrome stores last_visit_time as microseconds since 1601 in UTC - compute the cutoff in UTC too, so an IST
     # (+5:30) clock doesn't shift the window and drop recent rows (Rakesh, 17 Dec).
@@ -1983,6 +1986,7 @@ function Get-BrowserHistory {
                                  Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" })) {
                 $hist = Join-Path $prof.FullName "History"
                 if (-not (Test-Path $hist)) { continue }
+                $script:HistDiag.profiles++
                 $tmp = Join-Path $env:TEMP ("ndh_" + [guid]::NewGuid().ToString("N") + ".db")
                 try {
                     # Copy the History DB *and its WAL/SHM siblings*. Chrome keeps the DB in WAL mode, so today's
@@ -1993,11 +1997,13 @@ function Get-BrowserHistory {
                     Copy-FileShared $hist $tmp
                     if (Test-Path ($hist + "-wal")) { Copy-FileShared ($hist + "-wal") ($tmp + "-wal") }
                     if (Test-Path ($hist + "-shm")) { Copy-FileShared ($hist + "-shm") ($tmp + "-shm") }
-                    if (-not (Test-Path $tmp)) { continue }
+                    if (-not (Test-Path $tmp)) { $script:HistDiag.copyfail++; continue }
+                    $script:HistDiag.copied++
                     foreach ($r in (Read-ChromeHistory $tmp $cutoffUs ([int]($Max/2)))) {
+                        $script:HistDiag.rows++
                         [void]$out.Add([pscustomobject]@{ user=$uname; browser=$b.n; url=$r.url; title=$r.title; visits=$r.visits; last=$r.last })
                     }
-                } catch {} finally {
+                } catch { $script:HistDiag.copyfail++ } finally {
                     Remove-Item $tmp -Force -ErrorAction SilentlyContinue
                     Remove-Item ($tmp + "-wal") -Force -ErrorAction SilentlyContinue
                     Remove-Item ($tmp + "-shm") -Force -ErrorAction SilentlyContinue
@@ -2045,6 +2051,7 @@ function Write-UsageData {
             version  = $AgentVersion
             apps     = @(Get-AppUsage 40)
             history  = @($hist | Select-Object -First 500)
+            hist_diag = $script:HistDiag   # profiles found / DBs copied / rows read / copy failures (Rakesh, 17 Dec)
         }
         $json = $data | ConvertTo-Json -Depth 5 -Compress
         $name = "usage-" + $pc + ".json"
