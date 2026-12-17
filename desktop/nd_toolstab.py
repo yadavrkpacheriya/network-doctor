@@ -2362,19 +2362,45 @@ class ToolsTab:
                           + (f" - {len(ext)} from OUTSIDE your network" if ext else ""),
                           "warn" if ext else "mute"))
             lines.append(("", "mute"))
+            # Plain words for HOW the login was attempted, so Rakesh can tell at a glance whether it is someone at
+            # the keyboard, a remote-desktop (RDP) attempt, a network/share login, or Network Doctor's own agent -
+            # not just a count (Rakesh, 17 Dec: "not giving proper details - who, remote or physical or network").
+            def how_words(logon, scope):
+                lg = (logon or "").lower()
+                if "rdp" in lg or lg == "10":
+                    return "REMOTE desktop (RDP) - someone connecting in"
+                if "network" in lg or lg == "3":
+                    return "over the NETWORK (a share / network login)"
+                if "console" in lg or lg == "2":
+                    return "PHYSICALLY at the keyboard of this PC"
+                if "service" in lg or lg in ("4", "5"):
+                    return "a background service / scheduled task on the PC"
+                if "unlock" in lg or lg == "7":
+                    return "unlocking the screen at the PC"
+                return "logon type " + (logon or "?")
+
             for g in rows:
                 kind = "warn" if g["scope"] == "external" else "ok" if g["scope"] == "internal" else "mute"
-                tag = {"external": "[OUTSIDE/internet]", "internal": "[inside network]",
-                       "local": "[this PC]"}[g["scope"]]
-                lines.append((f"{tag}  {g['fails']} tries  account '{g['account']}' on {g['pc']}", kind))
-                extra = ""
+                tag = {"external": "[OUTSIDE / internet]", "internal": "[inside your network]",
+                       "local": "[at this PC]"}[g["scope"]]
+                lines.append((f"{tag}  {g['fails']} failed tries  for account '{g['account']}'  on {g['pc']}", kind))
+                # who + how, spelled out
                 src = g.get("source") or ""
+                who = g.get("who") or ""
+                lines.append((f"       How: {how_words(g.get('logon'), g['scope'])}", "mute"))
+                lines.append((f"       From: {src or 'this PC'}  ({who})", "mute"))
+                # for an outside IP, add ISP / country / data-centre details (and tell it apart from the app itself)
                 m = re.search(r"(\d+\.\d+\.\d+\.\d+)", src)
-                if lookup and m:
-                    v = IP.describe(m.group(1), ctx, do_lookup=True)
-                    if v["code"] == "outside" and v.get("details"):
-                        extra = "  ->  " + v["summary"]
-                lines.append((f"       from {src} ({g['who']}), {g['logon']}, last {g['last']}{extra}", "mute"))
+                if m:
+                    v = IP.describe(m.group(1), ctx, do_lookup=lookup)
+                    if v["code"] in ("this_pc", "gateway", "own_wan"):
+                        lines.append(("       This is " + v["label"] + " - NOT an attacker.", "ok"))
+                    elif v["code"] == "outside":
+                        lines.append(("       " + (v["summary"] if lookup else
+                                      "Outside the network - click 'Look up outside IPs' for who owns this IP."),
+                                      "warn"))
+                lines.append((f"       Last seen: {g['last']}", "mute"))
+                lines.append(("", "mute"))
 
         if not lines:
             show([("No failed logins recorded yet. Router attacks appear here once the router sends its log (Setup > "

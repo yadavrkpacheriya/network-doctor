@@ -1,3 +1,9 @@
+## Network Doctor 9.48
+
+#### agent version 2.9.40   ·   mobile 1.93.0
+
+- When someone is guessing a PC's password, the Login attempts page now spells out **who and how** for each attempt, not just a count: whether it's someone **physically at the keyboard**, a **remote desktop (RDP)** attempt, a **network / share** login, or a background service - plus the exact source (device name or IP). An outside IP is looked up (ISP, country, data-centre) and anything that is actually your own PC, router or Network Doctor is labelled as such, so you can tell a real attacker from the app or a normal user straight away.
+
 ## Network Doctor 9.47
 
 #### agent version 2.9.40   ·   mobile 1.93.0
