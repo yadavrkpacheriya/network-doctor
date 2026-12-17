@@ -230,6 +230,8 @@ class HomeTab:
             ("Printers", "printer printers print scanner mfp", lambda: self.app.open_inventory_filtered("printer")),
             ("Biometric / attendance", "biometric attendance fingerprint access device punch", lambda: self.app.open_inventory_filtered("biometric")),
             ("Computers", "computers pcs laptops live agent fix", tab("livepcs")),
+            ("Remote desktop (view / control a PC)", "remote desktop control anydesk ultraviewer teamviewer screen share take over view pc keyboard mouse",
+             lambda: self.app.open_remote_desktop()),
             ("Cameras & NVR/DVR", "camera cctv nvr dvr recorder video", tab("cameras")),
             ("Alerts & Fix all", "alerts fix problems issues needs attention", tab("alerts")),
             ("Root cause", "root cause why reason diagnose", tab("rca")),

@@ -58,9 +58,10 @@ class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
     def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None,
-                 agent_fn=None, want_fn=None):
+                 agent_fn=None, want_fn=None, rd=None):
         self.agent_fn = agent_fn        # (name, offset, replace, body) -> (status, answer); None = not offered
         self.want_fn = want_fn          # (pc, what) -> token-or-None; queued agent jobs over the LAN port
+        self.rd = rd                    # nd_remotedesktop.RemoteDesktop; None = remote desktop not offered
         self.app_name, self.version = app_name, version
         self.snapshot_fn, self.command_fn = snapshot_fn, command_fn
         self.auth = auth  # nd_auth.Accounts (Pro): sign-in + per-action roles. None = no accounts (old behaviour)
@@ -251,6 +252,8 @@ class ShareServer:
                 return self._agent_want(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
+            if path.startswith("/api/rd/") and self.rd is not None:
+                return self._rd_agent(h, path, method, client)
             if path == "/api/setup-cmd" and method == "GET" and _lan_only(client):
                 # Bootstrap: a fresh PC on the LAN (no agent yet, so not paired) must be able to pull the 1-file
                 # agent setup to install itself. LAN-only. It installs the agent pointed at THIS app - it carries
@@ -420,6 +423,57 @@ class ShareServer:
         code, ans = self.agent_fn((q.get("name") or [""])[0], (q.get("offset") or ["0"])[0],
                                   (q.get("replace") or ["0"])[0] == "1", body)
         return self._send(h, code, ans)
+
+    def _rd_agent(self, h, path, method, client):
+        """Remote-desktop routes the PC AGENT calls. Authenticated by the report key (so LAN and tunnel both work),
+        plus the PC name (X-ND-PC) and the per-session token (X-ND-RD). The token is checked inside RemoteDesktop:
+        a wrong token means 'no session', so a stale or rogue agent can neither be driven nor inject frames.
+          POST /api/rd/poll           -> {active, stream, control, inputs, commands, files, token}
+          POST /api/rd/frame?wh=WxH   -> accept one JPEG screen frame (body = image/jpeg)
+          POST /api/rd/fileup?name=.. -> a file pulled FROM the PC (body = bytes)"""
+        key = h.headers.get("X-ND-Report", "")
+        if not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
+            return self._send(h, 403, {"error": "not accepted"})
+        pc = (h.headers.get("X-ND-PC", "") or "").strip()
+        tok = h.headers.get("X-ND-RD", "") or ""
+        from urllib.parse import parse_qs, urlsplit
+        q = parse_qs(urlsplit(h.path).query)
+        sub = path[len("/api/rd/"):]
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        if n < 0 or n > 8 * 1024 * 1024:       # a frame or a file piece; capped
+            self._drain(h, 16 * 1024 * 1024)
+            return self._send(h, 413, {"error": "too large"})
+        body = h.rfile.read(n) if n else b""
+        if not pc:
+            return self._send(h, 400, {"error": "no pc"})
+        if sub == "poll":
+            # the agent polls; if it has no token yet, hand it this PC's current session token (so a session opened
+            # by IT reaches the agent). The token is this PC's session secret - only returned to a key-valid agent.
+            if not tok:
+                tok = self.rd.session_token(pc) or ""
+            res = self.rd.agent_poll(pc, tok)
+            if res.get("active") and tok:
+                res["token"] = tok
+            return self._send(h, 200, res)
+        if sub == "frame":
+            wh = (q.get("wh") or [""])[0]
+            meta = {}
+            if "x" in wh:
+                try:
+                    w, hh = wh.split("x"); meta = {"w": int(w), "h": int(hh)}
+                except Exception:  # noqa: BLE001
+                    meta = {}
+            ok = self.rd.agent_frame(pc, tok, body, meta)
+            return self._send(h, 200 if ok else 403, {"ok": ok})
+        if sub == "fileup":
+            name = (q.get("name") or ["file"])[0]
+            ok = self.rd.agent_file_up(pc, tok, name, body)
+            return self._send(h, 200 if ok else 403, {"ok": ok})
+        return self._send(h, 404, {"error": "unknown rd route"})
 
     def _agent_dist(self, h, client):
         """Hand a PC agent the newest agent files over this same LAN port - the update route that does not

@@ -7,9 +7,9 @@
 #                       LAN and relaunch - a user-triggered self-update, no IT visit
 # It sends only to the IT PC: its shared folder and (since 1.5.0) the Network Doctor app's own LAN port, for
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
-param([ValidateSet("fix", "background", "recorder", "shot", "update")] [string]$Mode = "fix")
+param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.39"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.40"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -90,6 +90,190 @@ if ($Mode -eq "shot") {
         $bw.Write([int]$hdr.Length); $bw.Write($hdr); $bw.Write([int]$bytes.Length); $bw.Write($bytes); $bw.Flush()
         $pipe.Dispose()
     } catch {}
+    exit
+}
+
+# ================================ REMOTE DESKTOP (-Mode stream) ================================
+# Rakesh, 17 Dec: a built-in remote desktop (view + control + files + commands), like AnyDesk/UltraViewer, through
+# the agent. Like -Mode shot, this MUST run inside the signed-in user's session (session 0 / SYSTEM has no desktop,
+# so a capture there is black and SendInput goes nowhere). The SYSTEM background agent starts this in the user's
+# session through the "NetworkDoctor Screen" scheduled task when the IT PC has opened a remote-desktop session.
+# It polls the IT PC: if a session is active it streams the screen (fast JPEG frames) and, only when the IT PC says
+# control is on (that is gated by the allow-list on the IT side), it performs the queued mouse/keyboard input with
+# Win32 SendInput and shows a visible "IT is viewing/controlling this PC" banner. Everything is authenticated by the
+# normal report key PLUS a per-session token; nothing here can be driven without both. Read-only until control is on.
+if ($Mode -eq "stream") {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    } catch { exit }
+    # --- report URL + key (same source as the rest of the agent) ---
+    $rf = Join-Path $env:ProgramData "NetworkDoctor\report.txt"
+    if (-not (Test-Path -LiteralPath $rf)) { exit }
+    $rl = @(Get-Content -LiteralPath $rf -TotalCount 2)
+    if ($rl.Count -lt 2) { exit }
+    $urls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^https?://[A-Za-z0-9_.\-]+(:\d+)?$' })
+    $pub  = "https://nd.pacheriya.com"
+    if ($pub -and ($urls -notcontains $pub)) { $urls = @($urls) + $pub }
+    $key  = $rl[1].Trim()
+    $pc   = $env:COMPUTERNAME
+    if (-not $urls -or -not $key) { exit }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor `
+            [Net.SecurityProtocolType]::Tls12 -bor ([Net.SecurityProtocolType]3072)
+    } catch {}
+
+    # --- Win32 SendInput for mouse + keyboard control ---
+    if (-not ("Nd.RdInput" -as [type])) {
+        Add-Type -Namespace Nd -Name RdInput -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] p, int cb);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+public struct INPUT { public uint type; public MOUSEKEYBD u; }
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+public struct MOUSEKEYBD {
+  [System.Runtime.InteropServices.FieldOffset(0)] public MOUSEINPUT mi;
+  [System.Runtime.InteropServices.FieldOffset(0)] public KEYBDINPUT ki; }
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public System.IntPtr ex; }
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public System.IntPtr ex; }
+'@ -ErrorAction SilentlyContinue
+    }
+    $SM_CXSCREEN = 0; $SM_CYSCREEN = 1
+    function Send-Mouse($flags, $x, $y, $data) {
+        $sw = [Nd.RdInput]::GetSystemMetrics($SM_CXSCREEN); $sh = [Nd.RdInput]::GetSystemMetrics($SM_CYSCREEN)
+        if ($sw -le 0 -or $sh -le 0) { return }
+        $inp = New-Object Nd.RdInput+INPUT; $inp.type = 0   # INPUT_MOUSE
+        $mi = New-Object Nd.RdInput+MOUSEINPUT
+        if ($x -ge 0) { $mi.dx = [int](($x * 65535) / $sw); $mi.dy = [int](($y * 65535) / $sh); $flags = $flags -bor 0x8000 } # ABSOLUTE
+        $mi.mouseData = [uint32]$data; $mi.dwFlags = [uint32]$flags
+        $inp.u.mi = $mi
+        [void][Nd.RdInput]::SendInput(1, @($inp), [System.Runtime.InteropServices.Marshal]::SizeOf($inp))
+    }
+    function Send-Key($vk, $down) {
+        $inp = New-Object Nd.RdInput+INPUT; $inp.type = 1   # INPUT_KEYBOARD
+        $ki = New-Object Nd.RdInput+KEYBDINPUT; $ki.wVk = [uint16]$vk
+        $ki.dwFlags = [uint32]$(if ($down) { 0 } else { 2 })   # 2 = KEYUP
+        $inp.u.ki = $ki
+        [void][Nd.RdInput]::SendInput(1, @($inp), [System.Runtime.InteropServices.Marshal]::SizeOf($inp))
+    }
+    function Do-Input($ev) {
+        switch ($ev.t) {
+            "move"  { Send-Mouse 0x0001 $ev.x $ev.y 0 }                                   # MOVE
+            "down"  { Send-Mouse $(if ($ev.btn -eq "right") { 0x0008 } elseif ($ev.btn -eq "middle") { 0x0020 } else { 0x0002 }) $ev.x $ev.y 0 }
+            "up"    { Send-Mouse $(if ($ev.btn -eq "right") { 0x0010 } elseif ($ev.btn -eq "middle") { 0x0040 } else { 0x0004 }) $ev.x $ev.y 0 }
+            "click" { Do-Input @{t="down";btn=$ev.btn;x=$ev.x;y=$ev.y}; Do-Input @{t="up";btn=$ev.btn;x=$ev.x;y=$ev.y} }
+            "dblclick" { Do-Input @{t="click";btn="left";x=$ev.x;y=$ev.y}; Do-Input @{t="click";btn="left";x=$ev.x;y=$ev.y} }
+            "scroll"{ Send-Mouse 0x0800 -1 -1 ([int]$ev.dy) }                             # WHEEL
+            "key"   { Send-Key $ev.vk $ev.down }
+            "text"  { [System.Windows.Forms.SendKeys]::SendWait(($ev.s -replace '([+^%~(){}])','{$1}')) }
+        }
+    }
+
+    # --- HTTP helpers for the remote-desktop endpoints ---
+    function Rd-Post($path, [byte[]]$body, $ctype) {
+        foreach ($u in $urls) {
+            try {
+                $rq = [System.Net.HttpWebRequest]::Create($u + $path)
+                $rq.Method = "POST"; $rq.Timeout = 6000; $rq.ReadWriteTimeout = 8000; $rq.Proxy = $null; $rq.KeepAlive = $false
+                $rq.ContentType = $ctype; $rq.Headers.Add("X-ND-Report", $key); $rq.Headers.Add("X-ND-PC", $pc)
+                if ($script:RdToken) { $rq.Headers.Add("X-ND-RD", $script:RdToken) }
+                $rq.ContentLength = $body.Length
+                $st = $rq.GetRequestStream(); $st.Write($body, 0, $body.Length); $st.Close()
+                $rs = $rq.GetResponse(); $rd = New-Object IO.StreamReader($rs.GetResponseStream())
+                $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close(); return $txt
+            } catch { continue }
+        }
+        return $null
+    }
+    function Capture-Frame($maxW) {
+        $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        if (-not $b -or $b.Width -le 0) { return $null }
+        $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
+        $scale = [math]::Min(1.0, $maxW / $b.Width)
+        $w = [int]($b.Width * $scale); $h = [int]($b.Height * $scale)
+        $small = New-Object System.Drawing.Bitmap $w, $h
+        $g2 = [System.Drawing.Graphics]::FromImage($small)
+        $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g2.DrawImage($bmp, 0, 0, $w, $h); $g2.Dispose(); $bmp.Dispose()
+        $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+        $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([int64]55)
+        $ms = New-Object System.IO.MemoryStream; $small.Save($ms, $enc, $ep); $bytes = $ms.ToArray()
+        $ms.Dispose(); $small.Dispose()
+        return @{ bytes = $bytes; w = $b.Width; h = $b.Height }
+    }
+
+    # --- optional on-screen banner so the user always knows IT is connected ---
+    $script:Banner = $null
+    function Show-Banner($text) {
+        try {
+            if (-not $script:Banner) {
+                $f = New-Object System.Windows.Forms.Form
+                $f.FormBorderStyle = 'None'; $f.BackColor = [System.Drawing.Color]::FromArgb(180,20,24)
+                $f.TopMost = $true; $f.ShowInTaskbar = $false; $f.Width = 360; $f.Height = 30
+                $f.StartPosition = 'Manual'
+                $scr = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+                $f.Left = $scr.Width - 370; $f.Top = 6
+                $l = New-Object System.Windows.Forms.Label; $l.Dock = 'Fill'; $l.ForeColor = 'White'
+                $l.TextAlign = 'MiddleCenter'; $l.Font = New-Object System.Drawing.Font("Segoe UI",9)
+                $f.Controls.Add($l); $f.Tag = $l; $script:Banner = $f; $f.Show()
+            }
+            $script:Banner.Tag.Text = $text; $script:Banner.Visible = $true
+            [System.Windows.Forms.Application]::DoEvents()
+        } catch {}
+    }
+    function Hide-Banner { try { if ($script:Banner) { $script:Banner.Hide() } } catch {} }
+
+    # --- main loop: poll for a session; while active, stream frames and perform input ---
+    $script:RdToken = ""
+    $idle = 0
+    while ($true) {
+        $poll = Rd-Post "/api/rd/poll" ([byte[]]@()) "application/octet-stream"
+        if (-not $poll) { Start-Sleep -Milliseconds 1500; $idle++; if ($idle -gt 40) { break }; continue }
+        $j = $null; try { $j = $poll | ConvertFrom-Json } catch {}
+        if (-not $j -or -not $j.active) {
+            Hide-Banner; $script:RdToken = ""; Start-Sleep -Milliseconds 1200; $idle++
+            if ($idle -gt 40) { break }   # ~1 min with no session -> stop; SYSTEM agent restarts us when needed
+            continue
+        }
+        $idle = 0
+        if ($j.token) { $script:RdToken = "$($j.token)" }
+        Show-Banner $(if ($j.control) { "  Network Doctor (IT) is CONTROLLING this PC" } else { "  Network Doctor (IT) is viewing this PC" })
+        # perform queued input (only sent by the IT side when control is on)
+        if ($j.control -and $j.inputs) { foreach ($ev in $j.inputs) { try { Do-Input $ev } catch {} } }
+        # run queued commands (e.g. launch the fix)
+        if ($j.control -and $j.commands) {
+            foreach ($c in $j.commands) {
+                try {
+                    if ($c.cmd -eq "fix") {
+                        Start-Process powershell -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-File",
+                            (Join-Path (Split-Path $local) "networkdoctor-agent.ps1"),"-Mode","fix") -ErrorAction SilentlyContinue
+                    }
+                } catch {}
+            }
+        }
+        # push any files sent to this PC
+        if ($j.files) {
+            foreach ($f in $j.files) {
+                try {
+                    $dst = Join-Path ([Environment]::GetFolderPath('Desktop')) ("" + $f.name)
+                    [IO.File]::WriteAllBytes($dst, [Convert]::FromBase64String($f.b64))
+                } catch {}
+            }
+        }
+        # capture + post a frame
+        $fr = Capture-Frame 1280.0
+        if ($fr) {
+            $hdr = "$($fr.w)x$($fr.h)"
+            $null = Rd-Post ("/api/rd/frame?wh=" + $hdr) $fr.bytes "image/jpeg"
+        }
+        Start-Sleep -Milliseconds $(if ($j.control) { 120 } else { 220 })   # ~5-8 fps; faster when controlling
+    }
+    Hide-Banner
     exit
 }
 $pc    = $env:COMPUTERNAME
@@ -1706,6 +1890,9 @@ function Pause-Resume {
             Sync-Http
         }
     }
+    # Remote desktop: when IT opens a session the app queues "rd-start"; launch the in-session stream helper (it
+    # talks to the IT PC on its own and exits when the session ends). Safe no-op if nobody is signed in.
+    if (Want "rd-start") { try { Start-RemoteDesktop } catch {} }
 }
 
 function Read-ChromeHistory {
@@ -2097,6 +2284,33 @@ function Ensure-ShotTask {
         Register-ScheduledTask -TaskName $ShotName -Action $act -Principal $prn -Settings $set -Force -ErrorAction Stop | Out-Null
         $script:ShotTaskOk = $true
     } catch {}
+}
+
+# Remote desktop runs in the signed-in user's session too (it captures the screen and injects input, both of which
+# need a real desktop). The SYSTEM agent launches this task when IT has opened a remote-desktop session (the
+# "rd-start" want); the -Mode stream loop then talks to the IT PC on its own and exits by itself when the session
+# ends. Separate task from the screenshot one so a running stream never blocks the per-minute shot.
+$RdName = "NetworkDoctor Remote"
+$script:RdTaskOk = $false
+function Ensure-RdTask {
+    if ($script:RdTaskOk) { return }
+    try {
+        Ensure-HiddenLauncher
+        $grp = (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")).Translate([System.Security.Principal.NTAccount]).Value
+        $act = New-ScheduledTaskAction -Execute "wscript.exe" -Argument ("//B //Nologo `"$LaunchVbs`" stream")
+        $prn = New-ScheduledTaskPrincipal -GroupId $grp -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
+                   -ExecutionTimeLimit (New-TimeSpan -Hours 8) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName $RdName -Action $act -Principal $prn -Settings $set -Force -ErrorAction Stop | Out-Null
+        $script:RdTaskOk = $true
+    } catch {}
+}
+function Start-RemoteDesktop {
+    # Launch the in-session stream helper if nobody is signed in it does nothing. It self-exits when the session ends.
+    if (@(Get-Process explorer -ErrorAction SilentlyContinue).Count -eq 0) { return }
+    Ensure-RdTask
+    if (-not $script:RdTaskOk) { return }
+    try { Start-ScheduledTask -TaskName $RdName -ErrorAction SilentlyContinue } catch {}
 }
 
 function Capture-Screen {

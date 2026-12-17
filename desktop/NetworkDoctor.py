@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.46"
+VERSION = "9.47"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -679,6 +679,7 @@ class App(tk.Tk):
         self.after(2500, self.start_scan)
         U.cleanup_leftovers()
         self.share = None
+        self.rd = None            # nd_remotedesktop.RemoteDesktop, created when the share server starts
         if self.var_share.get() or self._settings().get("reports_enabled"):
             self.after(1200, self._ensure_share)
         if self._settings().get("dnsfilter_always_on"):
@@ -1987,6 +1988,18 @@ class App(tk.Tk):
         ttk.Label(b, text="Events timeline (newest first)", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         self.te = make_tree(b, ("sev", "src", "ev"), ("Level", "Source", "Event"), (70, 110, 520), first=("Time", 80))
 
+    def _livepcs_selected_name(self):
+        """The PC name selected in the Computers list, or None (then the remote-desktop window asks which PC)."""
+        try:
+            sel = self.livepcs_tv.selection()
+            if sel:
+                r = self._livepcs_rows.get(sel[0])
+                if r:
+                    return r.get("pc")
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     def _tab_livepcs(self):
         """One menu for every agent PC's live data (Rakesh, 2 Dec): a colour-coded row per PC - last report,
         agent version, CPU/RAM/disk, health, and whether it is contained - with a detail pane below showing
@@ -2008,6 +2021,7 @@ class App(tk.Tk):
         bar = nd_tabs.ButtonBar(barwrap, pady=(0, 0))
         self._livepcs_bar = bar     # kept so _tab_changed can force a reflow when the page becomes visible
         bar.add("Fix everything + update agents", self._livepcs_fix_everything, style="Big.TButton")
+        bar.add("Remote desktop", lambda: self.open_remote_desktop(self._livepcs_selected_name()))
         bar.add("Quick scan", lambda: self._livepcs_scan_all("quickscan"))
         bar.add("Deep scan + clean", lambda: self._livepcs_scan_all("fullscan"))
         bar.add("Deleted / quarantined", self._scan_actions_window)
@@ -4943,6 +4957,196 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not save the Excel file: %s" % e)
 
+    # ---------------------------------------------------------------- Remote desktop (Rakesh, 17 Dec)
+    def open_remote_desktop(self, pc=None):
+        """Open the remote-desktop window for a PC: live screen, and (only if the PC is on the allow-list and you
+        turn Control on) mouse + keyboard, file send/receive and a remote 'Fix my PC'. Everything is session-token
+        + report-key authenticated and written to the audit log; the controlled PC shows a banner."""
+        import tkinter as tk
+        from tkinter import ttk, messagebox, filedialog
+        import base64
+        if getattr(self, "rd", None) is None:
+            messagebox.showinfo(APP, "Turn on the phone link / PC reports first (Setup) - remote desktop uses that "
+                                      "same secure channel.")
+            return
+        if not pc:
+            # ask which PC: the live PCs that have an agent
+            pcs = sorted({(d.get("name") or "").strip() for d in self.devices
+                          if (d.get("name") or "").strip()} | set(self.rd.allowed_list()))
+            if not pcs:
+                messagebox.showinfo(APP, "No PCs found yet. Scan first, or install the agent on the PC.")
+                return
+            win = tk.Toplevel(self)
+            win.title("Remote desktop - pick a PC")
+            win.geometry("320x120")
+            ttk.Label(win, text="Which PC do you want to connect to?", padding=8).pack(anchor="w")
+            var = tk.StringVar(value=pcs[0])
+            ttk.Combobox(win, textvariable=var, values=pcs, state="readonly", width=30).pack(padx=8)
+            ttk.Button(win, text="Connect", command=lambda: (win.destroy(), self.open_remote_desktop(var.get()))
+                       ).pack(pady=10)
+            return
+
+        rd = self.rd
+        sess = rd.open(pc, control=False, who="IT")
+        self.queue_agent_want(pc, "rd-start")          # tell the PC's agent to start streaming
+        self.queue_agent_want("ALL", "rd-start")       # fleet channel too, in case the per-PC job is slow
+
+        w = tk.Toplevel(self)
+        w.title("Remote desktop - " + pc)
+        w.geometry("1120x720")
+        bar = ttk.Frame(w)
+        bar.pack(fill="x")
+        state = {"control": False, "closed": False, "scale": 1.0, "rw": 1, "rh": 1}
+
+        var_ctrl = tk.BooleanVar(value=False)
+        var_allow = tk.BooleanVar(value=rd.is_allowed(pc))
+        status = tk.StringVar(value="connecting...")
+
+        def toggle_allow():
+            rd.set_allowed(pc, var_allow.get())
+            if not var_allow.get() and var_ctrl.get():
+                var_ctrl.set(False)
+                toggle_ctrl()
+
+        def toggle_ctrl():
+            on = var_ctrl.get()
+            if on and not rd.is_allowed(pc):
+                messagebox.showwarning(APP, "Tick 'Allow control of this PC' first. Control is off by default for "
+                                             "safety - you must allow each PC explicitly.")
+                var_ctrl.set(False)
+                return
+            rd.set_control(pc, on)
+            state["control"] = on
+
+        ttk.Checkbutton(bar, text="Allow control of this PC", variable=var_allow, command=toggle_allow).pack(
+            side="left", padx=6, pady=4)
+        ttk.Checkbutton(bar, text="Control (mouse + keyboard)", variable=var_ctrl, command=toggle_ctrl).pack(
+            side="left", padx=6)
+        ttk.Button(bar, text="Send file...", command=lambda: _send_file()).pack(side="left", padx=6)
+        ttk.Button(bar, text="Run 'Fix my PC'", command=lambda: (rd.queue_command(pc, "fix")
+                   and messagebox.showinfo(APP, "Asked the PC to run Fix my PC."))).pack(side="left", padx=6)
+        ttk.Label(bar, textvariable=status, foreground="#667085").pack(side="left", padx=10)
+        ttk.Button(bar, text="Disconnect", command=lambda: _close()).pack(side="right", padx=6)
+
+        canvas = tk.Canvas(w, bg="#111")
+        canvas.pack(fill="both", expand=True)
+        state["img"] = None
+
+        def _send_file():
+            p = filedialog.askopenfilename()
+            if not p:
+                return
+            try:
+                with open(p, "rb") as fh:
+                    b = fh.read()
+                if len(b) > 20 * 1024 * 1024:
+                    messagebox.showwarning(APP, "Keep files under 20 MB for now.")
+                    return
+                import os as _os
+                rd.push_file(pc, _os.path.basename(p), base64.b64encode(b).decode())
+                messagebox.showinfo(APP, "Will be placed on the PC's Desktop on its next poll.")
+            except Exception as e:  # noqa: BLE001
+                messagebox.showerror(APP, "Could not send: %s" % e)
+
+        def _canvas_xy(e):
+            # map a click on the (scaled) canvas back to the remote screen's real pixels
+            sc = state["scale"] or 1.0
+            return int(e.x / sc), int(e.y / sc)
+
+        def on_move(e):
+            if state["control"]:
+                x, y = _canvas_xy(e)
+                rd.queue_input(pc, [{"t": "move", "x": x, "y": y}])
+
+        def on_click(btn, down):
+            def h(e):
+                if state["control"]:
+                    x, y = _canvas_xy(e)
+                    rd.queue_input(pc, [{"t": "down" if down else "up", "btn": btn, "x": x, "y": y}])
+            return h
+
+        def on_wheel(e):
+            if state["control"]:
+                rd.queue_input(pc, [{"t": "scroll", "dy": 120 if e.delta > 0 else -120}])
+
+        VK = {"Return": 0x0D, "BackSpace": 0x08, "Tab": 0x09, "Escape": 0x1B, "space": 0x20, "Delete": 0x2E,
+              "Left": 0x25, "Up": 0x26, "Right": 0x27, "Down": 0x28, "Shift_L": 0x10, "Control_L": 0x11,
+              "Alt_L": 0x12, "Home": 0x24, "End": 0x23}
+
+        def on_key(down):
+            def h(e):
+                if not state["control"]:
+                    return
+                if e.char and 32 <= ord(e.char[0]) < 127 and down:
+                    rd.queue_input(pc, [{"t": "text", "s": e.char}])
+                elif e.keysym in VK:
+                    rd.queue_input(pc, [{"t": "key", "vk": VK[e.keysym], "down": down}])
+            return h
+
+        canvas.bind("<Motion>", on_move)
+        canvas.bind("<ButtonPress-1>", on_click("left", True))
+        canvas.bind("<ButtonRelease-1>", on_click("left", False))
+        canvas.bind("<ButtonPress-3>", on_click("right", True))
+        canvas.bind("<ButtonRelease-3>", on_click("right", False))
+        canvas.bind("<MouseWheel>", on_wheel)
+        w.bind("<KeyPress>", on_key(True))
+        w.bind("<KeyRelease>", on_key(False))
+        canvas.focus_set()
+
+        def _tickframe():
+            if state["closed"]:
+                return
+            try:
+                data, meta = rd.latest_frame(pc)
+                if data:
+                    from io import BytesIO
+                    img = tk.PhotoImage(data=base64.b64encode(data))  # PNG/GIF only; JPEG needs PIL
+                    # tk.PhotoImage can't read JPEG; try PIL, else show a note once
+                    state["img"] = img
+                    canvas.delete("all")
+                    cw, ch = canvas.winfo_width(), canvas.winfo_height()
+                    rw = meta.get("w") or img.width()
+                    state["scale"] = min(cw / max(img.width(), 1), ch / max(img.height(), 1), 1.0)
+                    canvas.create_image(0, 0, anchor="nw", image=img)
+                    age = meta.get("t")
+                    status.set(("CONTROLLING" if state["control"] else "viewing") + " " + pc
+                               + ("  (live)" if age and time.time() - age < 4 else "  (waiting for PC...)"))
+                else:
+                    status.set("waiting for the PC to start streaming... (agent launches within ~1 min)")
+            except Exception:  # noqa: BLE001
+                # JPEG can't be drawn by bare Tk; load PIL if present
+                try:
+                    from PIL import Image, ImageTk
+                    from io import BytesIO
+                    data, meta = rd.latest_frame(pc)
+                    if data:
+                        im = Image.open(BytesIO(data))
+                        cw, ch = canvas.winfo_width(), canvas.winfo_height()
+                        state["scale"] = min(cw / im.width, ch / im.height, 1.0)
+                        im = im.resize((max(1, int(im.width * state["scale"])),
+                                        max(1, int(im.height * state["scale"]))))
+                        ph = ImageTk.PhotoImage(im)
+                        state["img"] = ph
+                        canvas.delete("all")
+                        canvas.create_image(0, 0, anchor="nw", image=ph)
+                        status.set(("CONTROLLING" if state["control"] else "viewing") + " " + pc + "  (live)")
+                except Exception:  # noqa: BLE001
+                    status.set("got a frame but can't draw it here (need Pillow). The stream is working.")
+            w.after(150, _tickframe)
+
+        def _close():
+            state["closed"] = True
+            try:
+                rd.set_control(pc, False)
+                rd.close(pc)
+                self.queue_agent_want(pc, "rd-start", on=False)
+            except Exception:  # noqa: BLE001
+                pass
+            w.destroy()
+
+        w.protocol("WM_DELETE_WINDOW", _close)
+        w.after(300, _tickframe)
+
     def _cat_tag(self, key):
         """Tag (name / department / where connected / owner) the selected device(s) from the Cameras or Computers
         page - same tagging as the All-devices tab, so you can say which camera is whose and where it is."""
@@ -7242,11 +7446,10 @@ class App(tk.Tk):
                 # Keep the TOP BAR's device count in step with the Home card. After a scan finishes, background
                 # liveness pings keep marking a few more devices online (phones that answer late, devices that wake),
                 # and the Home card - refreshed here every 6 s - picked those up while the top bar stayed frozen at
-                # the number counted the moment the scan ended. That made the two disagree (Rakesh, 17 Dec: top bar
-                # 96, Home card 103). Re-read the live count into the top bar on the same beat, keeping its "Last
-                # scan (time)" label, so both always show the same number. Only while NOT scanning (during a scan the
-                # scan driver owns var_sum and shows its live progress).
-                if not getattr(self, "scanning", False) and getattr(self, "snapshot_t", None):
+                # the number counted the moment the scan ended (Rakesh, 17 Dec: top bar 96, Home card 103). Re-read
+                # the live count into the top bar on the same beat. Only while NOT scanning (the scan driver owns
+                # var_sum during a scan).
+                if not getattr(self, "scanning", False) and getattr(self, "snapshot_t", 0):
                     try:
                         when = time.strftime("%d-%b %H:%M", time.localtime(self.snapshot_t))
                         self.var_sum.set(f"Last scan ({when}):  " + self._summary_text())
@@ -8192,8 +8395,8 @@ class App(tk.Tk):
         self._evaluate("Full scan", self.issues, dhcp_tested=True)
         self._auto_label()
         self._tab_changed()
-        # Mark WHEN this scan's device list was counted, so the top bar's live refresh (in _tick) can show a correct
-        # "Last scan (time)" label while it keeps the count in step with the Home card (Rakesh, 17 Dec count mismatch).
+        # when this scan's device list was counted - lets the top bar's live refresh (in _tick) show a correct
+        # "Last scan (time)" while keeping the count in step with the Home card (Rakesh, 17 Dec count mismatch).
         self.snapshot_t = time.time()
         self._snapshot_save()
 
@@ -12276,9 +12479,16 @@ class App(tk.Tk):
         need = on or self._settings().get("reports_enabled", False)
         if need and not (self.share and self.share.running):
             store = self._settings().setdefault("share", {})
+            if getattr(self, "rd", None) is None:
+                try:
+                    import nd_remotedesktop
+                    self.rd = nd_remotedesktop.RemoteDesktop()
+                except Exception:  # noqa: BLE001
+                    self.rd = None
             self.share = SH.ShareServer(APP, VERSION, self._snapshot, self._remote_cmd, store, self._save_settings,
                                         report_fn=lambda client, data: self.q.put(("pc_report", client, data)),
-                                        auth=getattr(self, "accounts", None), agent_fn=self._agent_drop, want_fn=self._agent_want_token)
+                                        auth=getattr(self, "accounts", None), agent_fn=self._agent_drop,
+                                        want_fn=self._agent_want_token, rd=self.rd)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
             self._save_settings()
             if not self.share.start():

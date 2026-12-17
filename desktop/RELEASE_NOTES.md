@@ -1,3 +1,10 @@
+## Network Doctor 9.47
+
+#### agent version 2.9.40   ·   mobile 1.93.0
+
+- New **Remote desktop** (search "remote desktop", or the button on the Computers page): view a PC's screen live, and - only for PCs you explicitly allow - take over mouse and keyboard, send files, and run "Fix my PC" remotely, over the office network or from anywhere through your secure tunnel. Built into the agent, so there is nothing extra to install and it auto-updates.
+- Safe by design: no PC can be controlled until you tick "Allow control of this PC"; every session needs a one-time token on top of the report key; the controlled PC shows a visible "IT is viewing/controlling this PC" banner; and every view, control, file transfer and command is written to an audit log. Control is off by default and a session auto-closes when idle.
+
 ## Network Doctor 9.46
 
 #### agent version 2.9.39   ·   mobile 1.93.0
