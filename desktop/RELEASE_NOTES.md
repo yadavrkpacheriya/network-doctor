@@ -1,3 +1,9 @@
+## Network Doctor 9.64
+
+#### agent version 2.9.44   ·   mobile 1.94.0
+
+- **Website history & full URL history now actually fill in.** The Day-timeline + screenshots already worked, which showed browsing was happening - but the Websites and Full-history tabs stayed blank. Cause: Chrome/Edge keep recent visits in a write-ahead log (History-wal), and the agent copied only the main History file, so the newest visits were invisible and the query often came back empty. The agent now copies the History DB together with its -wal/-shm siblings using a lock-proof read (so a running browser no longer blocks it) and computes the time window in UTC. Browser history will appear on the next agent report.
+
 ## Network Doctor 9.63
 
 #### agent version 2.9.43   ·   mobile 1.94.0

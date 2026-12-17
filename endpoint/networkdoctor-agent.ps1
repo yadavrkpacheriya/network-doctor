@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.43"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.44"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1895,6 +1895,23 @@ function Pause-Resume {
     if (Want "rd-start") { try { Start-RemoteDesktop } catch {} }
 }
 
+function Copy-FileShared {
+    # Copy a file that another process holds open (Chrome locks its History DB). A plain Copy-Item can fail on a
+    # locked file; opening with FileShare ReadWrite+Delete lets us read a snapshot anyway (Rakesh, 17 Dec: history
+    # was blank because the copy of the live DB failed/was partial). Never throws.
+    param([string]$Src, [string]$Dst)
+    try {
+        $in = [System.IO.File]::Open($Src, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+                 ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            $outfs = [System.IO.File]::Create($Dst)
+            try { $in.CopyTo($outfs) } finally { $outfs.Dispose() }
+        } finally { $in.Dispose() }
+    } catch {
+        try { Copy-Item $Src $Dst -Force -ErrorAction SilentlyContinue } catch {}
+    }
+}
+
 function Read-ChromeHistory {
     # Read a COPY of a Chrome/Edge/Brave History file (SQLite) using winsqlite3.dll - the SQLite that ships with
     # Windows 10 1709+ (no module to install). Returns [{url,title,visits,last}] newer than $CutoffUs, newest
@@ -1934,7 +1951,7 @@ public static extern int sqlite3_close(System.IntPtr db);
                 $title = [System.Runtime.InteropServices.Marshal]::PtrToStringUTF8([ND.Sq]::sqlite3_column_text($stmt,1))
                 $visits= [ND.Sq]::sqlite3_column_int64($stmt,2)
                 $lvt   = [ND.Sq]::sqlite3_column_int64($stmt,3)
-                $when  = $epoch.AddMilliseconds($lvt/1000).ToString("yyyy-MM-dd HH:mm:ss")
+                $when  = $epoch.AddMilliseconds($lvt/1000).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
                 [void]$out.Add([pscustomobject]@{ url=$url; title=$title; visits=$visits; last=$when })
             }
         } finally { [void][ND.Sq]::sqlite3_finalize($stmt) }
@@ -1948,7 +1965,9 @@ function Get-BrowserHistory {
     param([int]$Days = 7, [int]$Max = 500)
     $out = New-Object System.Collections.ArrayList
     $epoch = [datetime]"1601-01-01"
-    $cutoffUs = [int64](((Get-Date).AddDays(-$Days) - $epoch).TotalMilliseconds * 1000)
+    # Chrome stores last_visit_time as microseconds since 1601 in UTC - compute the cutoff in UTC too, so an IST
+    # (+5:30) clock doesn't shift the window and drop recent rows (Rakesh, 17 Dec).
+    $cutoffUs = [int64](((Get-Date).ToUniversalTime().AddDays(-$Days) - $epoch).TotalMilliseconds * 1000)
     $browsers = @(
         @{n="Chrome"; p="\Google\Chrome\User Data"},
         @{n="Edge";   p="\Microsoft\Edge\User Data"},
@@ -1966,11 +1985,23 @@ function Get-BrowserHistory {
                 if (-not (Test-Path $hist)) { continue }
                 $tmp = Join-Path $env:TEMP ("ndh_" + [guid]::NewGuid().ToString("N") + ".db")
                 try {
-                    Copy-Item $hist $tmp -Force -ErrorAction Stop
+                    # Copy the History DB *and its WAL/SHM siblings*. Chrome keeps the DB in WAL mode, so today's
+                    # visits (the ones that mattered - LinkedIn/Outlook etc.) sit in History-wal, not the main file.
+                    # Copying only History gave an empty/old result, so the Websites + Full-history tabs were blank
+                    # even though browsing clearly happened (Rakesh, 17 Dec). Copy all three with a share-read stream
+                    # so a locked file (Chrome running) still copies, then let SQLite replay the WAL on open.
+                    Copy-FileShared $hist $tmp
+                    if (Test-Path ($hist + "-wal")) { Copy-FileShared ($hist + "-wal") ($tmp + "-wal") }
+                    if (Test-Path ($hist + "-shm")) { Copy-FileShared ($hist + "-shm") ($tmp + "-shm") }
+                    if (-not (Test-Path $tmp)) { continue }
                     foreach ($r in (Read-ChromeHistory $tmp $cutoffUs ([int]($Max/2)))) {
                         [void]$out.Add([pscustomobject]@{ user=$uname; browser=$b.n; url=$r.url; title=$r.title; visits=$r.visits; last=$r.last })
                     }
-                } catch {} finally { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+                } catch {} finally {
+                    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+                    Remove-Item ($tmp + "-wal") -Force -ErrorAction SilentlyContinue
+                    Remove-Item ($tmp + "-shm") -Force -ErrorAction SilentlyContinue
+                }
             }
         }
     }
