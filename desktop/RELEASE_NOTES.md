@@ -1,3 +1,9 @@
+## Network Doctor 9.75
+
+#### agent version 2.9.47   ·   mobile 1.94.0
+
+- **Detects the three connection problems that make apps stall and crash** (Rakesh, 17 Dec: websites stuck on "Connecting...", slow downloads, apps/browser crashing again and again). Each PC's agent now watches for: (1) **handshake stall** - many connections stuck opening, so apps sit on "Connecting..."; (2) **overload / TCP ZeroWindow** - CPU and memory both maxed, so the PC tells servers to pause and every transfer freezes; (3) **connection resets** - a jump in dropped/reset connections, the "connection lost (10054)" that crash-loops apps. They show up per PC with a plain cause and the fix (usually Free CPU/RAM on the overloaded PC).
+
 ## Network Doctor 9.74
 
 #### agent version 2.9.46   ·   mobile 1.94.0

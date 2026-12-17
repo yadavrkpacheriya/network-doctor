@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.46"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.47"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -714,6 +714,49 @@ function Get-PcHealth {
     try { $found += Security-Check } catch {}
     if ($bad -and $asSystem) { Evacuate-Data }      # a disk in trouble: get the files off it now, not later
     return $found
+}
+
+$script:TcpPrev = $null    # last netstat -s TCP counters, to measure the CHANGE between checks
+function Get-TcpHealth {
+    # Detect the three classic TCP connection problems an app shows as "Connecting... / freezing / connection lost"
+    # (Rakesh, 17 Dec). Reports them as health rows so they flow to the app like any other finding:
+    #   1) HANDSHAKE STALL  - many sockets stuck in SynSent (SYN sent, no SYN-ACK back): the PC is reaching out but
+    #      the far side / path isn't answering - app sits on "Connecting...".
+    #   2) RECEIVER OVERLOAD (TCP ZeroWindow shape) - this PC's CPU AND RAM are pegged, so its receive buffers fill
+    #      and it tells servers "stop sending" - every app then stalls. We can't read the window size cheaply, but
+    #      the overload that CAUSES ZeroWindow is exactly high-CPU + high-RAM, which we already measure.
+    #   3) CONNECTION RESETS - a rising count of failed/reset connections (netstat -s): apps drop with "server reset
+    #      the connection (10054)" and crash-loop. We report only a SUSTAINED jump, not one-off resets.
+    try {
+        $conns = @(Get-NetTCPConnection -ErrorAction SilentlyContinue)
+        $syn = @($conns | Where-Object { $_.State -eq 'SynSent' }).Count
+        if ($syn -ge 15) {
+            Health-Row "tcp_handshake" "warning" "Connecting..." ("$syn connection(s) are stuck trying to open (TCP SynSent) - this PC is reaching out but not getting a reply. Apps will sit on 'Connecting...'. Usually a slow/again overloaded server, a firewall/proxy dropping the reply, or this PC's own network stack is swamped.")
+        }
+        # Receiver-overload (ZeroWindow cause): both CPU and RAM pegged -> buffers back up.
+        $cpu = 0; $ramPct = 0
+        try { $cpu = [int]((Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average) } catch {}
+        try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+              if ($os -and $os.TotalVisibleMemorySize) { $ramPct = [int](100 - ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)) } } catch {}
+        if ($cpu -ge 90 -and $ramPct -ge 90) {
+            Health-Row "tcp_zerowindow" "warning" "PC overloaded - connections stalling" ("CPU ${cpu}% and memory ${ramPct}% are both maxed, so this PC's network receive buffers fill up and it asks servers to pause (TCP ZeroWindow) - every app then freezes mid-transfer. Free CPU/RAM (close heavy apps / extra browser tabs) to clear it.")
+        }
+        # Resets: measure the change in 'Failed connection attempts' + 'Resets' from netstat -s between checks.
+        $txt = (netstat -s -p tcp 2>$null) -join "`n"
+        $fail = 0; $rst = 0
+        if ($txt -match '(?im)Failed Connection Attempts\s*[:=]\s*(\d+)') { $fail = [int]$Matches[1] }
+        if ($txt -match '(?im)Reset Connections\s*[:=]\s*(\d+)')         { $rst  = [int]$Matches[1] }
+        if ($txt -match '(?im)Resets Sent\s*[:=]\s*(\d+)')              { $rst += [int]$Matches[1] }
+        if ($script:TcpPrev) {
+            $dFail = $fail - [int]$script:TcpPrev.fail
+            $dRst  = $rst  - [int]$script:TcpPrev.rst
+            # Only a big sustained jump since the last check (~a minute) is worth a row - small churn is normal.
+            if ($dFail -ge 50 -or $dRst -ge 100) {
+                Health-Row "tcp_reset" "warning" "Connections being dropped" ("$dFail failed and $dRst reset connection(s) in the last minute - apps here are dropping with 'connection lost / server reset (10054)' and may crash-repeat. Usually the server/service is overloaded or restarting, or something on the path (firewall/NAT) is killing idle connections.")
+            }
+        }
+        $script:TcpPrev = @{ fail = $fail; rst = $rst }
+    } catch {}
 }
 
 function Slow-Cause {
@@ -5584,6 +5627,7 @@ while ($true) {
         try { Watch-UserEvents } catch {}
     }
     if ($tick % 20 -eq 0) { try { Watch-Overload } catch {} }  # every ~60s: catch a sustained 100% hang and get it onto the list (Rakesh, 12 Dec)
+    if ($tick % 20 -eq 0) { try { Get-TcpHealth } catch {} }   # every ~60s: the 3 TCP connection problems - handshake stall, overload/ZeroWindow, resets (Rakesh, 17 Dec: websites stuck connecting, slow downloads, apps crashing)
     if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
     if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it
         if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }

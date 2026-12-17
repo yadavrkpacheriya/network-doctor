@@ -565,6 +565,22 @@ def judge_alert(kind, item, detail, fleet=None):
         except (TypeError, ValueError):
             return default
 
+    # --- TCP connection problems (Rakesh, 17 Dec: websites stuck connecting, slow downloads, apps crashing) ---
+    # These are REAL network-condition findings, never a false alarm: each maps to a symptom a user actually reports.
+    if k == "tcp_zerowindow":
+        return {"verdict": "check", "reason": "This PC is overloaded (CPU and memory both maxed), so its network "
+                "buffers fill and it tells servers to pause - every app freezes mid-transfer and downloads crawl. "
+                "Use 'Free CPU/RAM' on this PC (close heavy apps / extra browser tabs); it clears right after."}
+    if k == "tcp_handshake":
+        return {"verdict": "check", "reason": "Connections from this PC are not completing - it sends the open "
+                "request but gets no reply, so apps sit on 'Connecting...'. Usually an overloaded or restarting "
+                "server, or a firewall/proxy dropping the reply. Check the service it's reaching; if it's local, "
+                "free this PC's CPU/RAM."}
+    if k == "tcp_reset":
+        return {"verdict": "check", "reason": "Connections here are being dropped (failed / reset), so apps and the "
+                "browser show 'connection lost' (error 10054) and crash-repeat. Usually the server/service is "
+                "overloaded or restarting, or something on the path (firewall/NAT) is killing connections."}
+
     # --- disks ---
     if k in ("disk_smart", "disk_health", "chkdsk", "disk_repair"):
         read_err = num(r"(\d+)\s+unreadable")
