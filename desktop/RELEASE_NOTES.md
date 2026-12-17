@@ -1,3 +1,10 @@
+## Network Doctor 9.71
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **Camera / NVR / DVR tags now survive a reinstall or PC wipe.** Device tags, names and departments are mirrored to the shared folder and restored automatically on a fresh install - you never have to re-tag after reinstalling.
+- **Scan band is back on the upper side on Home.** A bug packed it at the bottom when returning to Home (the nav anchor was wrong); it now sits at the top as intended. This also removes the empty band that was appearing under the menu.
+
 ## Network Doctor 9.70
 
 #### agent version 2.9.46   ·   mobile 1.94.0

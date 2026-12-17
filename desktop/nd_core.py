@@ -1335,10 +1335,71 @@ def load_db():
     db.setdefault("devices", {})
     db.setdefault("ip_owner", {})
     db.setdefault("scans", 0)
+    # Fresh install / wiped DB: bring the tags back from the shared mirror so cameras/NVR/DVR keep their names
+    # without re-tagging (Rakesh, 17 Dec). Only fills what's missing locally.
+    if not any(isinstance(d, dict) and (d.get("tag") or d.get("name")) for d in db.get("devices", {}).values()):
+        db = _restore_tags_from_mirror(db)
     return db
 
 
 DB_LOCK = threading.RLock()
+
+# Where to ALSO keep a copy of the device tags/labels so they survive a reinstall or a PC wipe (Rakesh, 17 Dec:
+# re-tagging every camera/NVR/DVR after a clean install is painful). The app sets this to the shared report folder
+# (\\RAKESH-IT\LeakLog). On a fresh install with an empty local DB, load_db() restores tags from here automatically.
+TAG_MIRROR_DIR = ""
+
+
+def set_tag_mirror_dir(path):
+    """Point the tag mirror at the shared folder so tags persist across reinstalls (called by the app at startup)."""
+    global TAG_MIRROR_DIR
+    TAG_MIRROR_DIR = path or ""
+
+
+def _tag_mirror_path():
+    return os.path.join(TAG_MIRROR_DIR, "device-tags.json") if TAG_MIRROR_DIR else ""
+
+
+def _write_tag_mirror(db):
+    """Save ONLY the durable identity of each device - its tag/label and name - to the shared folder, so a fresh
+    install can bring them back. Never raises; a missing/offline share just skips the mirror."""
+    p = _tag_mirror_path()
+    if not p:
+        return
+    try:
+        slim = {"labels": db.get("labels", {}),
+                "tags": {mac: {k: d.get(k) for k in ("tag", "name", "kind", "dept", "owner", "user") if d.get(k)}
+                         for mac, d in (db.get("devices", {}) or {}).items()
+                         if isinstance(d, dict) and (d.get("tag") or d.get("name"))}}
+        os.makedirs(TAG_MIRROR_DIR, exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(slim, f, indent=1)
+        os.replace(tmp, p)
+    except Exception:  # noqa: BLE001 - the share may be offline; tags still save locally
+        pass
+
+
+def _restore_tags_from_mirror(db):
+    """On a fresh/empty local DB, fold the shared tag mirror back in so cameras/NVR/DVR keep their names after a
+    reinstall without any re-tagging. Only fills gaps - a tag already set locally always wins."""
+    p = _tag_mirror_path()
+    if not p or not os.path.exists(p):
+        return db
+    try:
+        with open(p, encoding="utf-8") as f:
+            slim = json.load(f)
+        for k, v in (slim.get("labels", {}) or {}).items():
+            db.setdefault("labels", {}).setdefault(k, v)
+        devs = db.setdefault("devices", {})
+        for mac, t in (slim.get("tags", {}) or {}).items():
+            d = devs.setdefault(mac, {})
+            for key, val in (t or {}).items():
+                if val and not d.get(key):
+                    d[key] = val
+    except Exception:  # noqa: BLE001
+        pass
+    return db
 
 
 def save_db(db):
@@ -1355,6 +1416,7 @@ def save_db(db):
             except Exception:
                 pass
         os.replace(tmp, DB_PATH)
+        _write_tag_mirror(db)      # keep the shared copy of tags current, so a reinstall never loses them
     except Exception:
         pass
 

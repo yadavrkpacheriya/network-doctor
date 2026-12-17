@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.70"
+VERSION = "9.71"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -697,6 +697,13 @@ class App(tk.Tk):
         self.ui_font = nd_theme.apply(self)      # fonts, colours, spacing for the whole app (nd_theme.py)
         self.q = queue.Queue()
         self.stop_ev = threading.Event()
+        # Mirror device tags (camera/NVR/DVR names, departments) to the shared folder so a reinstall or PC wipe never
+        # loses them - they restore automatically on the next clean install (Rakesh, 17 Dec). Set BEFORE load_db so a
+        # fresh/empty DB can pull them back.
+        try:
+            core.set_tag_mirror_dir(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
+        except Exception:  # noqa: BLE001
+            pass
         self.db = core.load_db()
         try:
             import nd_nvrseed
@@ -2058,13 +2065,17 @@ class App(tk.Tk):
             if head is not None:
                 if cur == "home":
                     if not head.winfo_ismapped():
-                        # _head is a child of the window, packed at the very top (before the nav). Re-show it there;
-                        # packing 'before' a widget inside the nav is a different parent and fails, so use the nav
-                        # frame itself as the anchor (Rakesh, 17 Dec).
+                        # Put the scan band back at the TOP (Rakesh, 17 Dec: "scan data in upper side"). SectionNav is
+                        # a plain class, not a widget, so 'before=self.nav' is invalid and used to drop the band to the
+                        # bottom; anchor on its first real widget, the modebar, which IS a child of this window.
+                        anchor = getattr(self.nav, "modebar", None)
                         try:
-                            head.pack(fill="x", before=self.nav)
+                            if anchor is not None:
+                                head.pack(fill="x", before=anchor)
+                            else:
+                                head.pack(fill="x", side="top")
                         except Exception:  # noqa: BLE001
-                            head.pack(fill="x")
+                            head.pack(fill="x", side="top")
                 elif head.winfo_ismapped():
                     head.pack_forget()
         except Exception:  # noqa: BLE001
