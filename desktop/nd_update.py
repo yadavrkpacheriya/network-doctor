@@ -98,7 +98,7 @@ def daily_due(last_check, now=None, hour=DAILY_HOUR):
 # to appear. Check HOURLY during office hours so a new release is picked up within ~1 h automatically, with no
 # button press. (The daily 15:00 check stays as a catch-all for a PC that was off, and is what reaches a PC outside
 # office hours on its next start.)
-UPDATE_INTERVAL = 3600  # seconds between automatic update checks (hourly)
+UPDATE_INTERVAL = 1200  # seconds between automatic update checks (~20 min, so a new build reaches the IT PC fast)
 
 
 def interval_due(last_check, now=None, interval=UPDATE_INTERVAL):

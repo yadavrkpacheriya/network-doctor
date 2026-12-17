@@ -1,3 +1,14 @@
+## Network Doctor 9.54
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- Updates reach the PCs faster. Each PC's agent now checks for a new version about every 45 seconds instead of every 2 minutes, and the moment the app sees any PC on an older agent it automatically tells every PC to pull the latest - you no longer have to click "Update all agents". The IT app also checks for its own new version about every 20 minutes instead of hourly, so a new build lands sooner.
+- Website history and screenshots now arrive for every PC. On workgroup PCs these were written on the PC but never uploaded to the IT PC (the delivery list left them out), so the Websites / Full-history tabs were blank for everyone - fixed.
+- The Computers page is tidier: the "N PCs reporting | M stale" line moved to a thin strip at the bottom of the list (it was taking more room than the submenu), freeing the top for the toolbar and the list.
+- New "Shot" column on the Computers list: a green / amber / red dot shows whether each PC is sending screenshots regularly (green = within ~10 min, amber = within the hour, red = none or old).
+- Right-click any PC in the Computers list and choose "Remote desktop - connect to this PC now" to open it directly.
+- A PC that is live no longer shows stale: the freshness check now counts every kind of report a PC sends (including self-heal, history, screenshots and events), so a reporting PC stays on the live list.
+
 ## Network Doctor 9.53
 
 #### agent version 2.9.41   ·   mobile 1.94.0

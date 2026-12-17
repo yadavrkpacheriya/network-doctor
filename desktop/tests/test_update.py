@@ -39,14 +39,14 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(U.parse_version(""), (0,))
 
     def test_hourly_interval_check(self):
-        # Rakesh, 11 Dec: updates too slow. The app now checks hourly (not just daily at 15:00), so a fix released
-        # any time of day reaches the PC within ~1 h. interval_due is True when the last check was >= 1 h ago.
+        # Updates too slow (Rakesh): the app now checks about every 20 minutes (not just daily at 15:00), so a new
+        # build reaches the PC fast. interval_due is True when the last check was >= the interval ago.
         import time
         now = time.time()
         self.assertTrue(U.interval_due(0, now))                    # never checked -> due
-        self.assertTrue(U.interval_due(now - 3700, now))           # 61+ min ago -> due
-        self.assertFalse(U.interval_due(now - 600, now))           # 10 min ago -> not due (don't hammer GitHub)
-        self.assertEqual(U.UPDATE_INTERVAL, 3600)
+        self.assertTrue(U.interval_due(now - (U.UPDATE_INTERVAL + 100), now))   # just over the interval -> due
+        self.assertFalse(U.interval_due(now - 300, now))           # 5 min ago -> not due (don't hammer GitHub)
+        self.assertEqual(U.UPDATE_INTERVAL, 1200)
 
     def test_windows_helper_restarts_with_args(self):
         U.apply_exe(r"C:\x\NetworkDoctor.new.exe", ["--updated-from", "3.9.0", "--minimized"])

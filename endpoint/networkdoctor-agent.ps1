@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.41"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.42"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -515,7 +515,7 @@ function Sync-Http {
     # file only written locally stays on the PC and the IT PC shows "No usage data" for every PC but its own (Rakesh,
     # 12 Dec: "only working on my PC"). pc/prog/usage are the whole-file JSONs; the rest are append logs.
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^((pc|prog|usage)-.+\.json|(conn|leak|auth|key|health|heal)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog|usage)-.+\.json|(conn|leak|auth|key|health|heal|histlog|activity|screennames|events)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -5497,9 +5497,9 @@ while ($true) {
     # uninstall (below) - so the agent survives, stays undeletable, and can be resumed or updated; skip all
     # scanning, screen capture, connections and reporting until it is resumed.
     if (Agent-Paused) {
-        if ($tick % 20 -eq 0 -or $tick % 40 -eq 0) {
-            $forced = ($tick % 20 -eq 0) -and (Want "update-now")
-            if ($forced -or ($tick % 40 -eq 0)) {
+        if ($tick % 15 -eq 0) {   # ~45s even while paused, so a paused PC still upgrades promptly
+            $forced = (Want "update-now")
+            if ($forced -or ($tick % 15 -eq 0)) {
                 if (Update-Self) {
                     $mtx.ReleaseMutex()
                     Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'
@@ -5530,9 +5530,9 @@ while ($true) {
     # Pick up an update the app published. Normally every ~2 min on its own, BUT if IT clicked "Update all agents"
     # the app drops an "update-now" request this PC sees within ~60s - so clicking Update really does update now,
     # not after a wait (Rakesh, 10 Dec: "if I click Update it should update, I'm not waiting for auto-update").
-    if ($tick % 20 -eq 0 -or $tick % 40 -eq 0) {
-        $forced = ($tick % 20 -eq 0) -and (Want "update-now")
-        if ($forced -or ($tick % 40 -eq 0)) {
+    if ($tick % 15 -eq 0) {   # ~45s: pick up a new agent fast (was ~2 min). A forced "update-now" still wins instantly.
+        $forced = (Want "update-now")
+        if ($forced -or ($tick % 15 -eq 0)) {
             if (Update-Self) {
                 $mtx.ReleaseMutex()
                 Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $DST 'networkdoctor-agent.ps1'),'-Mode','background'

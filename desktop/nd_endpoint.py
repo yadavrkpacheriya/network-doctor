@@ -925,7 +925,7 @@ def _uptime_days(last_boot):
 # IT PC over HTTP, is its day timeline (activity-<PC>-<yyyymmdd>.csv, stored in private/) - it was not in this
 # list, so a perfectly healthy reporting PC went STALE. It is now, together with the screenshots' sibling logs
 # and the text reports. The file times are the IT PC's own receive times, so a wrong clock on a PC never matters.
-FRESHNESS_PATTERNS = ("pc-*.json", "conn-*.csv", "health-*.csv", "usage-*.json", "leak-*.csv",
+FRESHNESS_PATTERNS = ("pc-*.json", "conn-*.csv", "health-*.csv", "heal-*.csv", "usage-*.json", "leak-*.csv",
                       "auth-*.csv", "key-*.csv", "prog-*.json", "histlog-*.csv", "activity-*.csv",
                       "screennames-*.csv", "events-*.csv", "report-*.txt", "NetworkDoctor-*.txt")
 
@@ -1271,6 +1271,24 @@ def live_pcs(folder, now=None):
                 r["renamed_away"] = True          # shares a card with a much-fresher name -> same PC, old name
                 r["renamed_to"] = live.get("pc") or ""
                 break
+    # Screenshot freshness per PC, so the live list can show a green/red dot: green = a shot arrived in the last
+    # ~10 min, amber = within an hour, red = none or old (Rakesh, 17 Dec). Read once here, cheap.
+    try:
+        shots = {s["pc"].upper(): s for s in shot_status(folder, now=now)}
+        for pc, r in rows.items():
+            s = shots.get(pc.upper())
+            newest = (s or {}).get("newest", 0)
+            sh_age = (now - newest) if newest else None
+            if sh_age is None:
+                r["shot_dot"], r["shot_age_s"] = "red", None
+            elif sh_age <= 600:
+                r["shot_dot"], r["shot_age_s"] = "green", int(sh_age)
+            elif sh_age <= 3600:
+                r["shot_dot"], r["shot_age_s"] = "amber", int(sh_age)
+            else:
+                r["shot_dot"], r["shot_age_s"] = "red", int(sh_age)
+    except Exception:  # noqa: BLE001
+        pass
     return sorted(rows.values(), key=lambda r: (-order.get(r["worst"], 0), r["pc"]))
 
 

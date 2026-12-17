@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.53"
+VERSION = "9.54"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2055,10 +2055,11 @@ class App(tk.Tk):
         # Toolbar: one PRIMARY action + tidy grouped secondaries, instead of 9 equal buttons in a row that was hard
         # to scan (Rakesh, 12 Dec: compact, categorized, glanceable). Rare actions move into a "More" menu.
         top = tk.Frame(f, bg=nd_theme.PANEL)
-        top.pack(fill="x", pady=(6, 0))
-        # the count sits on the RIGHT, bold, so the fleet status reads at a glance
+        top.pack(fill="x", pady=(2, 0))
+        # The "N PCs reporting | M stale ..." line used to sit up here and took more height than the submenu
+        # (Rakesh, 17 Dec). It now lives in a thin strip at the BOTTOM of the page (packed further down), so the
+        # toolbar + list get the top space. Only the small refresh button stays on the right here.
         self.livepcs_count = tk.StringVar(value="")
-        ttk.Label(top, textvariable=self.livepcs_count, style="CardHead.TLabel").pack(side="right", padx=(10, 2))
         ttk.Button(top, text="↻", width=3, command=lambda: self._livepcs_refresh(clicked=True)).pack(side="right")
         # the action buttons sit on the left in a WRAPPING bar, so none is clipped on a narrow window ("Disk health"
         # was showing as "Disl") - they drop to a second row instead (Rakesh, 15 Dec).
@@ -2121,10 +2122,10 @@ class App(tk.Tk):
         a.pack(fill="both", expand=True, pady=(0, 0))
         self.livepcs_tv = make_tree(
             a, ("ip", "cpu", "ram", "ramgb", "disk", "diskgb", "dstatus", "eth",
-                "agent", "live", "alerts", "dpdp", "state"),
+                "agent", "live", "shot", "alerts", "dpdp", "state"),
             ("IP", "CPU %", "RAM free", "RAM", "Disk free", "Disk", "Disk health", "Ethernet",
-             "Agent", "Live", "Alerts", "DPDP", "State"),
-            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 58, 86, 120), first=("PC", 150), sr=True)
+             "Agent", "Live", "Shot", "Alerts", "DPDP", "State"),
+            (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 48, 58, 86, 120), first=("PC", 150), sr=True)
         for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
                          ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
             self.livepcs_tv.tag_configure(tag, background=col)
@@ -2146,8 +2147,12 @@ class App(tk.Tk):
         self.livepcs_tv.bind("<MouseWheel>", _wheel)
         self.livepcs_tv.bind("<Button-4>", _wheel)
         self.livepcs_tv.bind("<Button-5>", _wheel)
-        ttk.Label(f, text="Click a PC to open its full details, issues, fixes and usage in a new window.",
-                  style="CardMuted.TLabel").pack(anchor="w", pady=(2, 0))
+        # bottom strip: the "click a PC" hint on the left and the fleet count line on the right, in one compact row
+        botline = tk.Frame(f, bg=nd_theme.PANEL)
+        botline.pack(fill="x", pady=(2, 0))
+        ttk.Label(botline, text="Click a PC to open its full details, issues, fixes and usage in a new window.",
+                  style="CardMuted.TLabel").pack(side="left")
+        ttk.Label(botline, textvariable=self.livepcs_count, style="CardMuted.TLabel").pack(side="right", padx=(10, 2))
         # The old below-the-list detail panel and action strip are gone - each PC opens in its own window now, so
         # the list is full-height and nothing is half-hidden (Rakesh, 12 Dec). Keep the attribute names other code
         # reads as harmless no-op placeholders.
@@ -2312,16 +2317,29 @@ class App(tk.Tk):
             # DPDP verdict per PC (OK / FIX / UPGRADE / REPLACE) right in the list, so you can see at a glance which
             # PCs need a fix, an OS upgrade, or a hardware replacement (Rakesh, 15 Dec: final result in the list).
             dpdp = self._dpdp_verdict_for(r.get("pc", ""))
+            # Screenshot dot: green = a shot in the last ~10 min, amber = within the hour, red = none/old. A plain
+            # coloured ball + a word so it reads on any theme (Tk can't tint one cell) (Rakesh, 17 Dec).
+            shot = {"green": "🟢 live", "amber": "🟡 slow", "red": "🔴 none"}.get(r.get("shot_dot", "red"), "🔴 none")
             label = r["pc"]
             if rename:
                 label = "%s  (was %s - right-click)" % (r["pc"], rename.get("old", ""))
             tv.insert("", "end", iid=r["pc"], text=label,
                       values=(r.get("ip", ""), pct(r.get("cpu")), pct(r.get("ram")), gb(r.get("ram_gb")),
                               pct(r.get("disk")), gb(r.get("disk_gb")), dh,
-                              r.get("eth") or "-", agent, fresh, alerts, dpdp, state),
+                              r.get("eth") or "-", agent, fresh, shot, alerts, dpdp, state),
                       tags=(tag,) if tag else ())
         stale_n = sum(1 for r in rows if r.get("stale"))
         old_n = sum(1 for r in rows if r.get("agent_old"))
+        # Auto-push the update: when any PC is on an older agent, queue "update-now" to ALL so every PC pulls the new
+        # agent on its next ~45s poll - no clicking "Update all agents" (Rakesh, 17 Dec: make upgrades faster). The
+        # want is a one-time token; PCs already current ignore it. Fires only when the old count changed, so it isn't
+        # re-queued every refresh. Truly ancient agents that can't self-update still need the one-time command.
+        try:
+            if old_n and old_n != getattr(self, "_last_old_n", -1):
+                self.queue_agent_want("ALL", "update-now")
+            self._last_old_n = old_n
+        except Exception:  # noqa: BLE001
+            pass
         extra = []
         if stale_n:
             extra.append("%d stale (no report in 1h+)" % stale_n)
@@ -2750,6 +2768,9 @@ class App(tk.Tk):
         row_stale = (self._livepcs_rows or {}).get(pc) or {}
         tag_label = ("Rename / edit details here (this PC is stale - it can't report its new name)..."
                      if row_stale.get("stale") else "Edit details (Tag: name, user, owner, dept)...")
+        menu.add_command(label="🖥  Remote desktop - connect to this PC now",
+                         command=lambda p=pc: self.open_remote_desktop(p))
+        menu.add_separator()
         menu.add_command(label=tag_label, command=lambda p=pc: self._livepcs_tag(p))
         menu.add_command(label="Check warranty online (copies serial)",
                          command=lambda p=pc: self._check_warranty(p))
