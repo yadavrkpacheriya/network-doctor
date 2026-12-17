@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.65"
+VERSION = "9.66"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -3978,6 +3978,28 @@ class App(tk.Tk):
         ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
                   text="Every PC's agent at a glance - problems first. Red = critical, amber = needs attention, "
                        "grey = not reporting. Pick a PC and use the buttons to fix or scan it.").pack(anchor="w")
+        # DATA FEEDS self-check (Rakesh, 17 Dec: "everything else showing blank") - one line per feed so a blank page
+        # is explained: how many PCs delivered it and whether it's fresh. A feed at 0 PCs is why that page is empty.
+        feedwrap = tk.Frame(w)
+        feedwrap.pack(fill="x", padx=10, pady=(0, 6))
+        tk.Label(feedwrap, text="Data feeds received (what the tabs read):", anchor="w",
+                 font=("", 10, "bold")).pack(anchor="w")
+        ftv = ttk.Treeview(feedwrap, columns=("pcs", "files", "fresh", "note"), show="tree headings", height=6)
+        ftv.heading("#0", text="Feed"); ftv.column("#0", width=170)
+        for c, h, wd in (("pcs", "PCs", 60), ("files", "Files", 60), ("fresh", "Newest", 110), ("note", "Status", 420)):
+            ftv.heading(c, text=h); ftv.column(c, width=wd)
+        ftv.tag_configure("empty", foreground="#b91c1c")
+        ftv.tag_configure("stale", foreground="#b45309")
+        try:
+            for fd in EP.data_feeds_status(folder):
+                am = fd.get("newest_age_min")
+                fresh = "-" if am is None else ("%dm ago" % am if am < 90 else "%dh ago" % (am // 60))
+                tag = "empty" if fd["pcs"] == 0 else ("stale" if (am is not None and am > 120) else "")
+                ftv.insert("", "end", text=fd["feed"], tags=(tag,) if tag else (),
+                           values=(fd["pcs"], fd["files"], fresh, fd["note"]))
+        except Exception as e:  # noqa: BLE001
+            ftv.insert("", "end", text="(error)", values=("", "", "", str(e)))
+        ftv.pack(fill="x")
         cols = ("agent", "reporting", "worst", "findings", "shots", "scan", "problems")
         tv = ttk.Treeview(w, columns=cols, show="tree headings", height=22)
         tv.heading("#0", text="PC")

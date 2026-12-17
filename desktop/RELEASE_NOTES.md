@@ -1,3 +1,10 @@
+## Network Doctor 9.66
+
+#### agent version 2.9.44   ·   mobile 1.94.0
+
+- **A single place that explains every blank page.** Computers > Diagnose all agents now opens with a "Data feeds received" panel: one line per feed the tabs read (Screenshots, Website history, Apps & usage, PC health, Connections, Logins, Self-heal, Activity timeline, File events, Data-copy) showing how many PCs delivered it, how many files, and how fresh. A feed at 0 PCs (red) is exactly why that page looks blank - so you can see the cause at a glance instead of checking each tab.
+- Verified end to end that the agent writes, syncs and the app reads the same set of files for every feed - no feed is missing from the upload filter.
+
 ## Network Doctor 9.65
 
 #### agent version 2.9.44   ·   mobile 1.94.0

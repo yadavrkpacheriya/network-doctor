@@ -145,6 +145,57 @@ def read_user_events(folder, pc=None, days=7, now=None, limit=5000):
     return out[:limit]
 
 
+def data_feeds_status(folder, now=None):
+    """A one-line health check per DATA FEED (screenshots, website history, usage, PC health, connections, logins,
+    self-heal, activity timeline, file events) so a blank page is explained: it says how many PCs delivered that feed
+    and how fresh it is, across every reports folder. Read-only; never raises (Rakesh, 17 Dec: find all the blanks at
+    once instead of one by one). Returns [{feed, pcs, files, newest_age_min, note}]."""
+    now = float(now if now is not None else time.time())
+    # feed label -> file glob (the same files the real readers use)
+    feeds = [
+        ("Screenshots", "shot-*.jpg"),
+        ("Website history", "histlog-*.csv"),
+        ("Apps & usage", "usage-*.json"),
+        ("PC health", "health-*.csv"),
+        ("Network connections", "conn-*.csv"),
+        ("Logins / auth", "auth-*.csv"),
+        ("Self-heal", "heal-*.csv"),
+        ("Activity timeline", "activity-*.csv"),
+        ("File events", "events-*.csv"),
+        ("Data-copy (leak)", "leak-*.csv"),
+    ]
+    out = []
+    for label, glob in feeds:
+        files = []
+        for d in _dirs(folder):
+            files += _files(d, glob)
+        pcs = set()
+        newest = 0.0
+        for p in files:
+            base = os.path.basename(p)
+            # PC name = between the prefix and the first -date / .ext; good enough for a count
+            stem = base.split("-", 1)[1] if "-" in base else base
+            stem = re.split(r"-\d{6,8}|\.", stem)[0]
+            if stem:
+                pcs.add(stem.upper())
+            try:
+                mt = os.path.getmtime(p)
+                if mt > newest:
+                    newest = mt
+            except OSError:
+                pass
+        age_min = int((now - newest) / 60) if newest else None
+        if not files:
+            note = "No PC has sent this yet"
+        elif age_min is not None and age_min > 120:
+            note = "Last received %dh ago - check if agents are reporting" % (age_min // 60)
+        else:
+            note = "OK"
+        out.append({"feed": label, "pcs": len(pcs), "files": len(files),
+                    "newest_age_min": age_min, "note": note})
+    return out
+
+
 def fleet_diagnostics(folder, now=None, latest_agent=None, stale_s=3600):
     """One diagnosis per agent PC, so every PC's issues are seen at once (Rakesh, 14 Dec: a diagnostics menu for
     all agents to find all issues at once). Merges live_pcs (agent version, freshness, health, open findings), the
