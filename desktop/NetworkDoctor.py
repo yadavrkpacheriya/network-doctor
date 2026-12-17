@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.58"
+VERSION = "9.59"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9680,7 +9680,8 @@ class App(tk.Tk):
         tname = "Network Doctor LAN (phone link, PC reports, speed test)"
         core.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={tname}"], 10)
         core.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={tname}", "dir=in", "action=allow",
-                  "protocol=TCP", f"localport=8787,{NT.LAN_PORT}", "remoteip=localsubnet", "profile=any"], 10)
+                  "protocol=TCP", f"localport=8787,{NT.LAN_PORT}",
+                  "remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "profile=any"], 10)
         # Clicking Cancel in Windows' "allow this app" prompt silently adds BLOCK rules for the exe. A block rule
         # wins over every allow rule, so the router log / NetFlow / phone link never arrive. Remove those.
         exe = sys.executable.replace("'", "''")
@@ -12763,11 +12764,22 @@ class App(tk.Tk):
         failed even with a fixed public IP (Rakesh, 11 Dec). So: if direct remote is on, the TCP rule allows ANY
         remote IP (the app's token is still required on every call, so the open port is not an open door); otherwise
         it stays local-subnet only. UDP discovery is always LAN-only. Idempotent and self-healing; needs admin."""
-        if not core.IS_WIN or not core.is_admin():
+        if not core.IS_WIN:
+            return
+        if not core.is_admin():
+            # Not admin -> we can't add the rule, so the phone can't reach this PC. Say so plainly instead of failing
+            # silently (Rakesh, 17 Dec: phone can't connect even on the same Wi-Fi) - the fix is to run as admin once.
+            self.q.put(("call", lambda: self._log_event(
+                "warning", "Phone can't connect: Windows Firewall port (TCP 8787) needs administrator to open. "
+                "Restart Network Doctor as Administrator once (the firewall rule is then permanent).", "Phone link")))
             return
         name = "Network Doctor phone link"
         direct_on = bool(self._settings().get("remote_addr"))      # set when direct remote access is configured
-        scope = "any" if direct_on else "localsubnet"
+        # Allow the whole private LAN, not only the exact subnet: a PC on 192.168.0.x and a phone on 192.168.1.x (or
+        # a separate Wi-Fi SSID / guest range) are both "on the network" but a 'localsubnet' rule blocks the phone
+        # (Rakesh, 17 Dec: not reachable even on the same network). 'any' when direct remote is on. The app's token is
+        # still required on every call, so a wider firewall scope is not an open door.
+        scope = "any" if direct_on else "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
         try:
             # recreate the TCP rule each time with the right scope (delete-then-add), so turning direct remote on or
             # off actually widens/narrows it instead of being skipped because a rule already exists.

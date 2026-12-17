@@ -1,3 +1,9 @@
+## Network Doctor 9.59
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- Fixed the phone not reaching the PC even on the same network. The Windows Firewall rule for the phone link (TCP 8787) was limited to the exact subnet, so a PC on 192.168.0.x and a phone on 192.168.1.x (or a separate Wi-Fi / guest range) couldn't connect; it now allows the whole private LAN (10.x, 172.16-31.x, 192.168.x). And if the app isn't running as administrator - which means it can't open the firewall at all - it now says so plainly ("restart as Administrator once"), instead of the phone just showing "PC not reachable".
+
 ## Network Doctor 9.58
 
 #### agent version 2.9.42   ·   mobile 1.94.0
