@@ -1,3 +1,9 @@
+## Network Doctor 9.55
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- One-click fixes for the worst network faults. "Check the whole LAN" already finds a switching loop or a broadcast flood and names the exact port and device MAC causing it; now a single click fixes it live on the router - "Block the looping port (etherX)" disables just that port immediately (reversible - re-enable it after you pull the duplicate cable), or "Turn on loop/storm protection" applies loop-protect / storm-control / IGMP snooping so it's fixed for good without disabling anything. No more copying a script into WinBox.
+
 ## Network Doctor 9.54
 
 #### agent version 2.9.42   ·   mobile 1.94.0

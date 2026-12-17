@@ -2045,6 +2045,9 @@ class SlowTab:
         ttk.Label(r3, textvariable=self.var_prog, foreground="#5b21b6").pack(side="left", padx=8)
         self.btn_fix = ttk.Button(r3, text="Fix this on the router", command=self.fix, state="disabled")
         self.btn_fix.pack(side="right")
+        # one click for the gentler fix (loop-protect / storm-control) that fixes a loop/flood WITHOUT disabling a port
+        self.btn_fix_alt = ttk.Button(r3, text="Turn on loop/storm protection", command=self.fix_alt, state="disabled")
+        self.btn_fix_alt.pack(side="right", padx=6)
         ttk.Button(r3, text="Copy report", command=self.copy).pack(side="right", padx=6)
         # The "run this on the user's PC" command is a single line - a copy button removes any guesswork about
         # what to paste and in what order (Rakesh, 26 Nov: the command in the box wasn't selectable).
@@ -2256,8 +2259,19 @@ class SlowTab:
             t.insert("end", self.S.compare_command(m.get("url", "")) + "\n")
         t.configure(state="disabled")
         a = (f or {}).get("action") or ""
-        self.btn_fix.configure(state="normal" if a else "disabled",
-                               text="Open the right tool" if a.startswith("open:") else "Fix this on the router")
+        # for a loop/flood, make the primary button say "Block the port" so it's obvious what one click does
+        if a == "lan:block_port" and (f or {}).get("lan_port"):
+            fix_text = "Block the looping port (%s)" % (f or {}).get("lan_port")
+        elif a.startswith("open:"):
+            fix_text = "Open the right tool"
+        else:
+            fix_text = "Fix this on the router"
+        self.btn_fix.configure(state="normal" if a else "disabled", text=fix_text)
+        # the gentler alternate (loop-protect / storm-control) is enabled only when the finding offers one
+        try:
+            self.btn_fix_alt.configure(state="normal" if (f or {}).get("lan_alt") else "disabled")
+        except Exception:  # noqa: BLE001
+            pass
 
     def lan_check(self):
         """Read the router's layer-2 health (broadcast storms, switching loops, slow/half-duplex ports, proxy-ARP).
@@ -2286,7 +2300,10 @@ class SlowTab:
                 a = f.get("action")
                 norm.append({"sev": f.get("sev", "info"), "title": f.get("title", ""), "conf": "",
                              "evidence": f.get("evidence", []), "fixes": f.get("fixes", []),
-                             "action": ("lan:" + a) if a else None, "score": 0})
+                             "action": ("lan:" + a) if a else None, "score": 0,
+                             # kept so the one-click "Fix now" can apply it LIVE on the router (Rakesh, 17 Dec)
+                             "lan_action": a, "lan_port": f.get("port", ""), "lan_mac": f.get("mac", ""),
+                             "lan_alt": f.get("alt_action", "")})
             q.put(("call", lambda: self._lan_done(norm)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2310,6 +2327,30 @@ class SlowTab:
     def _lan_fix_script(self, action):
         import nd_lanhealth as LH
         return LH.fix_script(action, lan=self._lan_iface(), ports=self._bridge_ports())
+
+    def _lan_apply_live(self, action, port=""):
+        """Apply a LAN fix LIVE on the router over the API in one click (Rakesh, 17 Dec). Returns (ok, message)."""
+        import nd_lanhealth as LH
+        c = self.app.router_client(ask=True)
+        if not c:
+            return False, "Need the router login first (Setup > router login) to apply this automatically."
+        try:
+            return LH.apply_fix(c, action, port=port, bridge=self._lan_iface())
+        except Exception as e:  # noqa: BLE001
+            return False, "Could not apply on the router: %s" % e
+
+    def fix_alt(self):
+        """The alternate, non-disruptive fix for the selected loop/storm finding: turn on loop protection / storm
+        control / IGMP snooping on the router, so nothing gets disabled (Rakesh, 17 Dec one-click)."""
+        sel = self.tv.selection()
+        f = self.items.get(sel[0]) if sel else None
+        alt = (f or {}).get("lan_alt", "")
+        if not alt:
+            messagebox.showinfo(APP, "No alternate fix for this item - use 'Fix this on the router'.", parent=self.app)
+            return
+        ok, msg = self._lan_apply_live(alt)
+        messagebox.showinfo(APP, msg, parent=self.app)
+        self.app._health_log("LAN fix", "info", msg)
 
     def _lan_iface(self):
         try:
@@ -2378,13 +2419,31 @@ class SlowTab:
                 self.app.show_tab(where)
             return
         if a.startswith("lan:"):
-            scr = self._lan_fix_script(a[4:])
-            if a == "lan:mac_winbox_find_loop":
+            act = a[4:]
+            if act == "mac_winbox_find_loop":
+                scr = self._lan_fix_script(act)
                 messagebox.showinfo(APP, "This is a read-only command. Paste it in WinBox > New Terminal to see "
                                          "which ports share a MAC (the looped cable):\n\n" + scr, parent=self.app)
                 return
-            if scr:
-                self.app.router_apply(scr, f"LAN fix: {f['title']}")
+            # One-click LIVE fix for a loop / storm: block the exact culprit port (or apply the cap) on the router
+            # right now, with a plain confirm, and say what to undo (Rakesh, 17 Dec: find the real device and fix it
+            # in one click). block_port is reversible - re-enable the port after pulling the duplicate cable.
+            port = (f or {}).get("lan_port", "")
+            if act == "block_port" and port:
+                if not messagebox.askyesno(APP, "Loop / broadcast flood found on port '%s'.\n\nBlock (disable) that "
+                                                "port now to stop it immediately? This is reversible - re-enable the "
+                                                "port after you remove the duplicate cable or the faulty device.\n\n"
+                                                "Tip: 'Turn on loop protection' (the other button) fixes it for good "
+                                                "without disabling a port." % port, parent=self.app):
+                    return
+                ok, msg = self._lan_apply_live("block_port", port=port)
+                messagebox.showinfo(APP, msg, parent=self.app)
+                self.app._health_log("LAN fix", "warning" if ok else "info",
+                                     ("Blocked port %s (loop/flood)" % port) if ok else msg)
+                return
+            # other live fixes (storm control, igmp snoop, loop protect, proxy-arp off)
+            ok, msg = self._lan_apply_live(act, port=port)
+            messagebox.showinfo(APP, msg, parent=self.app)
             return
         if a == "queue_fair" and not self.mbps:
             messagebox.showinfo(APP, "Type your internet plan speed (Mbps) first, then run the check again.")

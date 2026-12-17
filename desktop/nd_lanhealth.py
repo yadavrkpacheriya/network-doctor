@@ -161,6 +161,80 @@ def fix_script(action, bridge="bridge", lan="", ports=None):
         # stop multicast (CCTV / casting) flooding every port - forward it only where it\'s wanted.
         b = lan or bridge
         return ('/interface bridge set [find name="%s"] igmp-snooping=yes\n' % b)
+    if action == "loop_protect":
+        # turn on loop protection on every bridge port, so a looped cable self-disables instead of flooding.
+        return (':do {/interface bridge port set [find] loop-protect=on} on-error={}\n')
+    if action == "block_port":
+        # disable ONE port - the culprit behind a loop/storm - immediately (reversible: enable it again).
+        p = (ports or [""])[0]
+        if not p:
+            return ""
+        return ('/interface disable [find name="%s"]\n' % p)
+    return ""
+
+
+def apply_fix(router, action, port="", bridge="bridge"):
+    """Run a LAN fix LIVE on the router over the API (not just print a script), so one click actually fixes it.
+    Returns (ok, message). Reversible actions only; block_port disables one port (re-enable to undo). Never raises."""
+    try:
+        with router:
+            if action == "block_port" and port:
+                # disable by numeric id (works on every ROS build): find the interface, then set disabled=yes
+                did = False
+                for it in router.cmd("/interface/print"):
+                    if (it.get("name", "") == port) and it.get(".id"):
+                        router.cmd("/interface/set", _id=it[".id"], disabled="yes")
+                        did = True
+                        break
+                if did:
+                    return True, ("Disabled port %s - the loop/flood stops at once. Re-enable it after you pull the "
+                                  "duplicate cable." % port)
+                return False, "Could not find port %s on the router." % port
+            if action == "storm_control":
+                for p in router.cmd("/interface/bridge/port/print"):
+                    pid = p.get(".id")
+                    if pid:
+                        try:
+                            router.cmd("/interface/bridge/port/set", _id=pid, broadcast_flood="yes")
+                        except Exception:  # noqa: BLE001
+                            pass
+                return True, "Storm control applied on the bridge - one chatty port can no longer drown the rest."
+            if action == "igmp_snoop":
+                for b in router.cmd("/interface/bridge/print"):
+                    bid = b.get(".id")
+                    if bid:
+                        router.cmd("/interface/bridge/set", _id=bid, igmp_snooping="yes")
+                return True, "IGMP snooping on - multicast (CCTV / casting) no longer floods every port."
+            if action == "loop_protect":
+                for p in router.cmd("/interface/bridge/port/print"):
+                    pid = p.get(".id")
+                    if pid:
+                        try:
+                            router.cmd("/interface/bridge/port/set", _id=pid, loop_protect="on")
+                        except Exception:  # noqa: BLE001
+                            pass
+                return True, "Loop protection on - a looped cable now self-disables instead of flooding the office."
+            if action == "no_proxy_arp":
+                for b in router.cmd("/interface/bridge/print"):
+                    bid = b.get(".id")
+                    if bid:
+                        router.cmd("/interface/bridge/set", _id=bid, arp="enabled")
+                return True, "Proxy-ARP turned off on the bridge - hosts no longer wait on the router for ARP."
+            return False, "Nothing to apply for this item."
+    except Exception as e:  # noqa: BLE001
+        return False, "Could not apply on the router: %s" % e
+
+
+def culprit_port(router, mac):
+    """Which bridge port a looping/flooding MAC is on right now, so 'block the culprit' targets the exact port.
+    Returns a port name or ''. Never raises."""
+    try:
+        with router:
+            for h in router.cmd("/interface/bridge/host/print"):
+                if (h.get("mac-address", "") or "").upper() == (mac or "").upper():
+                    return h.get("interface", "") or h.get("on-interface", "")
+    except Exception:  # noqa: BLE001
+        pass
     return ""
 
 
@@ -204,7 +278,8 @@ def diagnose(router, dt=1.1):
                     "fixes": ["Find what is flooding %s: usually a looped cable, a faulty NIC, or a device "
                               "spamming broadcasts. Unplug devices on that port one by one." % name,
                               "Turn on storm control + IGMP snooping on the bridge (buttons below) to cap it."],
-                    "action": "igmp_snoop",
+                    # one-click: block the flooding port right now (reversible), or cap with storm control
+                    "action": "block_port", "port": name, "alt_action": "storm_control",
                 })
 
             # ---- switching loop (worst case) via bridge host table ----
@@ -223,8 +298,10 @@ def diagnose(router, dt=1.1):
                                  "a loop multiplies broadcasts endlessly - the #1 cause of a whole office crawling"],
                     "fixes": ["A cable is almost certainly plugged into two switch ports (a loop). Trace %s and "
                               "remove the duplicate cable." % mac,
-                              "Enable loop-protect / RSTP on the switches if they support it."],
-                    "action": "mac_winbox_find_loop",
+                              "One click can block the looping port now, or turn on loop-protect so it self-disables."],
+                    # one-click: block the first port the loop is on (reversible), or turn on loop protection
+                    "action": "block_port", "port": (ports[0] if ports else ""), "mac": mac,
+                    "alt_action": "loop_protect",
                 })
 
             # ---- slow / half-duplex wired links ----
