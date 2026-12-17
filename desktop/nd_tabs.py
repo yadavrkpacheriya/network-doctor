@@ -2459,6 +2459,11 @@ class AlertsTab:
         self.var_group = tk.BooleanVar(value=True)
         ttk.Checkbutton(top, text="One line per PC", variable=self.var_group,
                         command=self.refresh).pack(side="left", padx=(10, 0))
+        # Hide the likely-false / environmental noise from the LIST by default, so the full list shows the real
+        # issues, not 100+ rows (Rakesh, 17 Dec: "still showing more than 100 alerts in full list"). Tick to see them.
+        self.var_showfalse = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text="Show likely-false too", variable=self.var_showfalse,
+                        command=self.refresh).pack(side="left", padx=(10, 0))
         ttk.Button(top, text="Export to Excel (CSV)", command=lambda: self.export("csv")).pack(side="right")
         self.var_auto = tk.BooleanVar(value=app._settings().get("auto_fix", True))
 
@@ -2559,6 +2564,10 @@ class AlertsTab:
         # column header still sorts by priority on a click.
         xs.sort(key=lambda x: (x.get("status") != "open", -x["last"], x["prio"]))
         seen = set()
+        # Hide the likely-false / environmental noise from the list unless the user asks to see it, so the full list
+        # is the REAL issues, not a wall of 100+ (Rakesh, 17 Dec). Already-fixed rows always stay visible.
+        if not self.var_showfalse.get():
+            xs = [x for x in xs if x.get("status") == "fixed" or self._verdict_of(x) != "likely_false"]
         # Insert only what a person will actually look at. Building 1500 Tk tree rows on the UI thread was a
         # real freeze as the alert log grew; the newest open alerts are first after the sort, so cap the render
         # and show a note if more exist (Rakesh, 24 Nov: PC app stops responding).

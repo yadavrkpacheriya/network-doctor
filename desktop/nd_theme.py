@@ -143,9 +143,9 @@ def apply(root):
 
     # Tables: white, roomy rows, a quiet heading - the default was a cramped grey grid.
     st.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT, bordercolor=LINE,
-                 borderwidth=1, relief="solid", rowheight=max(26, line + 11), font=(fam, 10))
+                 borderwidth=1, relief="solid", rowheight=max(22, line + 6), font=(fam, 10))  # compact rows (17 Dec)
     st.configure("Treeview.Heading", background="#f1f5f9", foreground=MUTED, relief="flat",
-                 font=(fam, 9, "bold"), padding=(6, 6), bordercolor=LINE)
+                 font=(fam, 9, "bold"), padding=(5, 3), bordercolor=LINE)
     st.map("Treeview.Heading", background=[("active", "#e2e8f0")])
     st.map("Treeview", background=[("selected", SEL)], foreground=[("selected", INK)])
 

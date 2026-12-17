@@ -1,3 +1,10 @@
+## Network Doctor 9.53
+
+#### agent version 2.9.41   ·   mobile 1.94.0
+
+- The alerts / Fixer list no longer shows 100+ rows. Likely-false and environmental noise is now hidden from the list by default (it was only being counted before), so the full list shows the real issues that need you. Tick "Show likely-false too" if you ever want to see them.
+- The app is more compact: table rows and column headings are tighter, so every list fits more on screen without scrolling.
+
 ## Network Doctor 9.52
 
 #### agent version 2.9.41   ·   mobile 1.94.0
