@@ -3904,6 +3904,20 @@ class SectionNav:
         if getattr(self, "_reflow_sub_w", -1) == width:
             return                                  # same width - avoid a Configure feedback loop
         self._reflow_sub_w = width
+        # Clear any grid rows/cols left over from a PREVIOUS section's sub-tabs before re-laying out. Without this,
+        # a section with 2 rows of sub-tabs (e.g. Fixer AI) left row-1's reserved height behind, so a 1-sub-tab page
+        # like Computers showed a grey band between the menu and the list (Rakesh, 17 Dec: white space won't go).
+        try:
+            self.sub.grid_propagate(True)
+            rows_n, cols_n = self.sub.grid_size()[1], self.sub.grid_size()[0]
+            for _k, cell in cells:
+                cell.grid_forget()
+            for r in range(rows_n):
+                self.sub.grid_rowconfigure(r, minsize=0, weight=0)
+            for c in range(cols_n):
+                self.sub.grid_columnconfigure(c, minsize=0, weight=0)
+        except Exception:  # noqa: BLE001
+            pass
         row = col = used = 0
         for _key, cell in cells:
             w = cell.winfo_reqwidth() + 2

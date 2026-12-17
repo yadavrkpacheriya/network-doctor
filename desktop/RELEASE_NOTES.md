@@ -1,3 +1,9 @@
+## Network Doctor 9.61
+
+#### agent version 2.9.43   ·   mobile 1.94.0
+
+- **Grey gap between the menu and the list is gone for real.** The real cause: the sub-tab row kept the reserved height from the previous section (e.g. Fixer AI's two rows of sub-tabs), so a one-sub-tab page like Computers showed an empty band. The sub-tab row now resets its height on every section, so the list starts right under the menu.
+
 ## Network Doctor 9.60
 
 #### agent version 2.9.43   ·   mobile 1.94.0
