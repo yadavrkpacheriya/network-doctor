@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.45"
+VERSION = "9.46"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7239,6 +7239,19 @@ class App(tk.Tk):
             if self.nav.current() == "home" and time.time() - getattr(self, "_home_ref_t", 0) > 6:
                 self._home_ref_t = time.time()
                 self.home.refresh()
+                # Keep the TOP BAR's device count in step with the Home card. After a scan finishes, background
+                # liveness pings keep marking a few more devices online (phones that answer late, devices that wake),
+                # and the Home card - refreshed here every 6 s - picked those up while the top bar stayed frozen at
+                # the number counted the moment the scan ended. That made the two disagree (Rakesh, 17 Dec: top bar
+                # 96, Home card 103). Re-read the live count into the top bar on the same beat, keeping its "Last
+                # scan (time)" label, so both always show the same number. Only while NOT scanning (during a scan the
+                # scan driver owns var_sum and shows its live progress).
+                if not getattr(self, "scanning", False) and getattr(self, "snapshot_t", None):
+                    try:
+                        when = time.strftime("%d-%b %H:%M", time.localtime(self.snapshot_t))
+                        self.var_sum.set(f"Last scan ({when}):  " + self._summary_text())
+                    except Exception:  # noqa: BLE001
+                        pass
             if time.time() - getattr(self, "_upd_tick_t", 0) > 60:  # hourly + daily-15:00 update check
                 self._upd_tick_t = time.time()
                 self._daily_update()
@@ -8179,7 +8192,9 @@ class App(tk.Tk):
         self._evaluate("Full scan", self.issues, dhcp_tested=True)
         self._auto_label()
         self._tab_changed()
-        self.snapshot_t = 0
+        # Mark WHEN this scan's device list was counted, so the top bar's live refresh (in _tick) can show a correct
+        # "Last scan (time)" label while it keeps the count in step with the Home card (Rakesh, 17 Dec count mismatch).
+        self.snapshot_t = time.time()
         self._snapshot_save()
 
     def _summary_text(self):

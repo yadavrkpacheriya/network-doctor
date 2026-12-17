@@ -1,3 +1,9 @@
+## Network Doctor 9.46
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- Fixed the device count disagreeing between the top bar and the Home card (e.g. 96 vs 103). After a scan finished, a few more devices kept coming online in the background (phones that answer late, devices waking up); the Home card picked them up but the top bar stayed frozen at the scan-end number. The top bar now stays in step with the live count, so both always show the same total.
+
 ## Network Doctor 9.45
 
 #### agent version 2.9.39   ·   mobile 1.93.0
