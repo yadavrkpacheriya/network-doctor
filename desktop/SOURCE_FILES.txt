@@ -47,6 +47,7 @@ nd_ipintel.py
 nd_ipmap.py
 nd_remotedesktop.py
 nd_selfheal.py
+nd_fixerkb.py
 nd_dvrip.py
 nd_pccare.py
 nd_pcengine.py

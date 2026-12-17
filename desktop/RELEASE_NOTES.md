@@ -1,3 +1,9 @@
+## Network Doctor 9.50
+
+#### agent version 2.9.40   ·   mobile 1.93.0
+
+- The Fixer AI now answers questions and checks outages - using only free internet, no paid AI and no key. An **Ask box** lets you type a problem (an error code, a symptom, a message) and get the likely cause and the exact fix instantly from a built-in guide that ships inside the app and works offline. A **"Check outages (is it down?)"** button reaches common services (Google, Microsoft 365, GitHub) and your own line directly and tells you plainly whether it's an outage on their side or a problem with your connection. The app also keeps **your own outage history** - whenever your line, the router feeds or the app itself had trouble - so you can see a 30-day history of problems and what fixed them.
+
 ## Network Doctor 9.49
 
 #### agent version 2.9.40   ·   mobile 1.93.0

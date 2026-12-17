@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.49"
+VERSION = "9.50"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5173,10 +5173,73 @@ class App(tk.Tk):
         ttk.Button(top, text="What would it fix? (dry run)", command=lambda: (_run(dry=True), _fill())).pack(
             side="right", padx=6)
         ttk.Label(w, text="Network Doctor watches its own health and the network, and fixes the routine problems by "
-                          "itself - no internet, no AI. Risky fixes (that could disrupt a device) are only suggested.",
+                          "itself - no paid AI, no key. Risky fixes (that could disrupt a device) are only suggested.",
                   foreground="#667085", wraplength=720, justify="left").pack(anchor="w", padx=10)
+
+        # --- Ask box (offline knowledge base) + outage check (free internet, no AI) ---
+        ask = ttk.Frame(w)
+        ask.pack(fill="x", padx=10, pady=(6, 0))
+        ttk.Label(ask, text="Ask / describe a problem:").pack(side="left")
+        var_q = tk.StringVar()
+        ent = ttk.Entry(ask, textvariable=var_q, width=40)
+        ent.pack(side="left", padx=4)
+        ttk.Button(ask, text="Answer", command=lambda: _answer()).pack(side="left")
+        ttk.Button(ask, text="Check outages (is it down?)", command=lambda: _outages()).pack(side="right")
+        ent.bind("<Return>", lambda _e: _answer())
+
         box = nd_tabs.UI["text_box"](w)
         box.configure(font=("Consolas", 10))
+
+        def _answer():
+            import nd_fixerkb as KB
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            q = var_q.get().strip()
+            hits = KB.ask(q)
+            if not hits:
+                box.insert("end", "  No match in the built-in guide for that. Try different words (an error code, a "
+                           "symptom), or run 'Check & heal now' to let the app inspect itself.\n", "mute")
+            for hdr in hits:
+                box.insert("end", "  " + hdr["title"] + "\n", "ok")
+                box.insert("end", "    Likely cause: " + hdr["cause"] + "\n", "mute")
+                box.insert("end", "    Fix: " + hdr["fix"] + "\n\n", "mute")
+            box.configure(state="disabled")
+
+        def _outages():
+            import nd_fixerkb as KB
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("end", "  Checking common services and your line (free, no AI)...\n\n", "mute")
+            box.configure(state="disabled")
+            w.update_idletasks()
+
+            def work():
+                rows = KB.check_status()
+                v = KB.verdict(rows)
+                if any(r["state"] == "down" for r in rows):
+                    KB.log_outage("service", v)
+
+                def done():
+                    if not box.winfo_exists():
+                        return
+                    box.configure(state="normal")
+                    box.delete("1.0", "end")
+                    box.insert("end", "  " + v + "\n\n", "warn" if "outage" in v or "DOWN" in v or "down" in v
+                               else "ok")
+                    for r in rows:
+                        mark = {"up": "UP  ", "slow": "SLOW", "down": "DOWN", "offline": "----"}.get(r["state"], "?")
+                        ms = ("  %d ms" % r["ms"]) if r.get("ms") else ""
+                        tagc = "ok" if r["state"] == "up" else "warn" if r["state"] in ("slow", "down") else "mute"
+                        box.insert("end", "    %s  %s%s\n" % (mark, r["name"], ms), tagc)
+                    hist = KB.read_outages(30)
+                    if hist:
+                        box.insert("end", "\n  Your outage history (last 30 days):\n", "mute")
+                        for e in list(reversed(hist))[:12]:
+                            when = time.strftime("%d-%b %H:%M", time.localtime(e["t"]))
+                            box.insert("end", "    [%s] %s: %s\n" % (when, e["kind"], e["detail"]), "mute")
+                    box.configure(state="disabled")
+                self.after(0, done)
+            threading.Thread(target=work, daemon=True).start()
 
         def _run(dry=False):
             try:
@@ -8137,6 +8200,14 @@ class App(tk.Tk):
         res = self._heal_engine.run_once(self._heal_signals(), self._heal_actions(), auto=auto)
         for row in res["fixed"]:
             self._health_log("Self-heal", "info", "Fixed: %s - %s" % (row["title"], row.get("explain", "")))
+            # keep an outage history for the big network/app problems, so Rakesh can see a history later
+            if row["name"] in ("gateway_unreachable", "dns_broken", "monitor_down", "share_down", "feeds_stale"):
+                try:
+                    import nd_fixerkb as KB
+                    KB.log_outage("app" if "down" in row["name"] or "feeds" in row["name"] else "network",
+                                  row["title"])
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _heal_probe(self):
         """Cheap network probes for the healer: is DNS resolving, is the gateway answering. Cached on self."""
