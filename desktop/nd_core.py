@@ -1196,6 +1196,35 @@ def categorize(d, gw):
         return CAT_ROUTER, "default gateway of this network"
     if d.get("self"):
         return CAT_PC, "this computer (running the scan)"
+
+    # ---- CROSS-CHECK LAYER (Rakesh, 17 Dec: "cross check every detail - mac brand, type etc - so this won't
+    # repeat"). Before the per-port rules below, settle the cases where a device's network-card MAKER is a strong,
+    # single-purpose brand that should outrank ONE stray conflicting port. A maker only makes one kind of thing:
+    # a phone-brand MAC is a phone, a camera-brand MAC is a camera, etc. The ONLY things allowed to overrule a
+    # brand are hard, type-specific signals the brand's own devices can't fake:
+    #   * a real router API port (MikroTik Winbox/API 8291/8728) or a UPnP router type -> genuine network gear;
+    #   * a type's OWN protocol port (a camera's 34567/37777, a printer's 9100/515/631, biometric 4370) -> that type.
+    # This means a lone management/web port (7547 TR-069, 80/443, 8080) can never flip a known phone/camera/printer
+    # into the wrong box again. Weak/ambiguous vendors (Intel, Realtek - used in many device kinds) are left to the
+    # detailed rules below, which weigh ports + name + TTL together.
+    _router_hard = bool(p & {8291, 8728}) or "internetgatewaydevice" in uptxt or "wandevice" in uptxt
+    if not _router_hard:
+        # phone brand -> phone, unless a camera/printer/biometric OWN-port says otherwise (a phone never opens those)
+        if (_has(v, V_PHONE) or re.search(PHONE_NAMES, name)) and not (p & {34567, 37777, 9100, 515, 631, 4370}):
+            if 62078 in p:
+                return CAT_PHONE, "Apple device port"
+            extra = "; a management/web port is open but the maker is a phone brand" if (p & {7547, 80, 443, 8080}) else ""
+            return CAT_PHONE, "phone brand (" + (d["vendor"] or "known phone maker") + ")" + extra
+        # camera brand -> camera, unless strong Windows file-sharing says it's really a PC with camera software
+        if _has(v, V_CAM) and not (p & {135, 139, 445, 3389} or d["names"].get("netbios") or d["names"].get("smb")):
+            return CAT_CAM, "camera brand (" + (d["vendor"] or "known camera maker") + ")"
+        # printer brand -> printer, unless Windows file-sharing (printer MACs don't run SMB/RDP)
+        if _has(v, V_PRN) and not (p & {445, 3389}):
+            return CAT_PRN, "printer brand (" + (d["vendor"] or "known printer maker") + ")"
+        # biometric brand -> biometric
+        if _has(v, V_BIO):
+            return CAT_BIO, "biometric brand (" + (d["vendor"] or "known biometric maker") + ")"
+
     cam_ports = p & {554, 37777, 34567}
     # A real PC is never a camera. A Windows box that happens to answer on 554 (media/streaming software, or a
     # leftover service) was being mis-filed as a camera just because RTSP was open. So FIRST settle strong

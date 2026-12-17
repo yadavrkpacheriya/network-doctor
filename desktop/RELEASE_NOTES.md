@@ -1,3 +1,10 @@
+## Network Doctor 9.42
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- Device classification now cross-checks the maker against the ports instead of trusting the first matching port. A single-purpose brand MAC (a phone, camera, printer or biometric maker) decides the device type and a lone stray port can't flip it into the wrong box - so a phone with a management or web port stays a phone, a camera with an odd port stays a camera, and so on. Genuine type signals still win: a real router API port (MikroTik 8291/8728) or a UPnP router type keeps a device as network equipment, a camera's own video port keeps it a camera, etc.
+- Home search is more forgiving and finds more. It now ranks results by how many of your words match (instead of needing every word), so near-misses still return something, and "free ip" (and spare / available / unused IP, IP pool, range) now jumps to IP-MAC binding.
+
 ## Network Doctor 9.41
 
 #### agent version 2.9.39   ·   mobile 1.93.0

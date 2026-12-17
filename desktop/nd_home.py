@@ -173,7 +173,7 @@ class HomeTab:
             ("Network map", "map topology diagram layout", tab("map")),
             ("Login sweep", "login sweep password camera credentials", tab("sweep")),
             ("Guests", "guest guests phone block unblock visitor", tab("guests")),
-            ("IP-MAC binding", "fixed ip binding reserve dhcp static", tab("binding")),
+            ("IP-MAC binding (fixed / free IPs)", "fixed ip binding reserve dhcp static free ip available ip spare ip unused ip next free ip ip pool range assign address", tab("binding")),
             ("Network guard (firewall)", "firewall guard block dns private mac rogue", tab("t_guard")),
             ("Website firewall", "block website site youtube games adult filter", tab("t_website")),
             ("Login attempts", "login attempts attack brute force security who", tab("t_login")),
@@ -237,11 +237,26 @@ class HomeTab:
         if not q:
             self._search_hint.configure(text=self._search_ph)
             return
-        hits = []
+        # Forgiving search (Rakesh, 17 Dec: "free ip" returned nothing). RANK by how many of the typed words match,
+        # instead of demanding ALL of them - so a near-miss or an extra word still finds the menu. Each typed word
+        # scores if it appears anywhere in the label or keywords (substring, so "ip" matches "free ip"); a word that
+        # matches the visible LABEL scores higher than one matching only a hidden keyword. Results are sorted best
+        # first; anything with at least one match is shown.
+        words = [w for w in q.split() if w]
+        scored = []
         for label, keywords, action in self._search_index():
-            hay = (label + " " + keywords).lower()
-            if all(part in hay for part in q.split()):
-                hits.append((label, action))
+            lab = label.lower()
+            hay = lab + " " + keywords.lower()
+            score = 0
+            for w in words:
+                if w in lab:
+                    score += 2        # a word in the visible name counts double
+                elif w in hay:
+                    score += 1
+            if score > 0:
+                scored.append((score, label, action))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        hits = [(label, action) for _s, label, action in scored]
         self._search_hint.configure(text=("%d match(es)" % len(hits)) if hits else "No menu matches that - try another word")
         self._search_last_hits = hits
         for label, action in hits[:8]:

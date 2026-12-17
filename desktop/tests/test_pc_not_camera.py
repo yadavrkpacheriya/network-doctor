@@ -141,3 +141,33 @@ class PhoneVsRouter(unittest.TestCase):
         # defensive: even if a vendor string somehow matched a phone brand, a MikroTik API port keeps it network gear
         c, why = self.cat(ports=(8291,), vendor="Google, Inc.")
         self.assertEqual(c, core.CAT_NET)
+
+
+class CrossCheckVendorWins(unittest.TestCase):
+    """Cross-check layer (17 Dec): a single-purpose brand MAC outranks one stray conflicting port, so a device is
+    never flipped into the wrong box by a lone management/web port. Hard type signals still win."""
+
+    def cat(self, **kw):
+        return core.categorize(dev(**kw), "192.168.0.1")
+
+    def test_camera_brand_with_only_a_web_port_stays_camera(self):
+        c, _ = self.cat(ports=(80,), vendor="CP Plus")
+        self.assertEqual(c, core.CAT_CAM)
+
+    def test_printer_brand_with_web_port_stays_printer(self):
+        c, _ = self.cat(ports=(80, 443), vendor="Canon")
+        self.assertEqual(c, core.CAT_PRN)
+
+    def test_biometric_brand_is_biometric(self):
+        c, _ = self.cat(ports=(80,), vendor="ZKTeco")
+        self.assertEqual(c, core.CAT_BIO)
+
+    def test_camera_brand_with_smb_stays_camera(self):
+        # a camera brand outranks a stray SMB guess (cameras can expose odd ports; the brand is the stronger signal)
+        c, _ = self.cat(ports=(445, 554), vendor="Hikvision")
+        self.assertEqual(c, core.CAT_CAM)
+
+    def test_phone_brand_with_camera_own_port_is_camera(self):
+        # a camera OWN-port (34567) overrules a phone brand string (defensive - phones never open 34567)
+        c, _ = self.cat(ports=(34567,), vendor="Samsung Electronics")
+        self.assertEqual(c, core.CAT_CAM)
