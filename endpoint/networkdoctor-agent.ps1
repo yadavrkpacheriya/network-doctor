@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.40"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.41"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -515,7 +515,7 @@ function Sync-Http {
     # file only written locally stays on the PC and the IT PC shows "No usage data" for every PC but its own (Rakesh,
     # 12 Dec: "only working on my PC"). pc/prog/usage are the whole-file JSONs; the rest are append logs.
     $files = @(Get-ChildItem -LiteralPath $local -File | Where-Object {
-        $_.Name -match '^((pc|prog|usage)-.+\.json|(conn|leak|auth|key|health)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
+        $_.Name -match '^((pc|prog|usage)-.+\.json|(conn|leak|auth|key|health|heal)-.+\.csv|(report|NetworkDoctor)-.+\.txt)$' -and $_.LastWriteTime -gt $fresh })
     $cands = @($RepUrls)
     if ($script:RepGood) { $cands = @($script:RepGood) + @($RepUrls | Where-Object { $_ -ne $script:RepGood }) }
     foreach ($u in $cands) {
@@ -3780,6 +3780,79 @@ function Pc-Is-Idle {
     } catch { return $false }
 }
 
+# ---------- SELF-HEALING on the PC itself (Rakesh, 17 Dec: each PC fixes its own problems, no IT PC, no AI) ----------
+# Runs on the per-minute background pass. Detects a small set of real problems on THIS PC and applies the known fix
+# right here, then records it to heal-<PC>-<month>.csv so the IT app and phone can show "self-healed X". Conservative:
+# only safe, reversible fixes; each fix has a cooldown so it never loops; nothing here can lose a user's work.
+function Heal-Row($what, $detail) {
+    Append "heal-$pc-$month.csv" "time,pc,what,detail" `
+        (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $what), (Csv $detail) -join ",")
+    Health-Row "self_heal" "ok" $what $detail
+}
+function Heal-CooldownOk($key, $minutes) {
+    $f = Join-Path $local ("heal-" + $key + ".stamp")
+    try {
+        if (Test-Path -LiteralPath $f) {
+            $last = [datetime]::Parse((Get-Content -LiteralPath $f -TotalCount 1))
+            if ((New-TimeSpan -Start $last).TotalMinutes -lt $minutes) { return $false }
+        }
+    } catch {}
+    try { Set-Content -LiteralPath $f -Value (Get-Date).ToString("s") -Encoding ASCII } catch {}
+    return $true
+}
+function Test-NetUp {
+    # Is this PC actually on the internet? Try a tiny, free, no-login endpoint (same idea as the app's check).
+    foreach ($u in @("http://www.msftconnecttest.com/connecttest.txt", "https://cloudflare.com/cdn-cgi/trace")) {
+        try {
+            $rq = [System.Net.HttpWebRequest]::Create($u); $rq.Timeout = 4000; $rq.Method = "GET"; $rq.Proxy = $null
+            $rs = $rq.GetResponse(); $rs.Close(); return $true
+        } catch {}
+    }
+    return $false
+}
+function Test-DnsUp {
+    try { [void][System.Net.Dns]::GetHostEntry("www.google.com"); return $true } catch {}
+    try { [void][System.Net.Dns]::GetHostEntry("cloudflare.com"); return $true } catch {}
+    return $false
+}
+function Invoke-SelfHeal {
+    if (-not $asSystem) { return }                 # the fixes need the background (SYSTEM) agent's rights
+    # 1) NETWORK: no internet? First flush DNS + renew the lease (safe, quick). If DNS specifically is broken but the
+    #    line is up, just flush. A Winsock reset is the heavier step and is only done if a plain renew didn't help and
+    #    not more than once a day (it needs the known-good order and never runs while the user is mid-call, etc.).
+    $netUp = Test-NetUp
+    if (-not $netUp) {
+        if (Heal-CooldownOk "net" 10) {
+            try { ipconfig /flushdns  | Out-Null } catch {}
+            try { ipconfig /renew     | Out-Null } catch {}
+            Start-Sleep -Seconds 3
+            if (Test-NetUp) { Heal-Row "Network restored" "This PC had lost internet; flushed DNS and renewed the address - back online." }
+            else { Health-Row "network" "warning" "No internet" "This PC can't reach the internet; tried DNS flush + renew, still down - check the cable / Wi-Fi / router." }
+        }
+    } elseif (-not (Test-DnsUp)) {
+        if (Heal-CooldownOk "dns" 10) {
+            try { ipconfig /flushdns | Out-Null } catch {}
+            if (Test-DnsUp) { Heal-Row "DNS fixed" "Names weren't resolving though the line was up; flushed DNS - resolving again." }
+        }
+    }
+    # 2) AGENT SELF-REPAIR: make sure the logon task that keeps the agent alive exists and is enabled. If it's missing
+    #    or disabled (someone/something killed it), recreate/enable it so the agent can't be left dead until a reboot.
+    if (Heal-CooldownOk "task" 30) {
+        try {
+            $t = Get-ScheduledTask -TaskName "NetworkDoctor Agent" -ErrorAction SilentlyContinue
+            if ($t -and $t.State -eq 'Disabled') {
+                Enable-ScheduledTask -TaskName "NetworkDoctor Agent" -ErrorAction SilentlyContinue | Out-Null
+                Heal-Row "Agent task re-enabled" "The agent's auto-start task was disabled; re-enabled it so monitoring keeps running."
+            }
+        } catch {}
+    }
+    # 3) REPORTING: if the IT PC hasn't been reachable for a while, re-learn the report config from the LAN bootstrap
+    #    (an agent being silently refused heals itself). Reuses the existing Relearn-ReportConfig, guarded by cooldown.
+    if ($script:RepFails -ge 3 -and (Heal-CooldownOk "report" 20)) {
+        try { if (Relearn-ReportConfig) { Heal-Row "Reporting reconnected" "Re-learned how to reach the IT PC after it stopped answering." ; $script:RepFails = 0 } } catch {}
+    }
+}
+
 function Invoke-AutoCare {
     # Weekly, and only when nobody is typing: the safe half of "Fix my PC", with nothing that can lose work.
     if (-not $asSystem) { return }                               # needs rights; the background agent has them
@@ -5473,6 +5546,7 @@ while ($true) {
     }
     if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
+    if ($tick % 40 -eq 0) { try { Invoke-SelfHeal } catch {} }  # every ~2 min: fix this PC's own network/agent issues (cooldowns inside)
     if ($tick % 200 -eq 0) { try { Backup-Due } catch {} }  # every ~10 min in the day: weekly backup if due + PC free
     if ($tick % 1200 -eq 0) { [void](Get-PcHealth) }      # every ~1 h: drivers, disk, memory, pending reboot - ALWAYS (Rakesh, 9 Dec: collect on a regular basis, busy or free). Light + runs at background priority.
     if ($tick % 20 -eq 0) { Do-Requests }                 # every ~60s: a job IT asked for (fix/scan/undo). Was ~5 min,

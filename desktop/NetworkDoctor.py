@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.50"
+VERSION = "9.51"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -264,6 +264,38 @@ def make_tree(parent, cols, heads, widths, first, height=None, selectmode="brows
     # the app both views without touching the pages themselves.
     nd_view.register(tv, list(heads), first[0] if first else "")
     nd_view.apply_to(tv, nd_view.mode_for(_page_of_widget(tv)))
+    # EMPTY-STATE overlay (Rakesh, 17 Dec: "no blank white space anywhere"): a centred label shown whenever the
+    # table has zero rows, hidden the moment rows appear. Wired once here so EVERY table in the app gets it for free,
+    # no per-page code. The label floats over the tree area (place), so it never disturbs layout.
+    try:
+        empty = tk.Label(fr, text="Nothing to show yet.", fg="#98a2b3", bg="#ffffff", font=("Segoe UI", 10))
+
+        def _toggle_empty():
+            try:
+                if tv.get_children():
+                    empty.place_forget()
+                else:
+                    empty.place(relx=0.5, rely=0.45, anchor="center")
+            except Exception:  # noqa: BLE001
+                pass
+
+        _real_ins, _real_del = tv.insert, tv.delete
+
+        def _ins_e(*a, **k):
+            r = _real_ins(*a, **k)
+            empty.place_forget()
+            return r
+
+        def _del_e(*a, **k):
+            r = _real_del(*a, **k)
+            tv.after(1, _toggle_empty)
+            return r
+
+        tv.insert, tv.delete = _ins_e, _del_e
+        tv.set_empty_text = lambda s: empty.configure(text=s)
+        tv.after(80, _toggle_empty)   # show it at first paint if nothing was inserted
+    except Exception:  # noqa: BLE001
+        pass
     return tv
 
 
@@ -4009,9 +4041,12 @@ class App(tk.Tk):
             for c, t, wi in (("app", "App", 220), ("ram", "RAM (MB)", 90), ("cpu", "CPU (s)", 90),
                              ("cpu_pct", "CPU %", 80), ("mins", "Running (min)", 110)):
                 ta.heading(c, text=t); ta.column(c, width=wi, anchor="w")
-            for a in sorted(me.get("apps") or [], key=lambda x: x.get("ram_mb", 0), reverse=True):
+            apps_list = sorted(me.get("apps") or [], key=lambda x: x.get("ram_mb", 0), reverse=True)
+            for a in apps_list:
                 ta.insert("", "end", values=(a.get("app", ""), a.get("ram_mb", ""), a.get("cpu_s", ""),
                                              a.get("cpu_pct", ""), a.get("mins", "")))
+            if not apps_list:
+                ta.insert("", "end", values=("No app usage collected yet for this PC.", "", "", "", ""))
             ta.pack(fill="both", expand=True)
             # --- Sites by time/visits + work split ---
             fs = ttk.Frame(nb); nb.add(fs, text="Websites (history)")
@@ -4031,6 +4066,9 @@ class App(tk.Tk):
                 ts.heading(c, text=t); ts.column(c, width=wi, anchor="w")
             for (d, b), v in dom.most_common(200):
                 ts.insert("", "end", values=(d, b, v))
+            if not dom:
+                ts.insert("", "end", values=("No website history collected yet - the agent reports it from the PC's "
+                                             "browser once it has run there.", "", ""))
             ts.pack(fill="both", expand=True)
             # --- Full history timeline (URLs + times) ---
             ft = ttk.Frame(nb); nb.add(ft, text="Full history (URLs + time)")
@@ -4039,6 +4077,9 @@ class App(tk.Tk):
                 tt.heading(c, text=t); tt.column(c, width=wi, anchor="w")
             for h in sorted(hist, key=lambda x: x.get("last", ""), reverse=True)[:500]:
                 tt.insert("", "end", values=(h.get("last", ""), h.get("user", ""), h.get("title", ""), h.get("url", "")))
+            if not hist:
+                tt.insert("", "end", values=("", "", "No browsing history collected yet",
+                                             "The agent reports it from the PC's browser once it has run there."))
             tt.pack(fill="both", expand=True)
             # --- Day timeline (productivity): idle vs working, per-app run-time, screenshots ---
             fd = ttk.Frame(nb); nb.add(fd, text="Day timeline (productivity)")
@@ -5093,45 +5134,48 @@ class App(tk.Tk):
         w.bind("<KeyRelease>", on_key(False))
         canvas.focus_set()
 
+        # a centred message on the canvas, so the view is NEVER a silent blank (Rakesh, 17 Dec: no blank pages)
+        def _say(msg):
+            try:
+                canvas.delete("msg")
+                cw, ch = canvas.winfo_width(), canvas.winfo_height()
+                canvas.create_text(max(cw, 2) // 2, max(ch, 2) // 2, text=msg, fill="#cfd4dc",
+                                   font=("Segoe UI", 12), width=max(cw - 60, 200), justify="center", tags="msg")
+            except Exception:  # noqa: BLE001
+                pass
+
+        _say("Connecting to " + pc + "...\nThe PC's agent starts streaming within about a minute.")
+
         def _tickframe():
             if state["closed"]:
                 return
+            data, meta = rd.latest_frame(pc)
+            if not data:
+                _say("Waiting for " + pc + " to start streaming...\n(the agent launches the screen share within ~1 min; "
+                     "the PC must be on, signed in, and reporting)")
+                w.after(300, _tickframe)
+                return
+            drawn = False
             try:
-                data, meta = rd.latest_frame(pc)
-                if data:
-                    from io import BytesIO
-                    img = tk.PhotoImage(data=base64.b64encode(data))  # PNG/GIF only; JPEG needs PIL
-                    # tk.PhotoImage can't read JPEG; try PIL, else show a note once
-                    state["img"] = img
-                    canvas.delete("all")
-                    cw, ch = canvas.winfo_width(), canvas.winfo_height()
-                    rw = meta.get("w") or img.width()
-                    state["scale"] = min(cw / max(img.width(), 1), ch / max(img.height(), 1), 1.0)
-                    canvas.create_image(0, 0, anchor="nw", image=img)
-                    age = meta.get("t")
-                    status.set(("CONTROLLING" if state["control"] else "viewing") + " " + pc
-                               + ("  (live)" if age and time.time() - age < 4 else "  (waiting for PC...)"))
-                else:
-                    status.set("waiting for the PC to start streaming... (agent launches within ~1 min)")
+                from PIL import Image, ImageTk
+                from io import BytesIO
+                im = Image.open(BytesIO(data))
+                cw, ch = max(canvas.winfo_width(), 1), max(canvas.winfo_height(), 1)
+                state["scale"] = min(cw / im.width, ch / im.height, 1.0)
+                im = im.resize((max(1, int(im.width * state["scale"])), max(1, int(im.height * state["scale"]))))
+                ph = ImageTk.PhotoImage(im)
+                state["img"] = ph
+                canvas.delete("all")
+                canvas.create_image(0, 0, anchor="nw", image=ph)
+                drawn = True
+                age = meta.get("t")
+                status.set(("CONTROLLING " if state["control"] else "Viewing ") + pc
+                           + ("  (live)" if age and time.time() - age < 4 else "  (reconnecting...)"))
             except Exception:  # noqa: BLE001
-                # JPEG can't be drawn by bare Tk; load PIL if present
-                try:
-                    from PIL import Image, ImageTk
-                    from io import BytesIO
-                    data, meta = rd.latest_frame(pc)
-                    if data:
-                        im = Image.open(BytesIO(data))
-                        cw, ch = canvas.winfo_width(), canvas.winfo_height()
-                        state["scale"] = min(cw / im.width, ch / im.height, 1.0)
-                        im = im.resize((max(1, int(im.width * state["scale"])),
-                                        max(1, int(im.height * state["scale"]))))
-                        ph = ImageTk.PhotoImage(im)
-                        state["img"] = ph
-                        canvas.delete("all")
-                        canvas.create_image(0, 0, anchor="nw", image=ph)
-                        status.set(("CONTROLLING" if state["control"] else "viewing") + " " + pc + "  (live)")
-                except Exception:  # noqa: BLE001
-                    status.set("got a frame but can't draw it here (need Pillow). The stream is working.")
+                drawn = False
+            if not drawn:
+                _say("Receiving the screen but can't display it here.\n(If this persists, the app needs the image "
+                     "library - tell me and I'll fix the build.)")
             w.after(150, _tickframe)
 
         def _close():
@@ -5267,6 +5311,17 @@ class App(tk.Tk):
                 box.insert("end", "    [%s] %-8s %s\n" % (when, mark, e["title"]), tagc)
                 if e.get("explain"):
                     box.insert("end", "              %s\n" % e["explain"], "mute")
+            # what the PCs fixed BY THEMSELVES (the agent's own self-heal), read from their heal-*.csv reports
+            try:
+                folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+                pcheals = EP.read_pc_heals(folder, since_days=7)
+            except Exception:  # noqa: BLE001
+                pcheals = []
+            if pcheals:
+                box.insert("end", "\n  PCs that fixed themselves (their agent, no IT PC needed):\n", "mute")
+                for e in pcheals[:30]:
+                    box.insert("end", "    [%s] %s on %s - %s\n"
+                               % (e["time"][5:16], e["what"], e["pc"], e["detail"]), "ok")
             box.configure(state="disabled")
 
         _fill()
@@ -8600,6 +8655,11 @@ class App(tk.Tk):
                     self._apply_netdetect(msg[1])
                 elif k == "remote_scan":
                     self.start_scan()
+                elif k == "self_heal_now":
+                    try:
+                        self._self_heal_pass()
+                    except Exception:  # noqa: BLE001
+                        pass
                 elif k == "done":
                     self.raw, self.devices, self.issues, self.checks = msg[1:]
                     self._finish()
@@ -12985,6 +13045,30 @@ class App(tk.Tk):
                 return "a scan is already running"
             self.q.put(("remote_scan",))
             return "scan started"
+        if name == "self_heal_log":
+            # the phone asks what the app + PCs have self-healed (Rakesh, 17 Dec)
+            rows = []
+            try:
+                eng = getattr(self, "_heal_engine", None)
+                for e in (eng.recent(30) if eng else []):
+                    rows.append({"t": e["t"], "pc": "Network Doctor (app)", "what": e["title"],
+                                 "ok": bool(e.get("ok")), "detail": e.get("explain", "")})
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+                for e in EP.read_pc_heals(folder, since_days=7):
+                    rows.append({"t": 0, "pc": e["pc"], "what": e["what"], "ok": True, "detail": e["detail"]})
+            except Exception:  # noqa: BLE001
+                pass
+            return {"ok": True, "heals": rows[:60]}
+        if name == "self_heal_run":
+            # the phone tells the app to run a self-heal pass now
+            try:
+                self.q.put(("self_heal_now",))
+                return {"ok": True, "message": "Running a self-heal check now."}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "message": str(e)}
         if name == "job":
             j = (self.__dict__.get("phone_jobs") or {}).get(str(a.get("id")))
             return dict(j, ok=True) if j else {"ok": False, "message": "unknown job"}

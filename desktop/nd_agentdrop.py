@@ -24,7 +24,7 @@ import re
 import threading
 import time
 
-NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|events|prog|conn|leak|auth|key|health|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
+NAME = re.compile(r"^(pc|usage|histlog|activity|screennames|events|prog|conn|leak|auth|key|health|heal|report|NetworkDoctor)-[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$")
 # 8.20 (Rakesh, 11 Dec: "I can't see screenshot in my phone till now"): the agent's screenshots, its day timeline
 # and the browsing log now arrive here too - before, they went only to the shared folder that has never worked in
 # this office. They are monitoring records, so they are stored straight in the owner-only private subfolder.

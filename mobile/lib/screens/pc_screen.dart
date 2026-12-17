@@ -13,6 +13,7 @@ import '../net/telemetry.dart';
 import 'common.dart';
 import 'pc_actions.dart';
 import 'day_timeline_screen.dart';
+import 'fixer_screen.dart';
 import 'pc_more.dart';
 
 /// "Office PC": pair with the Network Doctor PC app and show its results.
@@ -664,6 +665,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
         ('Block sites', () => PcToolsTab(s: s, only: const ['sites'])),
       ]),
       PcSection('Fix & Commands', Icons.build, sectionColors[6], [
+        ('Fixer AI / self-heal', () => FixerScreen(pc: _pc, embedded: true)),
         ('Router commands', () => PcToolsTab(s: s, only: const ['router'])),
         ('Command library', () => PcToolsTab(s: s, only: const ['library'])),
       ]),

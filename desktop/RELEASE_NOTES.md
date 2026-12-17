@@ -1,3 +1,11 @@
+## Network Doctor 9.51
+
+#### agent version 2.9.41   ·   mobile 1.94.0
+
+- Self-healing now runs on **every PC's agent too**, not just the IT app. Each PC fixes its own problems by itself, with no IT PC and no AI: if it loses internet it flushes DNS and renews its address; if DNS alone is broken it flushes it; if the agent's auto-start task was disabled it re-enables it; if it can't reach the IT PC it re-learns how. Everything a PC fixes by itself is reported, so you see "PCs that fixed themselves" in the Self-healing window.
+- The **phone app** gets the Fixer AI too (Fix & Commands > Fixer AI / self-heal): an Ask box that answers problems from the built-in guide offline, a "Check outages" button that tests services and your line from the phone, a list of what the app and the PCs have self-healed, and a "Run a fix now" button - all free internet only, no paid AI.
+- No more blank pages. Every table in the app now shows a clear "nothing to show yet" message when it's empty instead of blank white space (the History & usage window's empty Websites / Full-history tabs were the worst offenders). The remote-desktop window always shows a status ("waiting for the PC to start streaming...") instead of a blank canvas, and the screen-image library is now bundled so live frames actually draw.
+
 ## Network Doctor 9.50
 
 #### agent version 2.9.40   ·   mobile 1.93.0

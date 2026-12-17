@@ -1539,6 +1539,27 @@ def read_health(folder, since_days=14, now=None):
     return out
 
 
+def read_pc_heals(folder, since_days=7, now=None):
+    """What each PC fixed BY ITSELF (heal-*.csv, agent 2.9.41+): the agent's own self-healing - DNS/internet restored,
+    agent task re-enabled, reporting reconnected, etc. Newest first. So the IT app and phone can show 'PCs that
+    healed themselves' without the IT PC having done anything."""
+    now = now or time.time()
+    cut = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - since_days * 86400))
+    out = []
+    for path in _files(folder, "heal-*.csv"):
+        try:
+            for r in _recent_rows(path, cut):
+                t = (r.get("time") or "").strip()
+                if len(t) != 19 or t < cut:
+                    continue
+                out.append({"time": t, "pc": (r.get("pc") or "").strip(),
+                            "what": (r.get("what") or "").strip(), "detail": (r.get("detail") or "").strip()})
+        except OSError:
+            continue
+    out.sort(key=lambda e: e["time"], reverse=True)
+    return out
+
+
 def last_scan(folder, pc, now=None):
     """The most recent scan result for one PC, so the user can SEE a scan ran and what it found/fixed (Rakesh,
     12 Dec: "scanning results for fast and deep are not visible - did they find anything, what was fixed"). Reads
