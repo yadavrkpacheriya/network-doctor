@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.43"
+VERSION = "9.45"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4824,6 +4824,124 @@ class App(tk.Tk):
         ttk.Button(bar, text="Copy all free IPs",
                    command=lambda: (self.clipboard_clear(), self.clipboard_append("\n".join(free)))).pack(side="left")
         ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self.show_free_ips())).pack(side="left", padx=6)
+        ttk.Button(bar, text="Full IP map (used + free)...", command=self.show_ip_map).pack(side="right")
+
+    def _ip_dest(self, ip):
+        """Top destination(s) this IP connects to, read from live flow data (blank if we have none). Reuses the same
+        site-naming the Live monitor uses, so the names read the same across the app."""
+        mon = getattr(self, "mon", None)
+        if not (mon and getattr(mon, "traffic", None)):
+            return ""
+        try:
+            rem = mon.traffic.remotes(ip)[0]
+        except Exception:  # noqa: BLE001
+            return ""
+        if not rem:
+            return ""
+        rem.sort(key=lambda x: -(x[1][0] + x[1][1]))
+        from collections import Counter
+        sites = Counter()
+        for n, ((remote, svc, proto, inbound), v) in enumerate(rem[:120]):
+            try:
+                info = self.orgs.cache_peek(remote)
+                nm = self._site_name(ip, remote, info, svc, inbound)
+            except Exception:  # noqa: BLE001
+                nm = remote
+            if nm:
+                sites[nm] += v[0] + v[1]
+        sites.pop("", None)
+        return ", ".join(name for name, _ in sites.most_common(3))
+
+    def show_ip_map(self):
+        """Full IP map (Rakesh, 17 Dec): every address in the range, used AND free side by side, with the device name,
+        type, MAC, maker, department, location, router port, last-seen and (for online IPs) where it connects to.
+        Filter by status, search, and export the whole thing to Excel."""
+        import tkinter as tk
+        from tkinter import ttk
+        import nd_ipmap as IM
+        rows, net = IM.build_rows(self)
+        for r in rows:
+            if r["status"] in ("used", "this_pc", "gateway"):
+                r["dest"] = self._ip_dest(r["ip"])
+            else:
+                r["dest"] = ""
+        s = IM.summary(rows)
+        w = tk.Toplevel(self)
+        w.title("Full IP map - " + net)
+        w.geometry("1180x660")
+        top = ttk.Frame(w)
+        top.pack(fill="x", padx=10, pady=8)
+        ttk.Label(top, text=(f"{net}:  {s['used']} used   {s['free']} free   {s['reserved']} reserved   "
+                             f"({s['total']} addresses)"), font=("Segoe UI", 11, "bold")).pack(side="left")
+        var_show = tk.StringVar(value="All")
+        ttk.Label(top, text="   Show:").pack(side="left")
+        cb = ttk.Combobox(top, textvariable=var_show, state="readonly", width=16,
+                          values=["All", "Used only", "Free only", "Reserved"])
+        cb.pack(side="left", padx=4)
+        var_q = tk.StringVar()
+        ttk.Label(top, text="  Search:").pack(side="left")
+        ent = ttk.Entry(top, textvariable=var_q, width=22)
+        ent.pack(side="left", padx=4)
+        cols = [c[0] for c in IM.COLUMNS]
+        tv = nd_tabs.UI["make_tree"](w, tuple(cols), tuple(c[1] for c in IM.COLUMNS),
+                                     tuple(c[2] for c in IM.COLUMNS), first=None, search=False)
+
+        def fill(*_a):
+            tv.delete(*tv.get_children())
+            show = var_show.get()
+            q = (var_q.get() or "").strip().lower()
+            for r in rows:
+                if show == "Used only" and r["status"] not in ("used", "this_pc", "gateway"):
+                    continue
+                if show == "Free only" and r["status"] != "free":
+                    continue
+                if show == "Reserved" and r["status"] != "reserved":
+                    continue
+                vals = tuple(str(r.get(k, "")) for k in cols)
+                if q and q not in " ".join(vals).lower():
+                    continue
+                tag = ("off",) if r["status"] == "free" else ("ok",) if r["status"] in ("used", "this_pc") else ()
+                tv.insert("", "end", values=vals, tags=tag)
+            try:
+                tv.tag_configure("off", foreground="#98a2b3")
+                tv.tag_configure("ok", foreground="#1f7a3d")
+            except Exception:  # noqa: BLE001
+                pass
+
+        cb.bind("<<ComboboxSelected>>", fill)
+        ent.bind("<KeyRelease>", fill)
+        fill()
+        bar = ttk.Frame(w)
+        bar.pack(fill="x", padx=10, pady=6)
+        ttk.Button(bar, text="Export to Excel", style="Big.TButton",
+                   command=lambda: self._ip_map_export(rows, net)).pack(side="left")
+        ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self.show_ip_map())).pack(side="left", padx=6)
+        ttk.Label(bar, text="  Green = used, grey = free. Export gives the full sheet.",
+                  foreground="#667085").pack(side="left")
+
+    def _ip_map_export(self, rows, net):
+        from tkinter import filedialog, messagebox
+        import nd_ipmap as IM
+        try:
+            import nd_xlsx
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Excel export needs the spreadsheet helper: %s" % e)
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".xlsx",
+                                            initialfile="ip-map-" + net.replace("/", "_") + ".xlsx",
+                                            filetypes=[("Excel", "*.xlsx")])
+        if not path:
+            return
+        data = IM.export_rows_for_excel(rows)
+        headers = [h for _k, h, _w in IM.COLUMNS]
+        keys = [k for k, _h, _w in IM.COLUMNS]
+        widths = [w // 7 or 12 for _k, _h, w in IM.COLUMNS]
+        try:
+            nd_xlsx.write(path, headers, [[row.get(k, "") for k in keys] for row in data],
+                          widths=widths, sheet="IP map")
+            messagebox.showinfo(APP, "Saved the full IP map to:\n%s" % path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not save the Excel file: %s" % e)
 
     def _cat_tag(self, key):
         """Tag (name / department / where connected / owner) the selected device(s) from the Cameras or Computers

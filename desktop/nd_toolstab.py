@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import queue
+import re
 import statistics
 import threading
 import time
@@ -2255,12 +2256,56 @@ class ToolsTab:
         row = ttk.Frame(f)
         row.pack(fill="x", pady=4)
         ttk.Button(row, text="Check now", style="Big.TButton", command=self._login_refresh).pack(side="left", padx=4)
-        ttk.Label(row, text="  Failed logins from the PC agents. Outside-IP attempts are shown first and in red.",
+        ttk.Button(row, text="Look up outside IPs", command=lambda: self._login_refresh(lookup=True)).pack(
+            side="left", padx=4)
+        ttk.Label(row, text="  Failed logins - from the PC agents AND the router log (admin via web). Outside "
+                            "attackers are shown first, in red, with who the IP belongs to.",
                   foreground="#667085").pack(side="left")
         self._out_box(f, "login")
         self._login_refresh()
 
-    def _login_refresh(self):
+    def _login_ctx(self):
+        """Local facts so an IP seen in a log line can be judged: this PC, the router, the LAN, known devices."""
+        app = self.app
+        known = set()
+        try:
+            for d in (app.devices or []):
+                if d.get("ip"):
+                    known.add(d["ip"])
+        except Exception:  # noqa: BLE001
+            pass
+        return {"lan_cidr": getattr(app, "net", None), "this_ip": getattr(app, "lip", None),
+                "gateway": getattr(app, "gw", None), "known_ips": known,
+                "public_ip": (app._settings() or {}).get("office_public_ip") or None}
+
+    def _router_login_fails(self):
+        """Failed logins the ROUTER reported over syslog (the 'login failure for user admin from X via web' lines in
+        the screenshot). Grouped by source IP so 300 identical tries show as one attacker with a count."""
+        mon = getattr(self.app, "mon", None)
+        if not mon:
+            return []
+        try:
+            evs = mon.events_copy()
+        except Exception:  # noqa: BLE001
+            return []
+        groups = {}
+        for e in evs:
+            if e.get("kind") != "login_fail":
+                continue
+            d = e.get("data") or {}
+            ip = d.get("ip") or ""
+            if not ip:
+                continue
+            g = groups.setdefault(ip, {"ip": ip, "users": set(), "fails": 0, "first": e["t"], "last": e["t"]})
+            g["fails"] += 1
+            if d.get("user"):
+                g["users"].add(d["user"])
+            g["first"] = min(g["first"], e["t"])
+            g["last"] = max(g["last"], e["t"])
+        return sorted(groups.values(), key=lambda g: g["fails"], reverse=True)
+
+    def _login_refresh(self, lookup=False):
+        import nd_ipintel as IP
         t = self.texts["login"]
 
         def show(lines):
@@ -2269,28 +2314,73 @@ class ToolsTab:
             t.configure(state="normal")
             t.delete("1.0", "end")
             for text, kind in lines:
-                t.insert("end", "  " + text + "\n", {"ok": "ok", "warn": "warn"}.get(kind, "mute"))
+                t.insert("end", "  " + text + "\n", {"ok": "ok", "warn": "warn", "crit": "crit"}.get(kind, "mute"))
             t.configure(state="disabled")
 
         app = self.app
+        ctx = self._login_ctx()
+        lines = []
+
+        # --- 1) The ROUTER's own login-failure log (brute force on the router itself: admin via web) ---
+        rfails = self._router_login_fails()
+        if rfails:
+            total = sum(g["fails"] for g in rfails)
+            lines.append((f"ROUTER login attacks: {total} failed tries from {len(rfails)} IP(s) (from the router log)",
+                          "crit"))
+            lines.append(("", "mute"))
+            for g in rfails[:25]:
+                v = IP.describe(g["ip"], ctx, do_lookup=lookup)
+                users = ", ".join(sorted(g["users"])) or "admin"
+                last = time.strftime("%d-%b %H:%M", time.localtime(g["last"]))
+                mark = "crit" if v["code"] == "outside" else "warn" if v["code"] in ("lan", "known_device") else "ok"
+                lines.append((f"[{v['label']}]  {g['fails']} tries  user '{users}'  from {g['ip']}  (last {last})",
+                              mark))
+                lines.append(("       " + v["summary"], "mute"))
+                if v["code"] == "outside" and not lookup:
+                    pass
+            if not lookup:
+                lines.append(("", "mute"))
+                lines.append(("Tip: click 'Look up outside IPs' to fetch each attacker's ISP, country and whether it "
+                              "is a data-centre / attack server.", "mute"))
+            lines.append(("", "mute"))
+            lines.append(("To STOP these: on the router, IP > Services, set www/winbox/ssh/api 'Available From' to "
+                          "your LAN only; rename the 'admin' user; update RouterOS.", "mute"))
+            lines.append(("", "mute"))
+
+        # --- 2) Failed logins the PC agents reported (someone trying a Windows account) ---
         folder = EP.default_dirs((app._settings() or {}).get("endpoint_dir") or "")
         try:
             rows = EP.auth_history(EP.read_auth(folder, since_days=7), list(app.devices))
         except Exception as e:  # noqa: BLE001
-            show([(f"Could not read the login log: {e}", "warn")])
+            rows = []
+            if not rfails:
+                show([(f"Could not read the login log: {e}", "warn")])
+                return
+        if rows:
+            ext = [g for g in rows if g["scope"] == "external"]
+            lines.append((f"PC login failures: {len(rows)} source(s) in the last 7 days"
+                          + (f" - {len(ext)} from OUTSIDE your network" if ext else ""),
+                          "warn" if ext else "mute"))
+            lines.append(("", "mute"))
+            for g in rows:
+                kind = "warn" if g["scope"] == "external" else "ok" if g["scope"] == "internal" else "mute"
+                tag = {"external": "[OUTSIDE/internet]", "internal": "[inside network]",
+                       "local": "[this PC]"}[g["scope"]]
+                lines.append((f"{tag}  {g['fails']} tries  account '{g['account']}' on {g['pc']}", kind))
+                extra = ""
+                src = g.get("source") or ""
+                m = re.search(r"(\d+\.\d+\.\d+\.\d+)", src)
+                if lookup and m:
+                    v = IP.describe(m.group(1), ctx, do_lookup=True)
+                    if v["code"] == "outside" and v.get("details"):
+                        extra = "  ->  " + v["summary"]
+                lines.append((f"       from {src} ({g['who']}), {g['logon']}, last {g['last']}{extra}", "mute"))
+
+        if not lines:
+            show([("No failed logins recorded yet. Router attacks appear here once the router sends its log (Setup > "
+                   "router syslog); PC attacks appear once the agent is installed on the PCs you want watched.",
+                   "mute")])
             return
-        if not rows:
-            show([("No failed logins recorded yet. The PC agent writes these - install it on the PCs you want "
-                   "watched (endpoint folder, install-agent.cmd).", "mute")])
-            return
-        ext = [g for g in rows if g["scope"] == "external"]
-        lines = [(f"{len(rows)} source(s) of failed logins in the last 7 days"
-                  + (f" - {len(ext)} from OUTSIDE your network" if ext else ""), "warn" if ext else "mute"), ("", "mute")]
-        for g in rows:
-            kind = "warn" if g["scope"] == "external" else "ok" if g["scope"] == "internal" else "mute"
-            tag = {"external": "[OUTSIDE/internet]", "internal": "[inside network]", "local": "[this PC]"}[g["scope"]]
-            lines.append((f"{tag}  {g['fails']} tries  account '{g['account']}' on {g['pc']}", kind))
-            lines.append((f"       from {g['source']} ({g['who']}), {g['logon']}, last {g['last']}", "mute"))
         show(lines)
 
     def _build_mac(self, f):

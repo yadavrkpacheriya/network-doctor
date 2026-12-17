@@ -242,6 +242,8 @@ class HomeTab:
             ("Login sweep", "login sweep password camera credentials", tab("sweep")),
             ("Guests", "guest guests phone block unblock visitor", tab("guests")),
             ("IP-MAC binding (fixed / free IPs)", "fixed ip binding reserve dhcp static free ip available ip spare ip unused ip next free ip ip pool range assign address", tab("binding")),
+            ("Full IP map (used + free)", "ip map full ip list all ips used free available spare range destination name every address who has which ip",
+             lambda: self.app.show_ip_map()),
             ("Network guard (firewall)", "firewall guard block dns private mac rogue", tab("t_guard")),
             ("Website firewall", "block website site youtube games adult filter", tab("t_website")),
             ("Login attempts", "login attempts attack brute force security who", tab("t_login")),

@@ -1,3 +1,19 @@
+## Network Doctor 9.45
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- New **Full IP map** (search "ip map", or the button on the IP-MAC binding page / Free IPs window): one row for every address in your range, used and free side by side. Each used IP shows the device name, type, MAC, maker, department, location, router port, last-seen, and - for devices online now - where it connects to. Free and reserved addresses are listed too, so you can see at a glance which IPs are taken and which you can safely assign.
+- Filter the map by Used / Free / Reserved, search any column, and **export the whole thing to Excel**.
+
+## Network Doctor 9.44
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- The Login attempts page now shows the router's own brute-force attacks (the "login failure for user admin ... via web" lines in the router log), grouped by attacking IP so 300 identical tries read as one attacker with a count, newest and worst first.
+- Every attacking IP gets a plain verdict so you know at a glance what it is: **Network Doctor (this PC)**, **your router**, **a device you know**, **inside your network**, **your office's own public IP**, or **OUTSIDE / internet**. No more guessing whether it's the ISP, the app, or a real outsider.
+- "Look up outside IPs" fetches each outside attacker's ISP, country, city and ASN, and flags whether the IP is a **data-centre / hosting / proxy** address (a rented attack server, not a home or office line) - e.g. it tags Tcloudnet / OVH as hosting but leaves Airtel / Jio as normal ISPs. Results are cached for a week and work offline from the cache.
+- The page also shows the exact router steps to stop the attack (lock IP > Services to your LAN, rename the admin user, update RouterOS).
+
 ## Network Doctor 9.43
 
 #### agent version 2.9.39   ·   mobile 1.93.0

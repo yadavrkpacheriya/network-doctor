@@ -1,0 +1,928 @@
+diff --git a/.github/workflows/desktop-release.yml b/.github/workflows/desktop-release.yml
+index 8b24e84..e90921e 100644
+--- a/.github/workflows/desktop-release.yml
++++ b/.github/workflows/desktop-release.yml
+@@ -71,7 +71,7 @@ jobs:
+           $extra = @()
+           if (Test-Path nd_share.py) { $extra += @("--hidden-import", "nd_share") }
+           python -m PyInstaller --noconfirm --onefile --windowed --uac-admin --name NetworkDoctor --icon store/NetworkDoctor.ico `
+-            --hidden-import nd_core --hidden-import nd_monitor --hidden-import nd_update --hidden-import nd_tools --hidden-import nd_tabs --hidden-import nd_net --hidden-import nd_toolstab --hidden-import nd_snmp --hidden-import nd_plugins --hidden-import nd_linux --hidden-import nd_dnsfilter --hidden-import nd_routeros --hidden-import nd_usage --hidden-import nd_home --hidden-import nd_slow --hidden-import nd_smbinfo --hidden-import nd_alerts --hidden-import nd_agent --hidden-import nd_deploy --hidden-import nd_poecheck --hidden-import nd_camhealth --hidden-import nd_camreg --hidden-import nd_auth --hidden-import nd_defense --hidden-import nd_vuln --hidden-import nd_capture --hidden-import nd_expose --hidden-import nd_protab --hidden-import nd_license --hidden-import nd_xlsx --hidden-import nd_dpdp --hidden-import nd_dpdp_compliance --hidden-import nd_identity @extra `
++            --hidden-import nd_core --hidden-import nd_monitor --hidden-import nd_update --hidden-import nd_tools --hidden-import nd_tabs --hidden-import nd_net --hidden-import nd_toolstab --hidden-import nd_snmp --hidden-import nd_plugins --hidden-import nd_linux --hidden-import nd_dnsfilter --hidden-import nd_routeros --hidden-import nd_usage --hidden-import nd_home --hidden-import nd_slow --hidden-import nd_smbinfo --hidden-import nd_alerts --hidden-import nd_agent --hidden-import nd_deploy --hidden-import nd_poecheck --hidden-import nd_camhealth --hidden-import nd_camreg --hidden-import nd_auth --hidden-import nd_defense --hidden-import nd_vuln --hidden-import nd_capture --hidden-import nd_expose --hidden-import nd_protab --hidden-import nd_license --hidden-import nd_xlsx --hidden-import nd_dpdp --hidden-import nd_dpdp_compliance --hidden-import nd_identity --hidden-import nd_ipintel --hidden-import nd_ipmap @extra `
+             --collect-all scapy NetworkDoctor.py
+           if (-not (Test-Path dist\NetworkDoctor.exe)) { Write-Error "exe was not produced"; exit 1 }
+ 
+@@ -82,7 +82,7 @@ jobs:
+           # Store apps start as a normal user (no --uac-admin) and are updated by the Store, not by themselves
+           pip install pillow
+           python -m PyInstaller --noconfirm --onefile --windowed --name NetworkDoctor --icon store/NetworkDoctor.ico --distpath dist-store --workpath build-store `
+-            --hidden-import nd_core --hidden-import nd_monitor --hidden-import nd_update --hidden-import nd_tools --hidden-import nd_tabs --hidden-import nd_net --hidden-import nd_toolstab --hidden-import nd_snmp --hidden-import nd_plugins --hidden-import nd_linux --hidden-import nd_dnsfilter --hidden-import nd_routeros --hidden-import nd_usage --hidden-import nd_home --hidden-import nd_slow --hidden-import nd_smbinfo --hidden-import nd_alerts --hidden-import nd_agent --hidden-import nd_deploy --hidden-import nd_poecheck --hidden-import nd_camhealth --hidden-import nd_camreg --hidden-import nd_auth --hidden-import nd_defense --hidden-import nd_vuln --hidden-import nd_capture --hidden-import nd_expose --hidden-import nd_protab --hidden-import nd_license --hidden-import nd_xlsx --hidden-import nd_dpdp --hidden-import nd_dpdp_compliance --hidden-import nd_identity --hidden-import nd_share `
++            --hidden-import nd_core --hidden-import nd_monitor --hidden-import nd_update --hidden-import nd_tools --hidden-import nd_tabs --hidden-import nd_net --hidden-import nd_toolstab --hidden-import nd_snmp --hidden-import nd_plugins --hidden-import nd_linux --hidden-import nd_dnsfilter --hidden-import nd_routeros --hidden-import nd_usage --hidden-import nd_home --hidden-import nd_slow --hidden-import nd_smbinfo --hidden-import nd_alerts --hidden-import nd_agent --hidden-import nd_deploy --hidden-import nd_poecheck --hidden-import nd_camhealth --hidden-import nd_camreg --hidden-import nd_auth --hidden-import nd_defense --hidden-import nd_vuln --hidden-import nd_capture --hidden-import nd_expose --hidden-import nd_protab --hidden-import nd_license --hidden-import nd_xlsx --hidden-import nd_dpdp --hidden-import nd_dpdp_compliance --hidden-import nd_identity --hidden-import nd_ipintel --hidden-import nd_ipmap --hidden-import nd_share `
+             --collect-all scapy NetworkDoctor.py
+           ./store/build_msix.ps1 -Version "${{ steps.ver.outputs.version }}"
+ 
+diff --git a/desktop/NetworkDoctor.py b/desktop/NetworkDoctor.py
+index 2c352a1..58c90cb 100644
+--- a/desktop/NetworkDoctor.py
++++ b/desktop/NetworkDoctor.py
+@@ -84,7 +84,7 @@ if core.IS_WIN:
+             pass
+ 
+ APP = "Network Doctor"
+-VERSION = "9.43"
++VERSION = "9.45"
+ core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
+ SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
+ 
+@@ -4824,6 +4824,124 @@ class App(tk.Tk):
+         ttk.Button(bar, text="Copy all free IPs",
+                    command=lambda: (self.clipboard_clear(), self.clipboard_append("\n".join(free)))).pack(side="left")
+         ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self.show_free_ips())).pack(side="left", padx=6)
++        ttk.Button(bar, text="Full IP map (used + free)...", command=self.show_ip_map).pack(side="right")
++
++    def _ip_dest(self, ip):
++        """Top destination(s) this IP connects to, read from live flow data (blank if we have none). Reuses the same
++        site-naming the Live monitor uses, so the names read the same across the app."""
++        mon = getattr(self, "mon", None)
++        if not (mon and getattr(mon, "traffic", None)):
++            return ""
++        try:
++            rem = mon.traffic.remotes(ip)[0]
++        except Exception:  # noqa: BLE001
++            return ""
++        if not rem:
++            return ""
++        rem.sort(key=lambda x: -(x[1][0] + x[1][1]))
++        from collections import Counter
++        sites = Counter()
++        for n, ((remote, svc, proto, inbound), v) in enumerate(rem[:120]):
++            try:
++                info = self.orgs.cache_peek(remote)
++                nm = self._site_name(ip, remote, info, svc, inbound)
++            except Exception:  # noqa: BLE001
++                nm = remote
++            if nm:
++                sites[nm] += v[0] + v[1]
++        sites.pop("", None)
++        return ", ".join(name for name, _ in sites.most_common(3))
++
++    def show_ip_map(self):
++        """Full IP map (Rakesh, 17 Dec): every address in the range, used AND free side by side, with the device name,
++        type, MAC, maker, department, location, router port, last-seen and (for online IPs) where it connects to.
++        Filter by status, search, and export the whole thing to Excel."""
++        import tkinter as tk
++        from tkinter import ttk
++        import nd_ipmap as IM
++        rows, net = IM.build_rows(self)
++        for r in rows:
++            if r["status"] in ("used", "this_pc", "gateway"):
++                r["dest"] = self._ip_dest(r["ip"])
++            else:
++                r["dest"] = ""
++        s = IM.summary(rows)
++        w = tk.Toplevel(self)
++        w.title("Full IP map - " + net)
++        w.geometry("1180x660")
++        top = ttk.Frame(w)
++        top.pack(fill="x", padx=10, pady=8)
++        ttk.Label(top, text=(f"{net}:  {s['used']} used   {s['free']} free   {s['reserved']} reserved   "
++                             f"({s['total']} addresses)"), font=("Segoe UI", 11, "bold")).pack(side="left")
++        var_show = tk.StringVar(value="All")
++        ttk.Label(top, text="   Show:").pack(side="left")
++        cb = ttk.Combobox(top, textvariable=var_show, state="readonly", width=16,
++                          values=["All", "Used only", "Free only", "Reserved"])
++        cb.pack(side="left", padx=4)
++        var_q = tk.StringVar()
++        ttk.Label(top, text="  Search:").pack(side="left")
++        ent = ttk.Entry(top, textvariable=var_q, width=22)
++        ent.pack(side="left", padx=4)
++        cols = [c[0] for c in IM.COLUMNS]
++        tv = nd_tabs.UI["make_tree"](w, tuple(cols), tuple(c[1] for c in IM.COLUMNS),
++                                     tuple(c[2] for c in IM.COLUMNS), first=None, search=False)
++
++        def fill(*_a):
++            tv.delete(*tv.get_children())
++            show = var_show.get()
++            q = (var_q.get() or "").strip().lower()
++            for r in rows:
++                if show == "Used only" and r["status"] not in ("used", "this_pc", "gateway"):
++                    continue
++                if show == "Free only" and r["status"] != "free":
++                    continue
++                if show == "Reserved" and r["status"] != "reserved":
++                    continue
++                vals = tuple(str(r.get(k, "")) for k in cols)
++                if q and q not in " ".join(vals).lower():
++                    continue
++                tag = ("off",) if r["status"] == "free" else ("ok",) if r["status"] in ("used", "this_pc") else ()
++                tv.insert("", "end", values=vals, tags=tag)
++            try:
++                tv.tag_configure("off", foreground="#98a2b3")
++                tv.tag_configure("ok", foreground="#1f7a3d")
++            except Exception:  # noqa: BLE001
++                pass
++
++        cb.bind("<<ComboboxSelected>>", fill)
++        ent.bind("<KeyRelease>", fill)
++        fill()
++        bar = ttk.Frame(w)
++        bar.pack(fill="x", padx=10, pady=6)
++        ttk.Button(bar, text="Export to Excel", style="Big.TButton",
++                   command=lambda: self._ip_map_export(rows, net)).pack(side="left")
++        ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self.show_ip_map())).pack(side="left", padx=6)
++        ttk.Label(bar, text="  Green = used, grey = free. Export gives the full sheet.",
++                  foreground="#667085").pack(side="left")
++
++    def _ip_map_export(self, rows, net):
++        from tkinter import filedialog, messagebox
++        import nd_ipmap as IM
++        try:
++            import nd_xlsx
++        except Exception as e:  # noqa: BLE001
++            messagebox.showerror(APP, "Excel export needs the spreadsheet helper: %s" % e)
++            return
++        path = filedialog.asksaveasfilename(defaultextension=".xlsx",
++                                            initialfile="ip-map-" + net.replace("/", "_") + ".xlsx",
++                                            filetypes=[("Excel", "*.xlsx")])
++        if not path:
++            return
++        data = IM.export_rows_for_excel(rows)
++        headers = [h for _k, h, _w in IM.COLUMNS]
++        keys = [k for k, _h, _w in IM.COLUMNS]
++        widths = [w // 7 or 12 for _k, _h, w in IM.COLUMNS]
++        try:
++            nd_xlsx.write(path, headers, [[row.get(k, "") for k in keys] for row in data],
++                          widths=widths, sheet="IP map")
++            messagebox.showinfo(APP, "Saved the full IP map to:\n%s" % path)
++        except Exception as e:  # noqa: BLE001
++            messagebox.showerror(APP, "Could not save the Excel file: %s" % e)
+ 
+     def _cat_tag(self, key):
+         """Tag (name / department / where connected / owner) the selected device(s) from the Cameras or Computers
+diff --git a/desktop/RELEASE_NOTES.md b/desktop/RELEASE_NOTES.md
+index 03ade03..9811a8e 100644
+--- a/desktop/RELEASE_NOTES.md
++++ b/desktop/RELEASE_NOTES.md
+@@ -1,3 +1,19 @@
++## Network Doctor 9.45
++
++#### agent version 2.9.39   ·   mobile 1.93.0
++
++- New **Full IP map** (search "ip map", or the button on the IP-MAC binding page / Free IPs window): one row for every address in your range, used and free side by side. Each used IP shows the device name, type, MAC, maker, department, location, router port, last-seen, and - for devices online now - where it connects to. Free and reserved addresses are listed too, so you can see at a glance which IPs are taken and which you can safely assign.
++- Filter the map by Used / Free / Reserved, search any column, and **export the whole thing to Excel**.
++
++## Network Doctor 9.44
++
++#### agent version 2.9.39   ·   mobile 1.93.0
++
++- The Login attempts page now shows the router's own brute-force attacks (the "login failure for user admin ... via web" lines in the router log), grouped by attacking IP so 300 identical tries read as one attacker with a count, newest and worst first.
++- Every attacking IP gets a plain verdict so you know at a glance what it is: **Network Doctor (this PC)**, **your router**, **a device you know**, **inside your network**, **your office's own public IP**, or **OUTSIDE / internet**. No more guessing whether it's the ISP, the app, or a real outsider.
++- "Look up outside IPs" fetches each outside attacker's ISP, country, city and ASN, and flags whether the IP is a **data-centre / hosting / proxy** address (a rented attack server, not a home or office line) - e.g. it tags Tcloudnet / OVH as hosting but leaves Airtel / Jio as normal ISPs. Results are cached for a week and work offline from the cache.
++- The page also shows the exact router steps to stop the attack (lock IP > Services to your LAN, rename the admin user, update RouterOS).
++
+ ## Network Doctor 9.43
+ 
+ #### agent version 2.9.39   ·   mobile 1.93.0
+diff --git a/desktop/SOURCE_FILES.txt b/desktop/SOURCE_FILES.txt
+index aa32985..6965eef 100644
+--- a/desktop/SOURCE_FILES.txt
++++ b/desktop/SOURCE_FILES.txt
+@@ -43,6 +43,8 @@ nd_xlsx.py
+ nd_dpdp.py
+ nd_dpdp_compliance.py
+ nd_identity.py
++nd_ipintel.py
++nd_ipmap.py
+ nd_dvrip.py
+ nd_pccare.py
+ nd_pcengine.py
+diff --git a/desktop/nd_home.py b/desktop/nd_home.py
+index 33efee8..77cb5ad 100644
+--- a/desktop/nd_home.py
++++ b/desktop/nd_home.py
+@@ -242,6 +242,8 @@ class HomeTab:
+             ("Login sweep", "login sweep password camera credentials", tab("sweep")),
+             ("Guests", "guest guests phone block unblock visitor", tab("guests")),
+             ("IP-MAC binding (fixed / free IPs)", "fixed ip binding reserve dhcp static free ip available ip spare ip unused ip next free ip ip pool range assign address", tab("binding")),
++            ("Full IP map (used + free)", "ip map full ip list all ips used free available spare range destination name every address who has which ip",
++             lambda: self.app.show_ip_map()),
+             ("Network guard (firewall)", "firewall guard block dns private mac rogue", tab("t_guard")),
+             ("Website firewall", "block website site youtube games adult filter", tab("t_website")),
+             ("Login attempts", "login attempts attack brute force security who", tab("t_login")),
+diff --git a/desktop/nd_ipintel.py b/desktop/nd_ipintel.py
+new file mode 100644
+index 0000000..6f62ef0
+--- /dev/null
++++ b/desktop/nd_ipintel.py
+@@ -0,0 +1,234 @@
++"""IP intelligence + source verdict (Rakesh, 17 Dec).
++
++When the router logs "login failure for user admin from <some IP> via web", Rakesh wants to be sure at a glance
++whether that IP is:
++  - his own LAN / a device he knows,
++  - this very PC (Network Doctor itself),
++  - his ISP / the router's own gateway, or
++  - a stranger on the internet trying to break in.
++
++This module gives two things:
++  verdict(ip, ctx)  -> a plain label (lan / this_pc / known_device / gateway / outside) with a reason.
++  lookup(ip)        -> ISP, org, country, city, ASN, and whether it is a data-centre / hosting / proxy IP, plus an
++                       abuse hint. Uses ip-api.com first (richest, free, no key), then RDAP as a fallback; both with
++                       a short timeout and an on-disk cache so it is fast and works the same offline (cached only).
++
++Nothing here changes anything on the network - it only reads and looks up. Safe on a background thread.
++"""
++import ipaddress
++import json
++import os
++import re
++import threading
++import time
++import urllib.request
++
++import nd_core as core
++
++_CACHE_PATH = os.path.join(core.DATA_DIR, "ipintel_cache.json")
++_CACHE_TTL = 7 * 24 * 3600          # a public IP's owner rarely changes; refresh weekly
++_LOCK = threading.Lock()
++_CACHE = None                       # lazy-loaded {ip: {...record..., "_t": epoch}}
++
++# Words in an org / ASN name that mean "data centre / hosting / VPS", not a home or office line. A login attempt from
++# one of these is almost never a real user - it is a rented server running an attack (e.g. a hosting company such
++# as "Tcloudnet, Inc - Data Center/Web Hosting").
++_DC_WORDS = ("hosting", "host", "data center", "datacenter", "data centre", "cloud", "vps", "server", "colocation",
++             "colo", "dedicated", "ovh", "digitalocean", "linode", "vultr", "hetzner", "scaleway", "leaseweb",
++             "amazon", "aws", "google cloud", "gcp", "azure", "microsoft", "alibaba", "tencent", "oracle cloud",
++             "contabo", "choopa", "m247", "clouvider", "tcloudnet", "cloudinnovation", "3xk", "cogent", "nforex",
++             "limited", "ltd", "llc", "inc", "b.v.", "gmbh")   # the last few are weak - only used with other signals
++
++
++def _load():
++    global _CACHE
++    if _CACHE is not None:
++        return _CACHE
++    try:
++        with open(_CACHE_PATH, encoding="utf-8") as f:
++            _CACHE = json.load(f)
++    except Exception:  # noqa: BLE001
++        _CACHE = {}
++    return _CACHE
++
++
++def _save():
++    try:
++        os.makedirs(core.DATA_DIR, exist_ok=True)
++        with open(_CACHE_PATH + ".tmp", "w", encoding="utf-8") as f:
++            json.dump(_CACHE, f)
++        os.replace(_CACHE_PATH + ".tmp", _CACHE_PATH)
++    except Exception:  # noqa: BLE001
++        pass
++
++
++def is_public(ip):
++    try:
++        a = ipaddress.IPv4Address(ip)
++        return not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved
++                    or a.is_unspecified)
++    except Exception:  # noqa: BLE001
++        return False
++
++
++def looks_datacenter(org, asname=""):
++    """Heuristic fallback when the lookup API didn't set a 'hosting' flag: does the owner name read like a hosting /
++    data-centre company? The strong words decide on their own; the weak company suffixes (ltd/inc/gmbh) only count
++    when a stronger word is also present, so an ordinary ISP named '... Ltd' isn't wrongly flagged."""
++    s = (str(org) + " " + str(asname)).lower()
++    strong = [w for w in _DC_WORDS[:-6] if w in s]
++    return bool(strong)
++
++
++def _from_ipapi(ip, timeout):
++    # ip-api.com: free, no key, rich flags (hosting / proxy / mobile). http is fine (no secrets in the query).
++    url = ("http://ip-api.com/json/" + ip +
++           "?fields=status,message,country,countryCode,city,isp,org,as,asname,hosting,proxy,mobile,query")
++    req = urllib.request.Request(url, headers={"User-Agent": "NetworkDoctor"})
++    j = json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace"))
++    if j.get("status") != "success":
++        return None
++    asn = ""
++    m = re.match(r"\s*(AS\d+)", str(j.get("as") or ""))
++    if m:
++        asn = m.group(1)
++    org = j.get("org") or j.get("isp") or j.get("asname") or ""
++    hosting = bool(j.get("hosting")) or looks_datacenter(org, j.get("asname") or j.get("as") or "")
++    return {
++        "ip": ip, "isp": j.get("isp") or "", "org": org, "asn": asn, "asname": j.get("asname") or "",
++        "country": j.get("country") or "", "country_code": j.get("countryCode") or "", "city": j.get("city") or "",
++        "hosting": hosting, "proxy": bool(j.get("proxy")), "mobile": bool(j.get("mobile")), "source": "ip-api",
++    }
++
++
++def _from_rdap(ip, timeout):
++    # Fallback the app already reaches (rdap.org). Less detail: owner name + country, no hosting/proxy flags.
++    req = urllib.request.Request("https://rdap.org/ip/" + ip,
++                                 headers={"User-Agent": "NetworkDoctor", "Accept": "application/rdap+json"})
++    j = json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace"))
++    org = ""
++    for ent in j.get("entities", []) or []:
++        roles = ent.get("roles", []) or []
++        if "registrant" in roles or "administrative" in roles or not roles:
++            try:
++                for item in ent["vcardArray"][1]:
++                    if item[0] == "fn" and item[3]:
++                        org = str(item[3])[:60]
++                        break
++            except Exception:  # noqa: BLE001
++                pass
++        if org:
++            break
++    org = org or j.get("name", "") or ""
++    return {
++        "ip": ip, "isp": org, "org": org, "asn": "", "asname": "",
++        "country": j.get("country") or "", "country_code": j.get("country") or "", "city": "",
++        "hosting": looks_datacenter(org), "proxy": False, "mobile": False, "source": "rdap",
++    }
++
++
++def lookup(ip, timeout=8, refresh=False):
++    """Full details of a public IP: isp, org, asn, country, city, hosting?, proxy?, mobile?. Cached on disk for a
++    week; offline it returns the cached record (or None). Never raises. Returns None for a private / LAN IP."""
++    if not is_public(ip):
++        return None
++    cache = _load()
++    rec = cache.get(ip)
++    if rec and not refresh and (time.time() - rec.get("_t", 0) < _CACHE_TTL):
++        return rec
++    got = None
++    if core.online():
++        for fn in (_from_ipapi, _from_rdap):
++            try:
++                got = fn(ip, timeout)
++                if got:
++                    break
++            except Exception:  # noqa: BLE001
++                got = None
++    if not got:
++        return rec  # offline or both failed: hand back whatever we had (may be None)
++    got["_t"] = time.time()
++    with _LOCK:
++        cache[ip] = got
++        if len(cache) > 4000:
++            for k in sorted(cache, key=lambda k: cache[k].get("_t", 0))[:1000]:
++                cache.pop(k, None)
++        _save()
++    return got
++
++
++def verdict(ip, ctx):
++    """Decide where an IP seen in a log line (a login attempt, a connection) comes from, so Rakesh knows instantly
++    whether to worry. ctx carries the local facts, all optional:
++        lan_cidr   - the office network, e.g. '192.168.0.0/24'
++        this_ip    - this PC's own IP (Network Doctor)
++        gateway    - the router's LAN IP
++        known_ips  - set/dict of IPs Network Doctor has on the network now (devices it knows)
++        public_ip  - the office's own public IP (so the router's own WAN address isn't called an attacker)
++    Returns (code, label, reason). code in: this_pc, gateway, lan, known_device, own_wan, outside, unknown."""
++    ctx = ctx or {}
++    this_ip = ctx.get("this_ip")
++    gateway = ctx.get("gateway")
++    lan_cidr = ctx.get("lan_cidr")
++    known = ctx.get("known_ips") or ()
++    public_ip = ctx.get("public_ip")
++
++    if this_ip and ip == this_ip:
++        return ("this_pc", "Network Doctor (this PC)", "this is the IT PC running Network Doctor")
++    if gateway and ip == gateway:
++        return ("gateway", "Your router", "this is your own router's address")
++    if public_ip and ip == public_ip:
++        return ("own_wan", "Your office (own public IP)", "this is your office's own internet address")
++    if not is_public(ip):
++        # a private address: is it inside the office LAN?
++        in_lan = False
++        if lan_cidr:
++            try:
++                in_lan = ipaddress.IPv4Address(ip) in ipaddress.IPv4Network(lan_cidr, strict=False)
++            except Exception:  # noqa: BLE001
++                in_lan = False
++        if ip in known:
++            return ("known_device", "A device you know", "a device Network Doctor sees on your network")
++        if in_lan or ipaddress.IPv4Address(ip).is_private:
++            return ("lan", "Inside your network", "a private address on your own network")
++        return ("lan", "Inside your network", "a private address")
++    # public and not your own: an outsider.
++    return ("outside", "OUTSIDE / internet", "a public internet address, not your network")
++
++
++def describe(ip, ctx=None, do_lookup=True, timeout=6):
++    """One-stop: verdict + (for outside IPs) the full owner details, as a small dict ready to show.
++    Returns {code,label,reason,ip,details(or None),summary}. summary is a human line Rakesh can read directly."""
++    code, label, reason = verdict(ip, ctx)
++    out = {"ip": ip, "code": code, "label": label, "reason": reason, "details": None, "summary": ""}
++    if code == "outside" and do_lookup:
++        d = None
++        try:
++            d = lookup(ip, timeout=timeout)
++        except Exception:  # noqa: BLE001
++            d = None
++        out["details"] = d
++        if d:
++            bits = []
++            who = d.get("isp") or d.get("org")
++            if who:
++                bits.append(who)
++            loc = ", ".join([x for x in (d.get("city"), d.get("country")) if x])
++            if loc:
++                bits.append(loc)
++            if d.get("asn"):
++                bits.append(d["asn"])
++            kind = []
++            if d.get("hosting"):
++                kind.append("data-centre / hosting IP (not a home or office line - usually a rented attack server)")
++            if d.get("proxy"):
++                kind.append("anonymising proxy / VPN")
++            if d.get("mobile"):
++                kind.append("mobile network")
++            tail = ("  -  " + "; ".join(kind)) if kind else ""
++            out["summary"] = "Outside attacker: " + "  |  ".join(bits) + tail
++        else:
++            out["summary"] = "Outside attacker (details not available - no internet to look it up right now)"
++    else:
++        out["summary"] = label + " - " + reason
++    return out
+diff --git a/desktop/nd_ipmap.py b/desktop/nd_ipmap.py
+new file mode 100644
+index 0000000..d8b0eae
+--- /dev/null
++++ b/desktop/nd_ipmap.py
+@@ -0,0 +1,154 @@
++"""Full IP map of the office range (Rakesh, 17 Dec): one row for EVERY address in the subnet - used and free, side
++by side - with everything known about it, so he can see at a glance which IPs are taken (by which device, type, where,
++which router port) and which are free to assign.
++
++build_rows(app) returns a list of dicts, one per host address in the range, sorted by IP:
++    ip, last_octet, status, status_label, name, mac, vendor, type, dept, location, port, last_seen, note
++status is one of: this_pc, gateway, used, reserved, free.
++Destinations ("where it connects to") are added at render time by the app, which already has the flow/name helpers;
++this module stays light and fully testable with no network or GUI.
++"""
++import ipaddress
++
++import nd_core as core
++
++try:
++    import nd_tools as T
++except Exception:  # noqa: BLE001
++    T = None
++
++
++def _net(app):
++    gw = getattr(app, "gw", None) or "192.168.0.1"
++    try:
++        return str(ipaddress.ip_network((getattr(app, "net", None) or (gw + "/24")), strict=False))
++    except ValueError:
++        try:
++            return str(ipaddress.ip_network(gw + "/24", strict=False))
++        except ValueError:
++            return "192.168.0.0/24"
++
++
++def _device_by_ip(app):
++    """Map every IP a known device holds (current, extra and stale) to that device, so a used IP finds its owner even
++    if the device moved. Current IP wins over a stale one for the same address."""
++    cur, stale = {}, {}
++    for d in (getattr(app, "devices", None) or []):
++        ips_now = [d.get("ip")] + list(d.get("ips") or [])
++        for ip in ips_now:
++            if ip:
++                cur[ip] = d
++        for ip in (d.get("stale_ips") or []):
++            if ip and ip not in cur:
++                stale[ip] = d
++    merged = dict(stale)
++    merged.update(cur)   # current beats stale
++    return merged, set(cur), set(stale)
++
++
++def _tag_fields(app, mac):
++    if not (T and mac):
++        return {}
++    try:
++        return (T.tags_of(app.db) or {}).get(mac, {}) or {}
++    except Exception:  # noqa: BLE001
++        return {}
++
++
++def build_rows(app):
++    net = _net(app)
++    gw = getattr(app, "gw", None)
++    this_ip = getattr(app, "lip", None)
++    try:
++        nw = ipaddress.ip_network(net, strict=False)
++    except ValueError:
++        return [], net
++    by_ip, cur_ips, stale_ips = _device_by_ip(app)
++    # reserved IPs (DHCP bindings the user made on the router)
++    reserved = set()
++    try:
++        b = app.db.get("bindings")
++        if isinstance(b, dict):
++            reserved = {v.get("ip") for v in b.values() if isinstance(v, dict) and v.get("ip")}
++    except Exception:  # noqa: BLE001
++        reserved = set()
++
++    rows = []
++    for host in nw.hosts():
++        ip = str(host)
++        d = by_ip.get(ip)
++        if ip == this_ip:
++            status, label = "this_pc", "This PC (Network Doctor)"
++        elif gw and ip == gw:
++            status, label = "gateway", "Router (gateway)"
++        elif d is not None:
++            if ip in stale_ips and ip not in cur_ips:
++                status, label = "used", "Used (last seen here)"
++            else:
++                status, label = "used", "Used"
++        elif ip in reserved:
++            status, label = "reserved", "Reserved (no device now)"
++        else:
++            status, label = "free", "Free"
++        mac = (d or {}).get("mac", "") if d else ""
++        tag = _tag_fields(app, mac)
++        name = (d or {}).get("name") or (this_ip == ip and "RAKESH-IT") or ""
++        rows.append({
++            "ip": ip,
++            "last_octet": int(str(host).split(".")[-1]),
++            "status": status,
++            "status_label": label,
++            "name": name or ("-" if status in ("free", "reserved") else ""),
++            "mac": mac or "",
++            "vendor": (d or {}).get("vendor", "") if d else "",
++            "type": tag.get("kind") or ((d or {}).get("category", "") if d else ""),
++            "dept": tag.get("dept", ""),
++            "location": tag.get("location", ""),
++            "port": tag.get("router_port", ""),
++            "last_seen": (d or {}).get("last_seen", "") if d else "",
++            "note": "",
++            "_dev": d,   # kept for the app to pull live destinations; not exported
++        })
++    return rows, net
++
++
++def summary(rows):
++    """Counts for the header line."""
++    used = sum(1 for r in rows if r["status"] in ("used", "this_pc", "gateway"))
++    free = sum(1 for r in rows if r["status"] == "free")
++    reserved = sum(1 for r in rows if r["status"] == "reserved")
++    return {"total": len(rows), "used": used, "free": free, "reserved": reserved}
++
++
++def free_ranges(rows):
++    """Compact free ranges for the header, e.g. '.2 - .40, .60'."""
++    free = [r["ip"] for r in rows if r["status"] == "free"]
++    try:
++        return core.collapse_ranges(free)
++    except Exception:  # noqa: BLE001
++        return free
++
++
++# columns for the on-screen table and the Excel export (key, heading, width)
++COLUMNS = [
++    ("ip", "IP address", 120),
++    ("status_label", "Status", 150),
++    ("name", "Device name", 190),
++    ("type", "Type", 120),
++    ("mac", "MAC", 150),
++    ("vendor", "Maker", 150),
++    ("dept", "Department", 120),
++    ("location", "Location", 130),
++    ("port", "Router port", 100),
++    ("last_seen", "Last seen", 150),
++    ("dest", "Connects to (top)", 260),
++]
++
++
++def export_rows_for_excel(rows):
++    """Plain list-of-dicts (no private keys) ready for the xlsx writer. 'dest' is filled by the app if it has flow
++    data; left blank otherwise."""
++    out = []
++    for r in rows:
++        out.append({k: r.get(k, "") for k, _h, _w in COLUMNS})
++    return out
+diff --git a/desktop/nd_toolstab.py b/desktop/nd_toolstab.py
+index 0dc22d3..3d8d2e9 100644
+--- a/desktop/nd_toolstab.py
++++ b/desktop/nd_toolstab.py
+@@ -6,6 +6,7 @@ import ipaddress
+ import json
+ import os
+ import queue
++import re
+ import statistics
+ import threading
+ import time
+@@ -2255,12 +2256,56 @@ class ToolsTab:
+         row = ttk.Frame(f)
+         row.pack(fill="x", pady=4)
+         ttk.Button(row, text="Check now", style="Big.TButton", command=self._login_refresh).pack(side="left", padx=4)
+-        ttk.Label(row, text="  Failed logins from the PC agents. Outside-IP attempts are shown first and in red.",
++        ttk.Button(row, text="Look up outside IPs", command=lambda: self._login_refresh(lookup=True)).pack(
++            side="left", padx=4)
++        ttk.Label(row, text="  Failed logins - from the PC agents AND the router log (admin via web). Outside "
++                            "attackers are shown first, in red, with who the IP belongs to.",
+                   foreground="#667085").pack(side="left")
+         self._out_box(f, "login")
+         self._login_refresh()
+ 
+-    def _login_refresh(self):
++    def _login_ctx(self):
++        """Local facts so an IP seen in a log line can be judged: this PC, the router, the LAN, known devices."""
++        app = self.app
++        known = set()
++        try:
++            for d in (app.devices or []):
++                if d.get("ip"):
++                    known.add(d["ip"])
++        except Exception:  # noqa: BLE001
++            pass
++        return {"lan_cidr": getattr(app, "net", None), "this_ip": getattr(app, "lip", None),
++                "gateway": getattr(app, "gw", None), "known_ips": known,
++                "public_ip": (app._settings() or {}).get("office_public_ip") or None}
++
++    def _router_login_fails(self):
++        """Failed logins the ROUTER reported over syslog (the 'login failure for user admin from X via web' lines in
++        the screenshot). Grouped by source IP so 300 identical tries show as one attacker with a count."""
++        mon = getattr(self.app, "mon", None)
++        if not mon:
++            return []
++        try:
++            evs = mon.events_copy()
++        except Exception:  # noqa: BLE001
++            return []
++        groups = {}
++        for e in evs:
++            if e.get("kind") != "login_fail":
++                continue
++            d = e.get("data") or {}
++            ip = d.get("ip") or ""
++            if not ip:
++                continue
++            g = groups.setdefault(ip, {"ip": ip, "users": set(), "fails": 0, "first": e["t"], "last": e["t"]})
++            g["fails"] += 1
++            if d.get("user"):
++                g["users"].add(d["user"])
++            g["first"] = min(g["first"], e["t"])
++            g["last"] = max(g["last"], e["t"])
++        return sorted(groups.values(), key=lambda g: g["fails"], reverse=True)
++
++    def _login_refresh(self, lookup=False):
++        import nd_ipintel as IP
+         t = self.texts["login"]
+ 
+         def show(lines):
+@@ -2269,28 +2314,73 @@ class ToolsTab:
+             t.configure(state="normal")
+             t.delete("1.0", "end")
+             for text, kind in lines:
+-                t.insert("end", "  " + text + "\n", {"ok": "ok", "warn": "warn"}.get(kind, "mute"))
++                t.insert("end", "  " + text + "\n", {"ok": "ok", "warn": "warn", "crit": "crit"}.get(kind, "mute"))
+             t.configure(state="disabled")
+ 
+         app = self.app
++        ctx = self._login_ctx()
++        lines = []
++
++        # --- 1) The ROUTER's own login-failure log (brute force on the router itself: admin via web) ---
++        rfails = self._router_login_fails()
++        if rfails:
++            total = sum(g["fails"] for g in rfails)
++            lines.append((f"ROUTER login attacks: {total} failed tries from {len(rfails)} IP(s) (from the router log)",
++                          "crit"))
++            lines.append(("", "mute"))
++            for g in rfails[:25]:
++                v = IP.describe(g["ip"], ctx, do_lookup=lookup)
++                users = ", ".join(sorted(g["users"])) or "admin"
++                last = time.strftime("%d-%b %H:%M", time.localtime(g["last"]))
++                mark = "crit" if v["code"] == "outside" else "warn" if v["code"] in ("lan", "known_device") else "ok"
++                lines.append((f"[{v['label']}]  {g['fails']} tries  user '{users}'  from {g['ip']}  (last {last})",
++                              mark))
++                lines.append(("       " + v["summary"], "mute"))
++                if v["code"] == "outside" and not lookup:
++                    pass
++            if not lookup:
++                lines.append(("", "mute"))
++                lines.append(("Tip: click 'Look up outside IPs' to fetch each attacker's ISP, country and whether it "
++                              "is a data-centre / attack server.", "mute"))
++            lines.append(("", "mute"))
++            lines.append(("To STOP these: on the router, IP > Services, set www/winbox/ssh/api 'Available From' to "
++                          "your LAN only; rename the 'admin' user; update RouterOS.", "mute"))
++            lines.append(("", "mute"))
++
++        # --- 2) Failed logins the PC agents reported (someone trying a Windows account) ---
+         folder = EP.default_dirs((app._settings() or {}).get("endpoint_dir") or "")
+         try:
+             rows = EP.auth_history(EP.read_auth(folder, since_days=7), list(app.devices))
+         except Exception as e:  # noqa: BLE001
+-            show([(f"Could not read the login log: {e}", "warn")])
++            rows = []
++            if not rfails:
++                show([(f"Could not read the login log: {e}", "warn")])
++                return
++        if rows:
++            ext = [g for g in rows if g["scope"] == "external"]
++            lines.append((f"PC login failures: {len(rows)} source(s) in the last 7 days"
++                          + (f" - {len(ext)} from OUTSIDE your network" if ext else ""),
++                          "warn" if ext else "mute"))
++            lines.append(("", "mute"))
++            for g in rows:
++                kind = "warn" if g["scope"] == "external" else "ok" if g["scope"] == "internal" else "mute"
++                tag = {"external": "[OUTSIDE/internet]", "internal": "[inside network]",
++                       "local": "[this PC]"}[g["scope"]]
++                lines.append((f"{tag}  {g['fails']} tries  account '{g['account']}' on {g['pc']}", kind))
++                extra = ""
++                src = g.get("source") or ""
++                m = re.search(r"(\d+\.\d+\.\d+\.\d+)", src)
++                if lookup and m:
++                    v = IP.describe(m.group(1), ctx, do_lookup=True)
++                    if v["code"] == "outside" and v.get("details"):
++                        extra = "  ->  " + v["summary"]
++                lines.append((f"       from {src} ({g['who']}), {g['logon']}, last {g['last']}{extra}", "mute"))
++
++        if not lines:
++            show([("No failed logins recorded yet. Router attacks appear here once the router sends its log (Setup > "
++                   "router syslog); PC attacks appear once the agent is installed on the PCs you want watched.",
++                   "mute")])
+             return
+-        if not rows:
+-            show([("No failed logins recorded yet. The PC agent writes these - install it on the PCs you want "
+-                   "watched (endpoint folder, install-agent.cmd).", "mute")])
+-            return
+-        ext = [g for g in rows if g["scope"] == "external"]
+-        lines = [(f"{len(rows)} source(s) of failed logins in the last 7 days"
+-                  + (f" - {len(ext)} from OUTSIDE your network" if ext else ""), "warn" if ext else "mute"), ("", "mute")]
+-        for g in rows:
+-            kind = "warn" if g["scope"] == "external" else "ok" if g["scope"] == "internal" else "mute"
+-            tag = {"external": "[OUTSIDE/internet]", "internal": "[inside network]", "local": "[this PC]"}[g["scope"]]
+-            lines.append((f"{tag}  {g['fails']} tries  account '{g['account']}' on {g['pc']}", kind))
+-            lines.append((f"       from {g['source']} ({g['who']}), {g['logon']}, last {g['last']}", "mute"))
+         show(lines)
+ 
+     def _build_mac(self, f):
+diff --git a/desktop/nd_update.py b/desktop/nd_update.py
+index b35c929..ca53760 100644
+--- a/desktop/nd_update.py
++++ b/desktop/nd_update.py
+@@ -27,7 +27,7 @@ import urllib.request
+ REPO = "yadavrkpacheriya/network-doctor"
+ API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+ RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+-SOURCE_FILES = ["NetworkDoctor.py", "nd_core.py", "nd_monitor.py", "nd_update.py", "nd_share.py", "nd_tools.py", "nd_tabs.py", "nd_net.py", "nd_toolstab.py", "nd_snmp.py", "nd_plugins.py", "nd_linux.py", "nd_dnsfilter.py", "nd_routeros.py", "nd_usage.py", "nd_home.py", "nd_slow.py", "nd_smbinfo.py", "nd_alerts.py", "nd_auth.py", "nd_defense.py", "nd_vuln.py", "nd_capture.py", "nd_expose.py", "nd_protab.py", "nd_license.py", "nd_bandwidth.py", "nd_bwtab.py", "nd_reset.py", "nd_sweep.py", "nd_sweeptab.py", "nd_ranges.py", "nd_tunnel.py", "nd_telemetry.py", "nd_assistant.py", "nd_arpblock.py", "nd_autofix.py", "nd_switchbw.py", "nd_outage.py", "nd_configbak.py", "nd_camline.py", "nd_xlsx.py", "nd_dpdp.py", "nd_dpdp_compliance.py", "nd_identity.py", "nd_dvrip.py", "nd_pccare.py", "nd_pcengine.py", "nd_endpoint.py", "nd_brain.py", "nd_brainpack.py", "nd_confirm.py", "nd_guests.py", "nd_names.py", "nd_daytimeline.py", "nd_vault.py", "nd_threatbrain.py", "nd_ipfix.py", "nd_agent.py", "nd_deploy.py", "nd_poecheck.py", "nd_camhealth.py", "nd_camreg.py", "nd_report.py", "nd_poe.py", "nd_livecheck.py", "nd_access.py", "nd_snmpcfg.py", "nd_secscan.py", "nd_nvrdup.py", "nd_issues.py", "nd_power.py", "nd_ask.py", "nd_push.py", "nd_nvrcgi.py", "nd_nvrmap.py", "nd_nvrseed.py", "nd_lanhealth.py", "nd_collector.py", "nd_collect.py", "nd_sni.py", "nd_pwreset.py", "nd_owner.py", "nd_threatnews.py", "nd_dhcp.py", "nd_snapshot.py", "nd_agentdrop.py", "nd_theme.py", "nd_view.py", "nd_passkey.py", "nd_pchealth.py", "nd_rescue.py", "nd_carve.py", "nd_progress.py", "nd_rogue.py", "nd_pcreport.py", "nd_threats.py", "nd_pcautofix.py", "nd_homerouter.py"]
++SOURCE_FILES = ["NetworkDoctor.py", "nd_core.py", "nd_monitor.py", "nd_update.py", "nd_share.py", "nd_tools.py", "nd_tabs.py", "nd_net.py", "nd_toolstab.py", "nd_snmp.py", "nd_plugins.py", "nd_linux.py", "nd_dnsfilter.py", "nd_routeros.py", "nd_usage.py", "nd_home.py", "nd_slow.py", "nd_smbinfo.py", "nd_alerts.py", "nd_auth.py", "nd_defense.py", "nd_vuln.py", "nd_capture.py", "nd_expose.py", "nd_protab.py", "nd_license.py", "nd_bandwidth.py", "nd_bwtab.py", "nd_reset.py", "nd_sweep.py", "nd_sweeptab.py", "nd_ranges.py", "nd_tunnel.py", "nd_telemetry.py", "nd_assistant.py", "nd_arpblock.py", "nd_autofix.py", "nd_switchbw.py", "nd_outage.py", "nd_configbak.py", "nd_camline.py", "nd_xlsx.py", "nd_dpdp.py", "nd_dpdp_compliance.py", "nd_identity.py", "nd_ipintel.py", "nd_ipmap.py", "nd_dvrip.py", "nd_pccare.py", "nd_pcengine.py", "nd_endpoint.py", "nd_brain.py", "nd_brainpack.py", "nd_confirm.py", "nd_guests.py", "nd_names.py", "nd_daytimeline.py", "nd_vault.py", "nd_threatbrain.py", "nd_ipfix.py", "nd_agent.py", "nd_deploy.py", "nd_poecheck.py", "nd_camhealth.py", "nd_camreg.py", "nd_report.py", "nd_poe.py", "nd_livecheck.py", "nd_access.py", "nd_snmpcfg.py", "nd_secscan.py", "nd_nvrdup.py", "nd_issues.py", "nd_power.py", "nd_ask.py", "nd_push.py", "nd_nvrcgi.py", "nd_nvrmap.py", "nd_nvrseed.py", "nd_lanhealth.py", "nd_collector.py", "nd_collect.py", "nd_sni.py", "nd_pwreset.py", "nd_owner.py", "nd_threatnews.py", "nd_dhcp.py", "nd_snapshot.py", "nd_agentdrop.py", "nd_theme.py", "nd_view.py", "nd_passkey.py", "nd_pchealth.py", "nd_rescue.py", "nd_carve.py", "nd_progress.py", "nd_rogue.py", "nd_pcreport.py", "nd_threats.py", "nd_pcautofix.py", "nd_homerouter.py"]
+ UA = {"User-Agent": "NetworkDoctor-updater", "Accept": "application/vnd.github+json"}
+ IS_MAC = sys.platform == "darwin"
+ IS_LINUX = sys.platform.startswith("linux")
+diff --git a/desktop/tests/test_ipintel.py b/desktop/tests/test_ipintel.py
+new file mode 100644
+index 0000000..7bf97d3
+--- /dev/null
++++ b/desktop/tests/test_ipintel.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import unittest
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++import nd_ipintel as IP  # noqa: E402
++
++
++class Verdict(unittest.TestCase):
++    CTX = {"lan_cidr": "192.168.0.0/24", "this_ip": "192.168.0.70", "gateway": "192.168.0.1",
++           "known_ips": {"192.168.0.28"}, "public_ip": "103.185.100.36"}
++
++    def code(self, ip):
++        return IP.verdict(ip, self.CTX)[0]
++
++    def test_outside_attacker(self):
++        self.assertEqual(self.code("154.82.93.249"), "outside")
++
++    def test_this_pc(self):
++        self.assertEqual(self.code("192.168.0.70"), "this_pc")
++
++    def test_router(self):
++        self.assertEqual(self.code("192.168.0.1"), "gateway")
++
++    def test_known_device(self):
++        self.assertEqual(self.code("192.168.0.28"), "known_device")
++
++    def test_unknown_lan(self):
++        self.assertEqual(self.code("192.168.0.55"), "lan")
++
++    def test_own_wan_not_attacker(self):
++        self.assertEqual(self.code("103.185.100.36"), "own_wan")
++
++    def test_other_public_is_outside(self):
++        self.assertEqual(self.code("8.8.8.8"), "outside")
++
++
++class DataCentre(unittest.TestCase):
++    def test_hosting_company_flagged(self):
++        self.assertTrue(IP.looks_datacenter("Tcloudnet, Inc"))
++        self.assertTrue(IP.looks_datacenter("OVH SAS"))
++        self.assertTrue(IP.looks_datacenter("DigitalOcean, LLC"))
++
++    def test_real_isp_not_flagged(self):
++        self.assertFalse(IP.looks_datacenter("Bharti Airtel Ltd"))
++        self.assertFalse(IP.looks_datacenter("Reliance Jio Infocomm"))
++
++
++class PublicCheck(unittest.TestCase):
++    def test_private_is_not_public(self):
++        self.assertFalse(IP.is_public("192.168.0.5"))
++        self.assertFalse(IP.is_public("10.0.0.1"))
++        self.assertFalse(IP.is_public("127.0.0.1"))
++
++    def test_public_is_public(self):
++        self.assertTrue(IP.is_public("154.82.93.249"))
++
++    def test_lookup_private_returns_none(self):
++        self.assertIsNone(IP.lookup("192.168.0.5"))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/desktop/tests/test_ipmap.py b/desktop/tests/test_ipmap.py
+new file mode 100644
+index 0000000..7512e71
+--- /dev/null
++++ b/desktop/tests/test_ipmap.py
+@@ -0,0 +1,71 @@
++import os
++import sys
++import unittest
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++import nd_ipmap as IM  # noqa: E402
++
++
++class FakeApp:
++    net = "192.168.0.0/24"
++    gw = "192.168.0.1"
++    lip = "192.168.0.70"
++    db = {"bindings": {"x": {"ip": "192.168.0.50"}}}
++    devices = [
++        {"ip": "192.168.0.28", "mac": "AA:BB:CC:00:00:28", "name": "CAM-GATE", "vendor": "CP Plus",
++         "category": "Camera", "last_seen": "today"},
++        {"ip": "192.168.0.70", "mac": "F8:75:A4:8D:B7:FA", "name": "RAKESH-IT", "vendor": "Dell",
++         "category": "Computer"},
++        {"ip": None, "stale_ips": ["192.168.0.133"], "mac": "DD:EE:FF:00:00:01", "name": "OLD-CAM",
++         "category": "Camera"},
++    ]
++
++
++class BuildRows(unittest.TestCase):
++    def setUp(self):
++        self.rows, self.net = IM.build_rows(FakeApp())
++        self.by_ip = {r["ip"]: r for r in self.rows}
++
++    def test_full_range(self):
++        self.assertEqual(self.net, "192.168.0.0/24")
++        self.assertEqual(len(self.rows), 254)   # .1 .. .254
++
++    def test_gateway_marked(self):
++        self.assertEqual(self.by_ip["192.168.0.1"]["status"], "gateway")
++
++    def test_this_pc_marked(self):
++        self.assertEqual(self.by_ip["192.168.0.70"]["status"], "this_pc")
++        self.assertEqual(self.by_ip["192.168.0.70"]["name"], "RAKESH-IT")
++
++    def test_used_device(self):
++        r = self.by_ip["192.168.0.28"]
++        self.assertEqual(r["status"], "used")
++        self.assertEqual(r["name"], "CAM-GATE")
++        self.assertEqual(r["type"], "Camera")
++
++    def test_reserved(self):
++        self.assertEqual(self.by_ip["192.168.0.50"]["status"], "reserved")
++
++    def test_stale_counts_as_used(self):
++        self.assertEqual(self.by_ip["192.168.0.133"]["status"], "used")
++
++    def test_free(self):
++        self.assertEqual(self.by_ip["192.168.0.99"]["status"], "free")
++
++    def test_summary(self):
++        s = IM.summary(self.rows)
++        self.assertEqual(s["total"], 254)
++        self.assertEqual(s["used"], 4)      # gateway + this_pc + cam + stale-cam
++        self.assertEqual(s["reserved"], 1)
++        self.assertEqual(s["free"], 249)
++
++    def test_export_has_all_columns(self):
++        exp = IM.export_rows_for_excel(self.rows)
++        self.assertEqual(len(exp), 254)
++        for k, _h, _w in IM.COLUMNS:
++            self.assertIn(k, exp[0])
++        self.assertNotIn("_dev", exp[0])    # private key must not leak into the sheet
++
++
++if __name__ == "__main__":
++    unittest.main()
