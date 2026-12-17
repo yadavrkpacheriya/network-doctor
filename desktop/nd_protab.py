@@ -582,7 +582,20 @@ class ActivatePage:
         self.lbl = ttk.Label(f, textvariable=self.var_status, font=("Segoe UI", 11, "bold"), wraplength=820,
                              justify="left")
         self.lbl.pack(anchor="w", pady=(0, 10))
-        box = ttk.LabelFrame(f, text="Licence key", padding=10)
+        # Primary, no-key activation: sign in with the owner's Google account (Rakesh, 17 Dec). Instant if that
+        # account is already signed into Chrome on this PC; no licence key to type, and it stays on after.
+        gbox = ttk.LabelFrame(f, text="Easiest: sign in with Google (no key)", padding=10)
+        gbox.pack(fill="x", pady=(0, 10))
+        ttk.Label(gbox, text="Turn on Pro by signing in with your Google account - no licence key needed. "
+                             "If that account is already signed into Chrome on this PC, it activates instantly.",
+                  wraplength=820, foreground="#344054", justify="left").pack(anchor="w", pady=(0, 6))
+        self.var_g = tk.StringVar(value="")
+        grow = ttk.Frame(gbox); grow.pack(fill="x")
+        ttk.Button(grow, text="Sign in with Google (Pro)", style="Big.TButton",
+                   command=self.google_signin).pack(side="left")
+        ttk.Label(grow, textvariable=self.var_g, font=("Segoe UI", 10, "bold"),
+                  foreground="#067647").pack(side="left", padx=10)
+        box = ttk.LabelFrame(f, text="Or paste a licence key", padding=10)
         box.pack(fill="x", pady=(0, 10))
         ttk.Label(box, text="Paste the licence key you were given (one long line):",
                   foreground="#667085").pack(anchor="w")
@@ -618,6 +631,61 @@ class ActivatePage:
 
     def load(self):
         self.refresh()
+
+    def _chrome_emails(self):
+        """Google emails currently signed into Chrome on this PC (read from Chrome's own profile files; no network)."""
+        import os, json as _json, glob as _glob
+        out, seen = [], set()
+        base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
+        if not os.path.isdir(base):
+            return out
+        files = [os.path.join(base, "Default", "Preferences")] + _glob.glob(os.path.join(base, "Profile *", "Preferences"))
+        pref = []
+        for p in files:
+            try: pref.append((os.path.getmtime(p), p))
+            except OSError: pass
+        for _mt, p in sorted(pref, reverse=True):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    d = _json.load(fh)
+                for a in (d.get("account_info") or []):
+                    e = (a.get("email") or "").strip().lower()
+                    if e and e not in seen:
+                        seen.add(e); out.append(e)
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
+    def google_signin(self):
+        """Activate Pro with the owner's Google account - no key. Reads the account signed into Chrome; if it's the
+        owner it turns Pro on instantly. Otherwise opens Google sign-in and asks the owner to confirm the email."""
+        import nd_owner as OW
+        for e in self._chrome_emails():
+            if OW.is_owner_email(e):
+                ok, payload = OW.activate_with_google(core.DATA_DIR, e)
+                if ok:
+                    core.refresh_pro(); self.refresh()
+                    self.var_g.set("Pro ON - " + e)
+                    messagebox.showinfo("Network Doctor", "Pro is now ON on this PC.\n\nSigned in as %s\n\nNo key "
+                                        "needed again on this PC." % e)
+                else:
+                    messagebox.showerror("Network Doctor", "Could not activate: %s" % payload)
+                return
+        try:
+            import webbrowser; webbrowser.open("https://accounts.google.com/")
+        except Exception:  # noqa: BLE001
+            pass
+        email = simpledialog.askstring("Network Doctor", "Sign in to your Google account in the Chrome window that "
+                                       "opened, then type that Google email here to turn on Pro:")
+        if not email:
+            return
+        ok, payload = OW.activate_with_google(core.DATA_DIR, email.strip())
+        if ok:
+            core.refresh_pro(); self.refresh()
+            self.var_g.set("Pro ON - " + email.strip().lower())
+            messagebox.showinfo("Network Doctor", "Pro is now ON on this PC. No key needed again.")
+        else:
+            messagebox.showerror("Network Doctor", str(payload))
 
     def activate(self):
         lic = self.txt.get("1.0", "end").strip()

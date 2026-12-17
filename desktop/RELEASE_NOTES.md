@@ -1,3 +1,9 @@
+## Network Doctor 9.73
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **Google sign-in Pro activation is now on the Pro / Activate tab** (where you look for it). Setup > Pro / Activate now has "Sign in with Google (Pro)" at the top - activate with the owner Google account, no licence key. It reads the account already signed into Chrome; instant if it matches. The licence-key box is still there as an alternative.
+
 ## Network Doctor 9.72
 
 #### agent version 2.9.46   ·   mobile 1.94.0
