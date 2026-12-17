@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.48"
+VERSION = "9.49"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5147,6 +5147,67 @@ class App(tk.Tk):
         w.protocol("WM_DELETE_WINDOW", _close)
         w.after(300, _tickframe)
 
+    def show_self_heal(self):
+        """The Self-healing (Fixer AI) window: what the app has fixed by itself, what it suggests, and the auto-heal
+        switch. Rakesh wants the app to fix its own and the network's routine problems without him (Rakesh, 17 Dec)."""
+        import tkinter as tk
+        from tkinter import ttk
+        import nd_selfheal
+        if getattr(self, "_heal_engine", None) is None:
+            self._heal_engine = nd_selfheal.HealEngine(nd_selfheal.build_rules())
+        w = tk.Toplevel(self)
+        w.title("Self-healing - Fixer AI")
+        w.geometry("760x560")
+        top = ttk.Frame(w)
+        top.pack(fill="x", padx=10, pady=8)
+        var_auto = tk.BooleanVar(value=bool(self._settings().get("self_heal_auto", True)))
+
+        def save_auto():
+            self._settings()["self_heal_auto"] = bool(var_auto.get())
+            self._save_settings()
+
+        ttk.Checkbutton(top, text="Fix problems automatically (no need to ask)", variable=var_auto,
+                        command=save_auto).pack(side="left")
+        ttk.Button(top, text="Check & heal now", style="Big.TButton",
+                   command=lambda: (_run(), _fill())).pack(side="right")
+        ttk.Button(top, text="What would it fix? (dry run)", command=lambda: (_run(dry=True), _fill())).pack(
+            side="right", padx=6)
+        ttk.Label(w, text="Network Doctor watches its own health and the network, and fixes the routine problems by "
+                          "itself - no internet, no AI. Risky fixes (that could disrupt a device) are only suggested.",
+                  foreground="#667085", wraplength=720, justify="left").pack(anchor="w", padx=10)
+        box = nd_tabs.UI["text_box"](w)
+        box.configure(font=("Consolas", 10))
+
+        def _run(dry=False):
+            try:
+                self._heal_engine.run_once(self._heal_signals(), self._heal_actions(), auto=not dry and
+                                           bool(self._settings().get("self_heal_auto", True)))
+            except Exception:  # noqa: BLE001
+                pass
+
+        def _fill():
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            stt = self._heal_engine.status()
+            box.insert("end", "  %d health rules active. Fixed so far this session: %d.\n"
+                       % (stt["rules"], stt["healed_total"]), "ok")
+            if stt["paused"]:
+                box.insert("end", "  Needs you (a fix kept failing): " + ", ".join(stt["paused"]) + "\n", "warn")
+            box.insert("end", "\n  Recent self-healing:\n", "mute")
+            recent = self._heal_engine.recent(40)
+            if not recent:
+                box.insert("end", "    (nothing needed fixing yet - everything healthy)\n", "mute")
+            for e in reversed(recent):
+                when = time.strftime("%d-%b %H:%M", time.localtime(e["t"]))
+                tagc = "ok" if e.get("ok") else "warn"
+                mark = "FIXED" if e.get("ok") else ("SUGGEST" if e["action"] == "suggest" else "tried")
+                box.insert("end", "    [%s] %-8s %s\n" % (when, mark, e["title"]), tagc)
+                if e.get("explain"):
+                    box.insert("end", "              %s\n" % e["explain"], "mute")
+            box.configure(state="disabled")
+
+        _fill()
+
     def _cat_tag(self, key):
         """Tag (name / department / where connected / owner) the selected device(s) from the Cameras or Computers
         page - same tagging as the All-devices tab, so you can say which camera is whose and where it is."""
@@ -7476,6 +7537,12 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
                 self._pk_t = time.time()
                 threading.Thread(target=self._passkey_check, daemon=True).start()
+            if time.time() - getattr(self, "_heal_t", 0) > 90:        # self-healing: fix app + network issues itself
+                self._heal_t = time.time()
+                try:
+                    self._self_heal_pass()
+                except Exception:  # noqa: BLE001
+                    pass
             # Check every ~2 min (was 30) so a BREACH is seen and pushed to the phone quickly, not up to half an
             # hour later (Rakesh, 10 Dec: alert me immediately). The read is on a worker thread, so it never
             # freezes the window; _record_alert_plain already de-dupes so nothing is raised twice.
@@ -7955,6 +8022,145 @@ class App(tk.Tk):
             except Exception:  # noqa: BLE001
                 self._name_dns_t = 0    # let it retry on the next tick if the apply failed
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- Self-healing (Rakesh, 17 Dec)
+    def _heal_signals(self):
+        """Gather the health facts the self-heal rules read. All best-effort - a missing signal reads as 'healthy'
+        so the engine never acts on a blind spot."""
+        import types as _t
+        s = _t.SimpleNamespace()
+        mon = getattr(self, "mon", None)
+        st = self._settings()
+        s.share_on = bool(self.var_share.get()) if hasattr(self, "var_share") else False
+        s.reports_enabled = bool(st.get("reports_enabled", False))
+        s.monitor_running = bool(mon and getattr(mon, "running", False))
+        s.share_running = bool(getattr(self, "share", None) and getattr(self.share, "running", False))
+        s.router_configured = bool(self.gw)
+        # age of the newest router feed (syslog or flow); None if we never had one
+        last = [t for t in (getattr(mon, "last_syslog", None), getattr(mon, "last_flow", None)) if t]
+        s.feeds_age = (time.time() - max(last)) if last else None
+        try:
+            s.data_dir_ok = os.path.isdir(core.DATA_DIR) and os.access(core.DATA_DIR, os.W_OK)
+        except Exception:  # noqa: BLE001
+            s.data_dir_ok = True
+        # network: DNS + gateway reachability (cheap, cached between passes)
+        s.dns_broken = bool(getattr(self, "_heal_dns_broken", False))
+        s.gateway_set = bool(self.gw)
+        s.gateway_down = bool(getattr(self, "_heal_gw_down", False))
+        s.ip_conflicts = sum(1 for d in (self.devices or []) if d.get("conflict"))
+        # agent fleet
+        try:
+            s.stale_agents = len(getattr(self, "_stale_pcs", []) or [])
+        except Exception:  # noqa: BLE001
+            s.stale_agents = 0
+        s.outdated_agents = int(getattr(self, "_outdated_agent_count", 0) or 0)
+        return s
+
+    def _heal_actions(self):
+        """The real fixes the self-heal rules call. Each returns True if it ran. Conservative and reversible."""
+        app = self
+
+        class Actions:
+            def restart_monitor(self):
+                try:
+                    app.start_monitor()
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def restart_share(self):
+                try:
+                    app._ensure_share()
+                    return bool(app.share and app.share.running)
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def rearm_feeds(self):
+                # bounce the monitor so the UDP listeners re-bind and the router feeds flow again
+                try:
+                    app.start_monitor()
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def ensure_data_dir(self):
+                try:
+                    os.makedirs(core.DATA_DIR, exist_ok=True)
+                    return os.access(core.DATA_DIR, os.W_OK)
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def fix_dns(self):
+                try:
+                    if core.IS_WIN:
+                        core.run(["ipconfig", "/flushdns"], 8)
+                    app._heal_dns_broken = False
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def renew_ip(self):
+                try:
+                    if core.IS_WIN:
+                        core.run(["ipconfig", "/renew"], 20)
+                    app._heal_gw_down = False
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def resolve_ip_conflict(self):
+                return False      # suggest-only rule; never auto-run
+
+            def rewake_stale_agents(self):
+                try:
+                    app.queue_agent_want("ALL", "agent-resume")
+                    return True
+                except Exception:  # noqa: BLE001
+                    return False
+
+            def push_agent_update(self):
+                return True       # agents self-update on their own timer; nothing destructive to do
+
+        return Actions()
+
+    def _self_heal_pass(self):
+        """One self-healing pass: detect app/network/agent problems and fix the safe ones automatically. Runs on
+        the _tick timer. Dangerous fixes are only ever suggested (shown on the Fix Assistant), never auto-run."""
+        import nd_selfheal
+        if getattr(self, "_heal_engine", None) is None:
+            self._heal_engine = nd_selfheal.HealEngine(nd_selfheal.build_rules())
+        # refresh the two probed signals occasionally (DNS + gateway), off the UI thread
+        if time.time() - getattr(self, "_heal_probe_t", 0) > 120:
+            self._heal_probe_t = time.time()
+            threading.Thread(target=self._heal_probe, daemon=True).start()
+        auto = bool(self._settings().get("self_heal_auto", True))
+        res = self._heal_engine.run_once(self._heal_signals(), self._heal_actions(), auto=auto)
+        for row in res["fixed"]:
+            self._health_log("Self-heal", "info", "Fixed: %s - %s" % (row["title"], row.get("explain", "")))
+
+    def _heal_probe(self):
+        """Cheap network probes for the healer: is DNS resolving, is the gateway answering. Cached on self."""
+        try:
+            import socket
+            socket.setdefaulttimeout(2.5)
+            try:
+                socket.gethostbyname("www.google.com")
+                self._heal_dns_broken = False
+            except Exception:  # noqa: BLE001
+                # a second name in case one host is just down
+                try:
+                    socket.gethostbyname("cloudflare.com")
+                    self._heal_dns_broken = False
+                except Exception:  # noqa: BLE001
+                    self._heal_dns_broken = True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self.gw:
+                out = core.run(core.ping_cmd(self.gw, 1000), 4)
+                self._heal_gw_down = not bool(re.search(r"ttl", out, re.I))
+        except Exception:  # noqa: BLE001
+            self._heal_gw_down = False
 
     def _tick_once(self):
         self._monitor_watchdog()

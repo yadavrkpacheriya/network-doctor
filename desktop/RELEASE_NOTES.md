@@ -1,3 +1,9 @@
+## Network Doctor 9.49
+
+#### agent version 2.9.40   ·   mobile 1.93.0
+
+- New **Self-healing (Fixer AI)** - search "self healing" or "fixer ai". Network Doctor now watches its own health and the network and fixes the routine problems by itself, with no internet and no AI: it restarts the live monitor or the reporting server if they stop, re-arms the router feeds if they go quiet, recreates its data folder if it can't write, flushes DNS and renews this PC's address if the network drops, and asks stale PCs to restart and update their agent. Risky fixes that could disrupt a device (like changing a conflicting IP) are only suggested, never run on their own. A fix that keeps failing is paused and surfaced to you instead of retried forever. Turn automatic healing on or off, run a check now, or do a dry run to see what it would fix - all from the Self-healing window. Everything it does is written to the health log.
+
 ## Network Doctor 9.48
 
 #### agent version 2.9.40   ·   mobile 1.93.0

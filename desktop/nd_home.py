@@ -235,6 +235,8 @@ class HomeTab:
             ("Cameras & NVR/DVR", "camera cctv nvr dvr recorder video", tab("cameras")),
             ("Alerts & Fix all", "alerts fix problems issues needs attention", tab("alerts")),
             ("Root cause", "root cause why reason diagnose", tab("rca")),
+            ("Self-healing (Fixer AI)", "self heal healing fixer ai auto fix automatic repair app network problems fix itself watchdog",
+             lambda: self.app.show_self_heal()),
             ("Health checks", "health check status", tab("checks")),
             ("Usage / who uses internet", "usage internet data websites apps productivity per person who", tab("usage")),
             ("Live monitor", "monitor live bandwidth traffic graph", tab("monitor")),
