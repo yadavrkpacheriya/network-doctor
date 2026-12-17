@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.71"
+VERSION = "9.72"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4811,17 +4811,47 @@ class App(tk.Tk):
         Windows PCs the scan found online."""
         from tkinter import messagebox
         creds = DP.admin_creds(self._settings().get("admin_logins") or [])
+        # Does ANY PC genuinely need the admin-share push? Only agents OLDER than the self-update floor do; every PC
+        # already on a self-updating agent gets the new version over the LAN with NO admin password. So check this
+        # FIRST and don't nag for an admin login when every agent is already current (Rakesh, 17 Dec: "agent is
+        # already on all PCs, why ask admin login again"). Publish the newest agent so self-updaters can pull it,
+        # queue update-now for them, and only ask for admin if a truly-old agent remains.
+        try:
+            folder0 = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+            live0 = {(_r.get("pc") or "").upper(): _r for _r in EP.live_pcs(folder0)}
+        except Exception:  # noqa: BLE001
+            live0 = {}
+        old_agents = []
+        for t in DP.windows_targets(getattr(self, "devices", []) or []):
+            r = live0.get((t.get("name") or "").upper())
+            cur = EP._ver_tuple(r.get("agent")) if r and r.get("agent") else None
+            if cur is not None and cur < EP.SELF_UPDATE_FLOOR:
+                old_agents.append(t.get("name"))
+        if not creds and not old_agents:
+            # Nothing needs an admin push - everything self-updates over the LAN. Just do the LAN nudge quietly.
+            try:
+                nd_agent.publish(self._settings().get("endpoint_dir") or "")
+                for t in DP.windows_targets(getattr(self, "devices", []) or []):
+                    try: self.queue_agent_want(t.get("name"), "update-now", True)
+                    except Exception: pass  # noqa: BLE001
+            except Exception:  # noqa: BLE001
+                pass
+            if not _from_fix_all:
+                messagebox.showinfo(APP, "All agents are already current (2.9.46) and self-updating - no admin login "
+                                         "needed. Any new version is pulled automatically over the network.")
+            return
         if not creds:
-            # When this came from "Fix everything", the self-fix was ALREADY queued and will reach every PC over
-            # the LAN - only the agent-file push needs admin. So don't make the whole thing fail; just say the
-            # push part needs a login, and let the fix proceed.
-            msg = ("The safe self-fixes are on their way to every PC now.\n\nTo also update the agents from here, "
-                   "Network Doctor needs one admin login: Setup > 'Deploy the PC agent' > type an admin user and "
-                   "password > 'Save login', then press the button again."
+            # Some genuinely OLD agents (below the self-update floor) remain - those DO need a one-time admin push.
+            msg = ("The safe self-fixes are on their way to every PC now.\n\n%d PC(s) run an OLD agent that can't "
+                   "self-update (%s). To push the new agent to just those, Network Doctor needs one admin login: "
+                   "Setup > 'Deploy the PC agent' > type an admin user and password > 'Save login', then press the "
+                   "button again. Every other PC is already updating itself - no action needed."
+                   % (len(old_agents), ", ".join([n for n in old_agents if n][:6]))
                    if _from_fix_all else
-                   "To push to the PCs by itself, Network Doctor needs one admin login.\n\nOpen Setup > 'Deploy "
-                   "the PC agent', type an office admin user and password once, click 'Save login', then press "
-                   "this button again.")
+                   "%d PC(s) run an OLD agent that can't self-update (%s). To push to just those, Network Doctor needs "
+                   "one admin login.\n\nOpen Setup > 'Deploy the PC agent', type an office admin user and password "
+                   "once, click 'Save login', then press this button again."
+                   % (len(old_agents), ", ".join([n for n in old_agents if n][:6])))
             messagebox.showinfo(APP, msg)
             return
         targets = DP.windows_targets(getattr(self, "devices", []) or [])

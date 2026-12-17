@@ -1,3 +1,9 @@
+## Network Doctor 9.72
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **No more pointless "admin login" prompt when agents are already current.** "Fix everything + update agents" now checks first whether any PC actually runs an OLD agent that can't self-update. If every agent is current (they self-update over the network), it just nudges them and asks for nothing. The admin login is requested only when a genuinely old agent remains, and the message now names those PCs instead of asking blindly.
+
 ## Network Doctor 9.71
 
 #### agent version 2.9.46   ·   mobile 1.94.0
