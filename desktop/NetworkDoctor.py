@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.69"
+VERSION = "9.70"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6568,6 +6568,8 @@ class App(tk.Tk):
         ttk.Entry(ow, textvariable=self.var_owner_email, width=26).pack(side="left", padx=4)
         self.var_owner_info = tk.StringVar(
             value=("Pro ON (owner)" if core.IS_PRO else "Set your email, then press 'Set / show secret'"))
+        ttk.Button(ow, text="Sign in with Google (Pro)", style="Big.TButton",
+                   command=self._pro_google_signin).pack(side="left", padx=6)
         ttk.Button(ow, text="Set / show secret", command=self._owner_set).pack(side="left", padx=6)
         ttk.Button(ow, text="Sign out everywhere", command=self._owner_logout).pack(side="right")
         ttk.Label(ow, textvariable=self.var_owner_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=10)
@@ -7302,6 +7304,74 @@ class App(tk.Tk):
                             "  - \\\\pc\\C$ or shared folder: copy and run once.\n\n"
                             "After a PC runs it once, Network Doctor reaches it remotely from then on and the agent "
                             "self-updates from the share - no more per-PC visits, and nothing left to lose.")
+
+    def _chrome_signed_in_emails(self):
+        """Google emails currently signed into Chrome on this PC, read from Chrome's own local profile files (no
+        network, no browser automation). Each profile's Preferences holds account_info[].email. Returns a list,
+        most-recent profile first. Empty if Chrome isn't installed or nobody is signed in (Rakesh, 17 Dec)."""
+        import json as _json, glob as _glob
+        out, seen = [], set()
+        base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
+        if not os.path.isdir(base):
+            return out
+        prefs = []
+        for p in [os.path.join(base, "Default", "Preferences")] + \
+                 _glob.glob(os.path.join(base, "Profile *", "Preferences")):
+            try:
+                prefs.append((os.path.getmtime(p), p))
+            except OSError:
+                pass
+        for _mt, p in sorted(prefs, reverse=True):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    d = _json.load(fh)
+                for a in (d.get("account_info") or []):
+                    e = (a.get("email") or "").strip().lower()
+                    if e and e not in seen:
+                        seen.add(e)
+                        out.append(e)
+            except Exception:  # noqa: BLE001 - a locked/odd profile just contributes nothing
+                continue
+        return out
+
+    def _pro_google_signin(self):
+        """Activate Pro by signing in with the owner's Google account - no key to type (Rakesh, 17 Dec). First try the
+        account already signed into Chrome; if that's the owner, activate instantly. Otherwise open Google sign-in in
+        Chrome and let the owner confirm the email. Nothing leaves the PC - the email is matched against the built-in
+        owner list locally."""
+        import nd_owner as OW
+        # 1) Is an owner account already signed into Chrome? Then activate with one click.
+        for e in self._chrome_signed_in_emails():
+            if OW.is_owner_email(e):
+                ok, payload = OW.activate_with_google(core.DATA_DIR, e)
+                if ok:
+                    core.refresh_pro()
+                    self.var_owner_email.set(e)
+                    self.var_owner_info.set("Pro ON - signed in as %s" % e)
+                    messagebox.showinfo(APP, "Pro is now ON on this PC.\n\nSigned in with your Google account:\n    %s"
+                                             "\n\nYou won't need to enter a key again on this PC." % e)
+                    return
+                messagebox.showerror(APP, "Could not activate: %s" % payload)
+                return
+        # 2) No owner account signed into Chrome yet. Open Google sign-in so the owner can sign in, then confirm.
+        try:
+            import webbrowser
+            webbrowser.open("https://accounts.google.com/")
+        except Exception:  # noqa: BLE001
+            pass
+        from tkinter import simpledialog
+        email = simpledialog.askstring(APP, "Sign in to your Google account in the Chrome window that just opened,\n"
+                                            "then type that Google email here to turn on Pro:", parent=self)
+        if not email:
+            return
+        ok, payload = OW.activate_with_google(core.DATA_DIR, email.strip())
+        if ok:
+            core.refresh_pro()
+            self.var_owner_email.set(email.strip().lower())
+            self.var_owner_info.set("Pro ON - signed in as %s" % email.strip().lower())
+            messagebox.showinfo(APP, "Pro is now ON on this PC. You won't need to enter a key again.")
+        else:
+            messagebox.showerror(APP, str(payload))
 
     def _owner_set(self):
         """Register the owner email + show the activation secret to type on the phone. Owner-only Pro unlock."""

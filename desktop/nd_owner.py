@@ -21,6 +21,17 @@ import time
 OWNER_FILE = "owner.json"            # {email, secret} - the owner's registration, PC-only, never sent anywhere
 ACT_FILE = "owner_activation.txt"    # the signed activation token that unlocks Pro (like a licence)
 
+# Built-in OWNER accounts: signing in with any of these Google emails activates Pro on this PC with no key and no
+# secret (Rakesh, 17 Dec: "Pro activation through sign in with my Google account, so I don't enter a key again").
+# This is the owner's own build; these are the emails that own it. Compared case-insensitively.
+OWNER_ALLOW = ("yadavrkpacheriya@gmail.com",)
+
+
+def is_owner_email(email):
+    """True if this (Google) email is a built-in owner of this build."""
+    e = (email or "").strip().lower()
+    return bool(e) and e in tuple(x.lower() for x in OWNER_ALLOW)
+
 
 def _dir(data_dir):
     d = os.path.join(data_dir, "pro")
@@ -167,6 +178,25 @@ def is_owner_activated(data_dir):
     """(ok, payload) - True when a valid owner activation token is stored on this PC."""
     ok, payload, _ = verify_activation(data_dir, read_activation(data_dir))
     return ok, (payload if ok else None)
+
+
+def activate_with_google(data_dir, email):
+    """Activate Pro from a Google sign-in: if the signed-in email is a built-in owner (OWNER_ALLOW), Pro is turned on
+    permanently on THIS PC - no key, no secret (Rakesh, 17 Dec). The email is proven by the Chrome sign-in; nothing
+    leaves the PC. Also records it as the owner so the phone flow keeps working. Returns (ok, payload_or_reason)."""
+    if not is_owner_email(email):
+        return False, "This Google account is not the owner of this app. Sign in with the owner's Google account."
+    e = (email or "").strip().lower()
+    # remember the owner email (no secret needed for the built-in owner) so Setup shows it and the phone flow aligns
+    try:
+        set_owner(data_dir, e, secret=(owner_config(data_dir) or {}).get("secret", ""))
+    except Exception:  # noqa: BLE001 - activation must still proceed even if saving the owner note fails
+        pass
+    ok, token = make_activation(data_dir, e)
+    if not ok:
+        return False, token
+    ok2, payload, reason = save_activation(data_dir, token)
+    return (True, payload) if ok2 else (False, reason)
 
 
 def activate_with_login(data_dir, email, secret):

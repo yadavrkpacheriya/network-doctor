@@ -1,3 +1,9 @@
+## Network Doctor 9.70
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **Pro activation by Google sign-in - no key to type.** Setup > Pro now has "Sign in with Google (Pro)". It reads the Google account already signed into Chrome on this PC; if it's the owner account, Pro turns on instantly and stays on - no licence key, works offline afterwards. If no owner account is signed into Chrome yet, it opens Google sign-in and you confirm the email once. The email is matched locally against the built-in owner account; nothing leaves the PC.
+
 ## Network Doctor 9.69
 
 #### agent version 2.9.46   ·   mobile 1.94.0
