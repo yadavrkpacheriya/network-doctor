@@ -507,7 +507,9 @@ class FleetBeaconStormIsSweptByFixAll(unittest.TestCase):
         # auto-fix becomes 'needs_you' (stays visible on the real-issues list, but never re-nags as a new open row);
         # an environmental/false one stays 'acknowledged'; a true one-off is 'fixed'.
         self.assertIn('new_status = "needs_you"', fa)
-        self.assertIn('elif env_beacon or recurring:', fa)
+        # plain Fix all still HOLDS a real hardware item as needs_you (only the "clear everything" button acks it too)
+        self.assertIn('pc_health_real and not getattr(self, "_fa_clear_everything"', fa)
+        self.assertIn('elif env_beacon or recurring or getattr(self, "_fa_clear_everything"', fa)
         self.assertIn('x.get("source") == "PC health"', fa)
 
 

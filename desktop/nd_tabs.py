@@ -2549,6 +2549,9 @@ class AlertsTab:
         ttk.Button(act, text="Auto-fixes...", command=self.open_autofixes).pack(side="left", padx=6)
         ttk.Button(act, text="Top daily issues", command=self.open_daily_issues).pack(side="left", padx=6)
         ttk.Button(act, text="Fix all", style="Big.TButton", command=self.app.fix_all_alerts).pack(side="left", padx=6)
+        # Fix + clear EVERYTHING off the list, including the hardware items it can't auto-fix (Rakesh, 17 Dec)
+        ttk.Button(act, text="Fix & clear everything",
+                   command=lambda: self.app.fix_all_alerts(clear_everything=True)).pack(side="left", padx=6)
         ttk.Button(act, text="Clear all alerts", command=self.app.clear_all_alerts).pack(side="left", padx=6)
         ttk.Label(act, text="Double-click an alert to troubleshoot it", foreground="#667085").pack(side="left", padx=8)
         cols = ("prio", "device", "alert", "fix", "times", "status")

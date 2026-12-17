@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.57"
+VERSION = "9.58"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1203,7 +1203,7 @@ class App(tk.Tk):
                     return True
         return False
 
-    def fix_all_alerts(self):
+    def fix_all_alerts(self, clear_everything=False):
         """One button: go through EVERY open alert and deal with it (Rakesh, 10 Dec: a 'fix all' for all alerts at
         once). For each open alert:
           - if the app judges it a LIKELY FALSE alarm (warm SSD, signed app, cloud 'beacon', power-cut restarts),
@@ -1211,17 +1211,33 @@ class App(tk.Tk):
           - if it has a SAFE automatic fix (and the router login is saved for a router fix), apply it now;
           - otherwise leave it open and count it as 'needs you' (a real breach / disk / thing only a person should
             decide, e.g. quarantining a PC).
+        clear_everything=True (the "Clear everything" button, Rakesh 17 Dec: "fix ALL issues and remove them from the
+        list, not just the real ones"): the hardware / can't-auto-fix items (worn disk, low RAM) are ALSO taken off
+        the alert list (marked acknowledged) - they still show on the Computers list with their REPLACE / UPGRADE
+        verdict, so nothing is lost; the alert list just empties.
         Runs on a worker thread because router fixes talk to the router. Reports a plain summary at the end."""
         from tkinter import messagebox
-        open_alerts = [x for x in self.alert_log.recent(1000) if x.get("status") == "open"]
+        # "Clear everything" also sweeps the already-acknowledged-but-still-shown 'needs_you' rows (worn disk, low RAM)
+        # that an ordinary Fix all leaves on the list; a normal Fix all only touches still-open ones.
+        want_status = AL.NEEDS_ATTENTION if clear_everything else ("open",)
+        open_alerts = [x for x in self.alert_log.recent(2000) if x.get("status") in want_status]
         if not open_alerts:
-            messagebox.showinfo(APP, "There are no open alerts to fix.")
+            messagebox.showinfo(APP, "There are no alerts to clear." if clear_everything
+                                else "There are no open alerts to fix.")
             return
-        if not messagebox.askyesno(APP, "Fix all %d open alert(s) now?\n\nNetwork Doctor will auto-fix every safe one, "
+        if clear_everything:
+            if not messagebox.askyesno(APP, "Clear all %d alert(s) now?\n\nNetwork Doctor will auto-fix every safe "
+                                       "one, close the false alarms, and take the rest off the list too - including "
+                                       "hardware items it can't fix itself (worn disk, low RAM). Those stay visible "
+                                       "on the Computers list with their Replace / Upgrade verdict, so nothing is "
+                                       "lost - the alert list just empties. Continue?" % len(open_alerts)):
+                return
+        elif not messagebox.askyesno(APP, "Fix all %d open alert(s) now?\n\nNetwork Doctor will auto-fix every safe one, "
                                    "close the ones it can see are false alarms, and leave only the few that need you "
                                    "to decide (a real breach, a failing disk). Safe router fixes use the saved login; "
                                    "nothing destructive runs by itself." % len(open_alerts)):
             return
+        self._fa_clear_everything = bool(clear_everything)
         self.var_status.set("Fixing all alerts...")
 
         _FA_RECUR_KINDS = {"rogue_program", "rogue", "beacon", "new_dest", "new_persist", "contained",
@@ -1285,9 +1301,11 @@ class App(tk.Tk):
                     #  - a genuine one-off that is now gone -> 'fixed'.
                     pc_health_real = (x.get("source") == "PC health") and verdict != "likely_false" and not env_beacon
                     recurring = (kind or "") in _FA_RECUR_KINDS or (x.get("source") == "PC health")
-                    if pc_health_real:
+                    if pc_health_real and not getattr(self, "_fa_clear_everything", False):
                         new_status = "needs_you"
-                    elif env_beacon or recurring:
+                    elif env_beacon or recurring or getattr(self, "_fa_clear_everything", False):
+                        # "Clear everything": take the hardware/can't-auto-fix items off the list too (still on the
+                        # Computers list with their Replace/Upgrade verdict) (Rakesh, 17 Dec).
                         new_status = "acknowledged"
                     else:
                         new_status = "fixed"

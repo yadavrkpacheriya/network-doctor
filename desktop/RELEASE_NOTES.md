@@ -1,3 +1,9 @@
+## Network Doctor 9.58
+
+#### agent version 2.9.42   ·   mobile 1.94.0
+
+- New "Fix & clear everything" button on the Alerts page: it auto-fixes every safe issue, closes the false alarms, AND takes the rest off the list too - including the hardware items it can't fix itself (worn disk, low RAM) and the ones it had only "noted". Those stay visible on the Computers list with their Replace / Upgrade verdict, so nothing is lost; the alert list simply empties. Plain "Fix all" still works the old way (leaves the few that need your decision).
+
 ## Network Doctor 9.57
 
 #### agent version 2.9.42   ·   mobile 1.94.0
