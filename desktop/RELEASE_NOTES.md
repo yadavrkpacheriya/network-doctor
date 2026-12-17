@@ -1,3 +1,9 @@
+## Network Doctor 9.69
+
+#### agent version 2.9.46   ·   mobile 1.94.0
+
+- **DPDP compliance now follows the machine, not the PC name.** Each computer is identified by its stable hardware ID (Windows MachineGuid / BIOS serial) instead of its name, so when you rename a PC or replace it for DPDP, it keeps a single compliance row with its current name and OS - the old name no longer lingers as a duplicate, and nothing has to be set up again. A very old agent with no hardware ID still falls back to its name.
+
 ## Network Doctor 9.68
 
 #### agent version 2.9.46   ·   mobile 1.94.0

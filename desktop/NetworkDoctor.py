@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.68"
+VERSION = "9.69"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -198,6 +198,36 @@ def _wire_search(tv):
         tv._all_rows = [i for i in tv._all_rows if i not in ids]
 
     tv.insert, tv.delete = _insert, _delete
+
+
+def _dpdp_assessments(reports):
+    """Build the DPDP per-PC assessments keyed by STABLE machine_id, not name, so one physical machine keeps a single
+    DPDP row across a RENAME or a REPLACEMENT (Rakesh, 17 Dec: PCs get swapped/renamed for DPDP - it must stay smooth).
+    The newest report for each machine wins (current name/OS after a rename); a PC with no machine_id (very old agent)
+    falls back to its hostname. Returns [(hostname, assess_result)]."""
+    import nd_dpdp
+    by_id, order = {}, []
+    for d in reports:
+        host = (d.get("hostname") or "").strip()
+        if not host:
+            continue
+        mid = str(d.get("machine_id") or (d.get("hw") or {}).get("machine_id") or "").strip().lower()
+        key = mid or ("name:" + host.upper())
+        prev = by_id.get(key)
+        if prev is None:
+            order.append(key)
+        if prev is None or (d.get("at") or "") >= (prev.get("at") or ""):
+            by_id[key] = d
+    seen, out = set(), []
+    for key in order:
+        d = by_id[key]
+        host = (d.get("hostname") or "").strip()
+        if not host or host.upper() in seen:
+            continue
+        seen.add(host.upper())
+        hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
+        out.append((host, nd_dpdp.assess(hw)))
+    return out
 
 
 def _hist_blank_msg(me):
@@ -1817,14 +1847,7 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             tk.Label(inner, text="Could not read PC reports: %s" % e, fg="#b42318").pack(padx=12, pady=12)
             return
-        seen, assessments = set(), []
-        for d in reports:
-            host = (d.get("hostname") or "").strip()
-            if not host or host.upper() in seen:
-                continue
-            seen.add(host.upper())
-            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
-            assessments.append((host, nd_dpdp.assess(hw)))
+        assessments = _dpdp_assessments(reports)
         snap = DC.fleet_snapshot(assessments)
         try:
             alerts = self.alert_log.recent(5000) if getattr(self, "alert_log", None) else []
@@ -10156,14 +10179,7 @@ class App(tk.Tk):
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not read the PC reports: %s" % e)
             return
-        seen, assessments = set(), []
-        for d in reports:
-            host = (d.get("hostname") or "").strip()
-            if not host or host.upper() in seen:
-                continue
-            seen.add(host.upper())
-            hw = d.get("hw") if isinstance(d.get("hw"), dict) else {}
-            assessments.append((host, nd_dpdp.assess(hw)))
+        assessments = _dpdp_assessments(reports)
         snap = DC.fleet_snapshot(assessments)
         try:
             alerts = self.alert_log.recent(5000) if getattr(self, "alert_log", None) else []
