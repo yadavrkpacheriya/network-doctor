@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.42"
+VERSION = "9.43"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1622,6 +1622,20 @@ class App(tk.Tk):
     def _tab_inventory(self):
         f = self.nav.page("inventory")
         self.tools._build_inventory(f)
+
+    def open_inventory_filtered(self, text=""):
+        """Open Inventory and pre-type `text` into its own search box, so a Home search like 'connected phones' lands
+        straight on the phones list (Rakesh, 17 Dec). The inventory search already matches the category column, so
+        'phone' / 'camera' / 'printer' filter to that device type."""
+        self.show_tab("inventory")
+        try:
+            t = self.tools
+            if text and getattr(t, "var_inv_q", None) is not None:
+                t.var_inv_q.set(text)
+                t.var_inv_show.set("All devices")
+                t._inv_fill()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _tab_history(self):
         f = self.nav.page("history")

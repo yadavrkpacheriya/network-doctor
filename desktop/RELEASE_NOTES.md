@@ -1,3 +1,9 @@
+## Network Doctor 9.43
+
+#### agent version 2.9.39   ·   mobile 1.93.0
+
+- Home search now understands you, not just exact words. It handles small spelling mistakes ("camra", "conected", "scren shot" still find the right menu), similar words and meaning ("connected phones", "mobiles", "offline", "antivirus" and so on all map to the right place), and it opens the actual list, not just the tab: searching "connected phones" (or "mobiles") opens Inventory already filtered to phones, and the same for "printers" and "biometric".
+
 ## Network Doctor 9.42
 
 #### agent version 2.9.39   ·   mobile 1.93.0

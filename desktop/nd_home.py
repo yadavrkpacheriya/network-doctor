@@ -14,6 +14,70 @@ OK, WARN, BAD, ACCENT = "#1f7a3d", "#b54708", "#b42318", "#1d4ed8"
 FONT = "Segoe UI"
 
 
+# ---- Smarter Home search: synonyms + typo tolerance (Rakesh, 17 Dec) ----
+# Each line maps words a person might type to the words that actually appear in the search index. Typing any word on
+# the right (or on the left) pulls in the whole group, so "connected phones", "mobiles", "offline", "antivirus" etc.
+# all find the right menu even though the index uses different wording.
+_SYN_GROUPS = [
+    ("phone", "phones", "mobile", "mobiles", "cellphone", "cell", "smartphone", "android", "iphone", "handset"),
+    ("connected", "online", "active", "live", "up", "reachable"),
+    ("offline", "down", "disconnected", "unreachable", "dead"),
+    ("camera", "cameras", "cctv", "nvr", "dvr", "surveillance"),
+    ("printer", "printers", "print", "mfp"),
+    ("biometric", "attendance", "fingerprint", "punch"),
+    ("screenshot", "screenshots", "screen", "capture", "shots", "snapshot"),
+    ("usage", "activity", "productivity", "websites", "apps"),
+    ("firewall", "guard", "block", "security"),
+    ("free", "available", "spare", "unused", "vacant", "empty"),
+    ("backup", "restore", "config"),
+    ("remote", "vpn", "outside", "tunnel", "anydesk"),
+    ("speed", "speedtest", "mbps", "bandwidth"),
+    ("alert", "alerts", "problem", "problems", "issue", "issues", "fix"),
+    ("compliance", "dpdp", "audit", "law", "legal"),
+    ("wifi", "wireless", "wi-fi", "signal", "channel"),
+    ("computer", "computers", "pc", "pcs", "laptop", "laptops", "desktop"),
+]
+_SYN = {}
+for _g in _SYN_GROUPS:
+    for _w in _g:
+        _SYN.setdefault(_w, set()).update(_g)
+
+
+def _expand_word(w):
+    """The typed word plus any synonyms, deduped. Keeps the original first so an exact label hit still wins."""
+    out = [w]
+    for s in sorted(_SYN.get(w, ())):
+        if s != w:
+            out.append(s)
+    return out
+
+
+def _fuzzy_eq(a, b):
+    """True if two words are the same allowing one small typo: equal, one is a prefix of the other (3+ chars), or
+    their edit distance is at most 1. Cheap - only called on words of length >= 4."""
+    if a == b or (len(a) >= 3 and (a.startswith(b) or b.startswith(a))):
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    # edit distance <= 1 (one insert, delete or substitution)
+    if len(a) == len(b):
+        return sum(1 for x, y in zip(a, b) if x != y) <= 1
+    # lengths differ by exactly 1: check a single insertion
+    short, lng = (a, b) if len(a) < len(b) else (b, a)
+    i = j = 0
+    skipped = False
+    while i < len(short) and j < len(lng):
+        if short[i] == lng[j]:
+            i += 1
+            j += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            j += 1
+    return True
+
+
 class HomeTab:
     def __init__(self, app, parent):
         self.app = app
@@ -161,6 +225,10 @@ class HomeTab:
             ("Compliance (DPDP)", "compliance dpdp audit replace upgrade safeguard breach register law legal secure", tab("compliance")),
             ("All devices", "devices list all scan network ip mac", tab("devices")),
             ("Inventory", "inventory asset register excel export serial model ram", tab("inventory")),
+            ("Phones (connected mobiles)", "phone phones mobile mobiles cellphone cell smartphone android iphone handset connected mobile device",
+             lambda: self.app.open_inventory_filtered("phone")),
+            ("Printers", "printer printers print scanner mfp", lambda: self.app.open_inventory_filtered("printer")),
+            ("Biometric / attendance", "biometric attendance fingerprint access device punch", lambda: self.app.open_inventory_filtered("biometric")),
             ("Computers", "computers pcs laptops live agent fix", tab("livepcs")),
             ("Cameras & NVR/DVR", "camera cctv nvr dvr recorder video", tab("cameras")),
             ("Alerts & Fix all", "alerts fix problems issues needs attention", tab("alerts")),
@@ -237,22 +305,31 @@ class HomeTab:
         if not q:
             self._search_hint.configure(text=self._search_ph)
             return
-        # Forgiving search (Rakesh, 17 Dec: "free ip" returned nothing). RANK by how many of the typed words match,
-        # instead of demanding ALL of them - so a near-miss or an extra word still finds the menu. Each typed word
-        # scores if it appears anywhere in the label or keywords (substring, so "ip" matches "free ip"); a word that
-        # matches the visible LABEL scores higher than one matching only a hidden keyword. Results are sorted best
-        # first; anything with at least one match is shown.
+        # Forgiving search (Rakesh, 17 Dec). RANK by how many typed words match (not ALL of them), and understand:
+        #   - synonyms / meaning: "connected phones" -> phones; "offline" -> down; "antivirus" -> defender; etc.
+        #   - small spelling mistakes: "camra", "conected", "scren shot" still hit (edit distance <=1 per word).
+        # A word scores against the visible LABEL (worth double) or the hidden keywords. Each typed word is expanded
+        # with its synonyms first, then each variant is tried as a substring, and if that fails, as a fuzzy match
+        # against the individual words of the haystack. Best first; anything with at least one match is shown.
         words = [w for w in q.split() if w]
         scored = []
         for label, keywords, action in self._search_index():
             lab = label.lower()
-            hay = lab + " " + keywords.lower()
+            kw = keywords.lower()
+            hay = lab + " " + kw
+            hay_words = set(hay.replace("/", " ").replace("(", " ").replace(")", " ").split())
             score = 0
             for w in words:
-                if w in lab:
-                    score += 2        # a word in the visible name counts double
-                elif w in hay:
-                    score += 1
+                variants = _expand_word(w)
+                best = 0
+                for v in variants:
+                    if v in lab:
+                        best = max(best, 2)
+                    elif v in kw:
+                        best = max(best, 1)
+                    elif len(v) >= 4 and any(_fuzzy_eq(v, hw) for hw in hay_words):
+                        best = max(best, 1)   # typo-tolerant match on a whole word of the entry
+                score += best
             if score > 0:
                 scored.append((score, label, action))
         scored.sort(key=lambda x: (-x[0], x[1]))
