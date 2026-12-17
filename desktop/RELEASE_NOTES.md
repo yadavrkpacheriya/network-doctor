@@ -1,3 +1,9 @@
+## Network Doctor 9.62
+
+#### agent version 2.9.43   ·   mobile 1.94.0
+
+- **Computer list colours now tell the four states apart at a glance.** Before, a stale PC that still carried an old finding was painted red like a live critical PC, and a stale PC with no finding was an almost-white grey that looked like an OK row. Now: red = a live critical PC, amber = a live warning, blue-grey with dimmed text = not reporting (stale/asleep), indigo = quarantined. A PC that isn't reporting is always coloured stale - never red - because its health reading is old, so it can't be trusted as "critical".
+
 ## Network Doctor 9.61
 
 #### agent version 2.9.43   ·   mobile 1.94.0

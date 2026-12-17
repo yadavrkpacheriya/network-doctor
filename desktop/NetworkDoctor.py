@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.61"
+VERSION = "9.62"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2222,9 +2222,13 @@ class App(tk.Tk):
             ("IP", "CPU %", "RAM free", "RAM", "Disk free", "Disk", "Disk health", "Ethernet",
              "Agent", "Live", "Shot", "Alerts", "DPDP", "State"),
             (105, 58, 70, 62, 70, 62, 82, 95, 78, 70, 48, 58, 86, 120), first=("PC", 150), sr=True)
-        for tag, col in (("critical", "#fde8e8"), ("warning", "#fef3c7"),
-                         ("contained", "#e0e7ff"), ("stale", "#f1f5f9")):
-            self.livepcs_tv.tag_configure(tag, background=col)
+        # Distinct bands so the eye never confuses the four states (Rakesh, 17 Dec: "critical, stale and OK look the
+        # same colour"): critical = clear red, warning = amber, stale/not-reporting = a solid blue-grey with muted
+        # grey text (plainly "this is dimmed/asleep", not an OK white row and not a red problem), contained = indigo.
+        for tag, col in (("critical", "#fdd8d8"), ("warning", "#fdecb8")):
+            self.livepcs_tv.tag_configure(tag, background=col, foreground="#7a271a" if tag == "critical" else "#7a4a00")
+        self.livepcs_tv.tag_configure("contained", background="#dfe3ff", foreground="#312e81")
+        self.livepcs_tv.tag_configure("stale", background="#d6dde6", foreground="#64748b")
         # A renamed PC is shown in violet with "(was OLD)" until you decide whether to keep its old tag details
         # or edit them - right-click the row for the two choices (Rakesh, 15 Dec).
         self.livepcs_tv.tag_configure("renamed", background="#efe6ff", foreground="#5b21b6")
@@ -2367,17 +2371,20 @@ class App(tk.Tk):
         for r in rows:
             self._livepcs_rows[r["pc"]] = r
             rename = renames_by_new.get(str(r.get("pc", "")).upper())
+            # Colour PRIORITY (Rakesh, 17 Dec): a PC that isn't reporting is coloured STALE, not critical/warning -
+            # its health reading is old, so it must not sit red among live problem PCs. Only a renamed row (needs a
+            # decision) and a contained row (IT quarantined it on purpose) outrank stale.
             tag = ""
             if rename:
                 tag = "renamed"
             elif r.get("contained"):
                 tag = "contained"
+            elif r.get("stale"):
+                tag = "stale"
             elif r["worst"] == "critical":
                 tag = "critical"
             elif r["worst"] == "warning":
                 tag = "warning"
-            elif r.get("stale"):
-                tag = "stale"
             if r["worst"] in ("critical", "warning") or r.get("contained"):
                 bad += 1
             state = ("QUARANTINED" if r.get("contained") == "full"
