@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.83"
+VERSION = "9.84"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -15293,8 +15293,13 @@ class App(tk.Tk):
                          "random_mac": bool(d.get("random")), "down_bps": r.get("down_bps"), "up_bps": r.get("up_bps")})
         finds, missing = M.rca_network(mon, list(self.devices), list(self.issues), self.db)
         now = time.time()
+        try:
+            import nd_phones
+            phones = nd_phones.phones(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
+        except Exception:  # noqa: BLE001 - the phone list must never break the whole snapshot
+            phones = []
         snap = {"pc": socket.gethostname(), "version": VERSION, "time": now, "network": self.net,
-                "gateway": self.gw, "pc_ip": self.lip, "remote_hint": self._remote_hint(),
+                "gateway": self.gw, "pc_ip": self.lip, "remote_hint": self._remote_hint(), "phones": phones,
                 "devices": devs, "issues": list(self.issues),
                 "checks": [{"name": n, "result": r, "detail": x} for n, r, x in self.checks],
                 "rca": {"findings": finds, "missing": missing},

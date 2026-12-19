@@ -715,6 +715,8 @@ def read_reports(folder):
             continue
         if not isinstance(data, dict):
             continue
+        if str(data.get("kind") or "").lower() == "phone":
+            continue              # phone-agent reports are shown on the Phone details screen, not the PC list
         ip = ""
         for a in data.get("adapters") or []:
             for one in str((a or {}).get("ip") or "").split(","):
