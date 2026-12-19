@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.78"
+VERSION = "9.79"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5733,9 +5733,123 @@ class App(tk.Tk):
                 core.save_db(self.db)
             except Exception:  # noqa: BLE001
                 pass
+            # and put right what can be put right without asking - a camera sitting on an address the router
+            # reserves for a different camera is settled by writing each one's own address inside it.
+            try:
+                self._camera_ip_autofix()
+            except Exception:  # noqa: BLE001
+                pass
             return IPW.issues(events)
         except Exception:  # noqa: BLE001 - the watchdog must never break a scan
             return []
+
+    def _foreign_lan_issue(self):
+        """A phone or PC that reached this app over the LAN but from a DIFFERENT private network than the office
+        (Rakesh, 19 Dec: "why is my phone getting this IP in wifi" - it had 172.16.0.2/16 while the office is
+        192.168.0.0/24). Nothing on the phone shows why, and a scan of the office range can never see it: the one
+        place it is visible is the address the client actually arrives from. Something on the Wi-Fi is handing
+        out its own addresses - almost always an access point left in 'router' mode with its DHCP server on."""
+        try:
+            import nd_share as SH
+            seen = getattr(getattr(self, "share", None), "lan_clients", None) or {}
+            net = (self.net or "").strip() or ((self.lip or "") + "/24" if self.lip else "")
+            if not net:
+                return []
+            recent = [ip for ip, t in seen.items() if time.time() - t < 7 * 86400
+                      and SH.foreign_lan(ip, net)]
+            if not recent:
+                return []
+            nets = sorted({".".join(ip.split(".")[:2]) + ".x.x" for ip in recent})
+            return [{"sev": "warning",
+                     "title": "A second DHCP server is giving out addresses on your Wi-Fi",
+                     "detail": "A phone or PC reached Network Doctor from %s, which is NOT your office network "
+                               "(%s). The office router cannot hand out an address like that, so something else "
+                               "on the Wi-Fi is running its own DHCP server and putting devices on a network of "
+                               "its own. An access point left in 'router' mode is the usual cause; a spare or 4G "
+                               "router plugged into a LAN socket is the other. Devices on it are cut off from the "
+                               "cameras, the recorders and the office PCs, and they cannot be given a fixed IP by "
+                               "your router." % (", ".join(sorted(recent)[:4]), net),
+                     "fix": "Find the access point / router that owns the %s range (log in to each AP: Tenda, "
+                            "TP-Link EAP, any spare router) and switch it to Access Point / Bridge mode with its "
+                            "own DHCP server turned OFF, so every device gets its address from the office router. "
+                            "Security > Network guard > 'Block rogue DHCP' stops a new one appearing."
+                            % nets[0],
+                     "items": ["%s reached this PC from %s" % ("A device", ip) for ip in sorted(recent)[:6]]}]
+        except Exception:  # noqa: BLE001 - never let this break a scan
+            return []
+
+    def _camera_lock_apply(self, rows, progress=None):
+        """Write each row's intended address INSIDE the camera (DHCP off), one at a time, in the order the plan
+        gave - the camera standing on somebody else's address goes first so that address is free when its owner
+        is written in. Blocking: the caller runs it on a worker thread. Returns (done, failed, notes)."""
+        import nd_dvrip as DV
+        import nd_ipwatch as IPW
+        ok = failed = 0
+        notes = []
+        for r in rows:
+            ip, target = r["ip"], r["target"]
+            if progress:
+                progress(ip, "working...")
+            cred = self._xmeye_cred(ip)
+            if not cred:
+                msg = "no working login - add it in Setup > Camera/NVR/DVR logins"
+                failed += 1
+            else:
+                try:
+                    DV.set_static_ip(ip, cred[0], cred[1], target, gw=self.gw or "")
+                    time.sleep(2)
+                    msg = ("put back to %s" if target != ip else "locked to %s") % target
+                    if not DV.reachable(target):
+                        msg += " (still restarting - re-check in a minute)"
+                    try:    # remember it as deliberate, so a later move is reported as a real fault
+                        self.db[IPW.STORE] = IPW.mark_locked((self.db or {}).get(IPW.STORE) or {}, target)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    ok += 1
+                except Exception as e:  # noqa: BLE001 - one camera must never stop the run
+                    msg = "could not set it: " + str(e)[:80]
+                    failed += 1
+            notes.append("%s (%s): %s" % (r.get("name") or ip, ip, msg))
+            if progress:
+                progress(ip, msg)
+        try:
+            core.save_db(self.db)
+        except Exception:  # noqa: BLE001
+            pass
+        return ok, failed, notes
+
+    def _camera_ip_autofix(self):
+        """Put a camera that is on the WRONG address back on its own, by itself (Rakesh, 19 Dec: "solve these
+        issues permanently"). Only addresses the router already reserves for that exact MAC are written, so
+        nothing is guessed: a camera that swapped places with another is simply told, inside itself, which
+        address is its own - and then it keeps it through power cuts, because it stops asking the router at all.
+        Runs only while 'Auto-fix safe issues' is on, and writes what it did to the alert log."""
+        if not self._settings().get("auto_fix", True):
+            return
+        import nd_camlock as CLK
+        with core.DB_LOCK:
+            bound = {m: (b or {}).get("ip") for m, b in ((self.db or {}).get("bindings") or {}).items()}
+        rows = [r for r in CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {},
+                                    restore=getattr(self, "_ip_moves", None) or {}, bound=bound)
+                if r["target"] != r["ip"]]
+        if not rows or getattr(self, "_cam_fix_busy", False):
+            return
+        self._cam_fix_busy = True
+
+        def work():
+            try:
+                ok, failed, notes = self._camera_lock_apply(rows)
+                for n in notes:
+                    self._health_log("Camera IP", "info" if ok else "warn", n)
+                if ok:
+                    self.alert_log.add("info", "Put %d camera(s) back on their own IP automatically: %s"
+                                       % (ok, "; ".join(notes[:4])), source="IP watchdog")
+                    self.alert_log.save()
+            except Exception:  # noqa: BLE001 - never let the auto-fix break a scan
+                pass
+            finally:
+                self._cam_fix_busy = False
+        threading.Thread(target=work, daemon=True, name="camera-ip-autofix").start()
 
     def _camera_lock_ips(self):
         """Stop cameras wandering to a different IP - the thing that breaks an NVR / DVR channel (Rakesh, 19 Dec).
@@ -5749,7 +5863,12 @@ class App(tk.Tk):
         import nd_camlock as CLK
         import nd_dvrip as DV
         moves = getattr(self, "_ip_moves", None) or {}
-        rows = CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {}, restore=moves)
+        # The router's own reservations are the intent: the address each camera is SUPPOSED to hold. Writing
+        # that inside the camera is what settles a swap for good (Rakesh, 19 Dec: .13 and .14 traded places).
+        with core.DB_LOCK:
+            bound = {m: (b or {}).get("ip") for m, b in ((self.db or {}).get("bindings") or {}).items()}
+        rows = CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {}, restore=moves,
+                        bound=bound)
         if not rows:
             messagebox.showinfo(APP, "No camera or recorder is online right now - run a scan first.")
             return
@@ -5804,36 +5923,9 @@ class App(tk.Tk):
                 b.configure(state="disabled")
 
             def work():
-                import nd_ipwatch as IPW
-                ok = failed = 0
-                for r in want:
-                    ip, target = r["ip"], r["target"]
-                    self.q.put(("call", lambda i=ip: tv.set(iids[i], "state", "working...")))
-                    cred = self._xmeye_cred(ip)
-                    if not cred:
-                        msg = "no working login - add it in Setup > Camera/NVR/DVR logins"
-                        failed += 1
-                    else:
-                        try:
-                            DV.set_static_ip(ip, cred[0], cred[1], target, gw=self.gw or "")
-                            time.sleep(2)
-                            moved = target != ip
-                            # after a move the camera answers on the NEW address, so check that one
-                            alive = DV.reachable(target)
-                            msg = ("put back to %s" if moved else "locked to %s") % target
-                            if not alive:
-                                msg += " (still restarting - re-check in a minute)"
-                            try:    # remember it as deliberate, so a later move is reported as a real fault
-                                self.db[IPW.STORE] = IPW.mark_locked((self.db or {}).get(IPW.STORE) or {}, target)
-                            except Exception:  # noqa: BLE001
-                                pass
-                            ok += 1
-                        except Exception as e:  # noqa: BLE001 - one camera must never stop the run
-                            msg = "could not set it: " + str(e)[:80]
-                            failed += 1
+                def say(ip, msg):
                     self.q.put(("call", lambda i=ip, m=msg: tv.set(iids[i], "state", m)))
-                    self.q.put(("call", lambda a=ok, f=failed: status.set(
-                        "%d done, %d could not be done..." % (a, f))))
+                ok, failed, _notes = self._camera_lock_apply(want, progress=say)
 
                 def done():
                     for b in btn.values():
@@ -9387,7 +9479,7 @@ class App(tk.Tk):
         T.apply_tags(self.devices, self.db, self.mon.neighbors_copy() if self.mon else {})
         self._usage_devices()
         self.issues = self.issues + T.binding_issues(self.devices, self.db) + T.report_issues(self.db) + T.mac_health_issues(self.devices, T.tags_of(self.db))
-        self.issues = self.issues + self._ip_watch()
+        self.issues = self.issues + self._ip_watch() + self._foreign_lan_issue()
         self._new_devices(self.raw["meta"].get("new_macs") or [])
         self._missing_devices(self.raw["meta"].get("missing_macs") or [])
         try:

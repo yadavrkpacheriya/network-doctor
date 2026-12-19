@@ -133,3 +133,54 @@ class CameraIpKeepsMoving(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoCamerasThatTradedPlaces(unittest.TestCase):
+    """Rakesh, 19 Dec: .13 and .14 ended up on each other's reserved addresses, and the app's answer was "tag the
+    one that should keep this IP" - a manual fix, every time. The router's own reservations already say which
+    address belongs to which MAC, so the swap can be settled with no tagging and no guessing."""
+
+    def _cams(self):
+        import nd_core as C
+        a = {"category": C.CAT_CAM, "ip": "192.168.0.14", "ips": {"192.168.0.14"}, "online": True,
+             "mac": "00:12:43:43:1B:13", "name": "XMeye Camera .14", "kind": "", "http": {}, "notes": []}
+        b = {"category": C.CAT_CAM, "ip": "192.168.0.13", "ips": {"192.168.0.13"}, "online": True,
+             "mac": "00:12:42:69:DB:CA", "name": "XMeye Camera .13", "kind": "", "http": {}, "notes": []}
+        return [a, b]
+
+    def test_each_camera_is_written_back_to_its_reserved_address(self):
+        import nd_camlock as CLK
+        bound = {"00:12:43:43:1B:13": "192.168.0.13", "00:12:42:69:DB:CA": "192.168.0.14"}
+        rows = CLK.plan(self._cams(), {}, bound=bound)
+        by_mac = {r["mac"]: r for r in rows}
+        self.assertEqual(by_mac["00:12:43:43:1B:13"]["target"], "192.168.0.13")
+        self.assertEqual(by_mac["00:12:42:69:DB:CA"]["target"], "192.168.0.14")
+        self.assertIn("the router reserves", by_mac["00:12:43:43:1B:13"]["why"])
+        self.assertIn("wrong address", CLK.summary(rows))
+
+    def test_the_one_in_the_way_is_moved_first(self):
+        """Both are squatting, so either order works - but a camera whose address somebody else needs must never
+        be left until after that somebody has been told to take it."""
+        import nd_camlock as CLK
+        bound = {"00:12:43:43:1B:13": "192.168.0.13", "00:12:42:69:DB:CA": "192.168.0.14"}
+        rows = CLK.plan(self._cams(), {}, bound=bound)
+        self.assertEqual([r["order"][0] for r in rows], [0, 0], "both are in each other's way")
+        # a one-sided case: only .13 is wrong, and nobody wants the address it is on
+        cams = self._cams()
+        rows = CLK.plan(cams, {}, bound={"00:12:42:69:DB:CA": "192.168.0.44"})
+        self.assertEqual(rows[0]["mac"], "00:12:42:69:DB:CA")
+        self.assertEqual(rows[0]["order"][0], 1, "it moves, but it is not standing in anyone's way")
+
+    def test_a_reservation_beats_a_wandered_address(self):
+        import nd_camlock as CLK
+        rows = CLK.plan(self._cams(), {}, restore={"192.168.0.13": "192.168.0.99"},
+                        bound={"00:12:42:69:DB:CA": "192.168.0.14"})
+        row = [r for r in rows if r["mac"] == "00:12:42:69:DB:CA"][0]
+        self.assertEqual(row["target"], "192.168.0.14", "the router's reservation is the real intent")
+
+    def test_nothing_to_do_when_everyone_is_where_they_belong(self):
+        import nd_camlock as CLK
+        bound = {"00:12:43:43:1B:13": "192.168.0.14", "00:12:42:69:DB:CA": "192.168.0.13"}
+        rows = CLK.plan(self._cams(), {}, bound=bound)
+        self.assertEqual([r["ip"] for r in rows], [r["target"] for r in rows])
+        self.assertNotIn("wrong address", CLK.summary(rows))

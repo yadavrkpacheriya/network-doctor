@@ -304,3 +304,79 @@ class WatchdogStaysQuietWhenItCannotBeSure(unittest.TestCase):
         new_expect, events = IPW.check(expect, [cam("192.168.0.31", "Something else", "00:48:D5:B4:D0:AB")])
         self.assertEqual(events, [], "a month-old expectation is stale, not evidence")
         self.assertIn("192.168.0.31", new_expect)
+
+
+class SomethingElseIsHandingOutAddresses(unittest.TestCase):
+    """Rakesh, 19 Dec: his phone on the office Wi-Fi showed 172.16.0.2 / 255.255.0.0 while the office is
+    192.168.0.0/24 - proof of a second DHCP server. A scan of the office range can never see that; the address
+    a LAN client arrives from can."""
+
+    def test_a_client_from_another_private_network_is_spotted(self):
+        import nd_share as SH
+        self.assertTrue(SH.foreign_lan("172.16.0.2", "192.168.0.0/24"))
+        self.assertTrue(SH.foreign_lan("10.0.0.5", "192.168.0.0/24"))
+
+    def test_the_office_itself_is_not_flagged(self):
+        import nd_share as SH
+        for ip in ("192.168.0.70", "192.168.0.199", "127.0.0.1", "169.254.1.1"):
+            self.assertFalse(SH.foreign_lan(ip, "192.168.0.0/24"), ip)
+
+    def test_a_public_client_is_not_this_problem(self):
+        import nd_share as SH
+        self.assertFalse(SH.foreign_lan("103.185.100.36", "192.168.0.0/24"))
+
+    def test_junk_never_raises(self):
+        import nd_share as SH
+        for bad in ("", "not-an-ip", None):
+            self.assertFalse(SH.foreign_lan(bad, "192.168.0.0/24"))
+        self.assertFalse(SH.foreign_lan("172.16.0.2", "not-a-network"))
+
+
+class SignInMessageSaysWhy(unittest.TestCase):
+    """After a clean install the phone kept saying "your sign-in has ended", which sounds like an expiry. It
+    was not: the reinstall wiped the accounts, so the phone's token belonged to a user that no longer exists."""
+
+    def setUp(self):
+        import nd_auth
+        self._real_dir = nd_auth._dir             # put it back in tearDown: another test file builds
+        self._nd_auth = nd_auth                   # Accounts() too and must not inherit our temp folder
+
+    def tearDown(self):
+        self._nd_auth._dir = self._real_dir
+
+    def _auth(self, tmp):
+        self._nd_auth._dir = lambda _t=tmp: _t    # keep the test out of the real data folder
+        return self._nd_auth.Accounts()
+
+    def test_after_a_reinstall_it_says_to_sign_in_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self._auth(tmp)
+            a.add_user("rakesh", "a-long-password", role="admin")
+            ok, why = a.may("a-token-from-the-old-install", "scan")
+            self.assertFalse(ok)
+            self.assertIn("reinstalled or reset", why)
+
+    def test_with_no_users_it_says_to_add_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, why = self._auth(tmp).may("whatever", "scan")
+            self.assertFalse(ok)
+            self.assertIn("Add user", why)
+
+    def test_a_signed_in_user_is_still_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self._auth(tmp)
+            a.add_user("rakesh", "a-long-password", role="admin")
+            got = a.login("rakesh", "a-long-password")
+            ok, _s = a.may(got["token"], "scan")
+            self.assertTrue(ok)
+
+    def test_an_ordinary_expiry_still_reads_as_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self._auth(tmp)
+            a.add_user("rakesh", "a-long-password", role="admin")
+            got = a.login("rakesh", "a-long-password")
+            for s in a.sessions.values():
+                s["exp"] = 1.0                    # long past
+            ok, why = a.may(got["token"], "scan")
+            self.assertFalse(ok)
+            self.assertIn("has ended", why)

@@ -54,6 +54,23 @@ def _lan_only(ip):
         return False
 
 
+def foreign_lan(ip, office_net):
+    """True when a phone/PC reaching us over the LAN is on a DIFFERENT private network than the office.
+
+    Rakesh, 19 Dec: his phone on the office Wi-Fi had 172.16.0.2 / 255.255.0.0 while the office is
+    192.168.0.0/24. A device cannot get that from the office router - something else on the Wi-Fi is handing out
+    addresses of its own (an access point left in "router" mode is the usual cause, a spare/4G router the other).
+    Nothing on the phone shows this, and a scan of the office range can never see it either, so the one place it
+    becomes visible is here: the address a LAN client actually arrives from."""
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.is_loopback or a.is_link_local or not a.is_private:
+            return False
+        return a not in ipaddress.ip_network(office_net, strict=False)
+    except ValueError:
+        return False
+
+
 class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
@@ -157,6 +174,20 @@ class ShareServer:
                 except Exception:
                     pass
 
+    def note_lan_client(self, ip):
+        """Remember the addresses phones/PCs reach us on over the LAN, so the app can spot one that is not on the
+        office network at all (see foreign_lan). Keeps the newest few; never raises."""
+        try:
+            seen = getattr(self, "lan_clients", None)
+            if seen is None:
+                seen = self.lan_clients = {}
+            seen[str(ip)] = time.time()
+            if len(seen) > 64:
+                for old in sorted(seen, key=seen.get)[:32]:
+                    seen.pop(old, None)
+        except Exception:  # noqa: BLE001 - book-keeping must never break a request
+            pass
+
     # ---- request handling
     @staticmethod
     def _drain(h, limit=1024 * 1024):
@@ -234,6 +265,8 @@ class ShareServer:
         if not _lan_only(client):
             if not (getattr(self, "remote_enabled", False) and self.auth and self.auth.has_users()):
                 return self._send(h, 403, {"error": "remote access is off on this PC"})
+        else:
+            self.note_lan_client(client)
         try:
             if path == "/api/hello" and method == "GET":
                 # Include the PC's CURRENT remote address so a phone on the LAN refreshes it and keeps working from

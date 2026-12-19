@@ -207,6 +207,7 @@ class Accounts:
                 return None
             if s["exp"] < time.time():
                 del self.sessions[k]
+                self._last_reason = "expired"      # a real expiry, not a wiped account store (see may())
                 return None
             # sliding expiry: each use pushes the end out, so a phone in regular use never gets signed out. Persist
             # only when it moved by more than an hour, to avoid writing the sessions file on every single call.
@@ -226,8 +227,21 @@ class Accounts:
 
     def may(self, token, action):
         """Returns (ok, session_or_reason). An unknown action needs admin, to fail safe."""
+        self._last_reason = ""
         s = self.who(token)
         if not s:
+            # Say WHY, or the phone looks broken. The usual cause is not an expiry at all (a session lasts 30
+            # days and every use pushes it out): the PC was reinstalled or reset, which wiped the accounts and
+            # every session with them, so the phone is holding a token for a user that no longer exists
+            # (Rakesh, 19 Dec - after the clean install the phone kept saying this). Nothing on the phone can
+            # tell the two apart, so the PC says it.
+            if getattr(self, "_last_reason", "") != "expired" and not self.sessions and self.has_users():
+                return False, ("please sign in again - this PC was reinstalled or reset, so the old sign-in on "
+                               "your phone is no longer valid. Use the user you created in Setup > Users & "
+                               "sign-in (menu > Sign in).")
+            if not self.has_users():
+                return False, ("nobody can sign in yet - add a user on the PC first (Setup > Users & sign-in > "
+                               "Add user), then sign in here with it.")
             return False, "please sign in - your sign-in on this PC has ended (menu > Sign in)"
         need = NEEDS.get(action, "admin")
         if ROLE_RANK[s["role"]] < ROLE_RANK[need]:

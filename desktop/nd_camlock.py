@@ -62,7 +62,7 @@ RISK_WHY = {
 }
 
 
-def plan(devices, nvr_map=None, only_online=True, restore=None):
+def plan(devices, nvr_map=None, only_online=True, restore=None, bound=None):
     """Which cameras / recorders to give a fixed IP INSIDE the device, most important first.
 
     Returns rows: {"ip", "target", "name", "mac", "risk", "why", "on_nvr", "role", "order"}. "target" is the
@@ -71,9 +71,17 @@ def plan(devices, nvr_map=None, only_online=True, restore=None):
     moment it moves), then the rest; within each band the ones whose MAC cannot be reserved come first, then by IP.
 
     `restore`: {address it wandered to: address it should hold} from the IP watchdog (nd_ipwatch). Those rows
-    come first of all and are written back to the address their recorder channel still points at."""
+    come first of all and are written back to the address their recorder channel still points at.
+
+    `bound`: {MAC: reserved address} from the router's reservations (db["bindings"]). This is the real intent -
+    the address this camera is SUPPOSED to hold - so it beats whatever the camera happens to have grabbed. It is
+    what settles a swap: when two cameras end up on each other's reserved addresses (Rakesh, 19 Dec: .13 and .14
+    traded places), writing each one's reserved address inside it puts both right and keeps them there, with no
+    tagging and no guessing. The one that has to GET OUT OF THE WAY is ordered first, so the address is free
+    before the camera that owns it is moved in."""
     nvr_map = nvr_map or {}
     restore = restore or {}
+    bound = {str(k).strip().upper(): v for k, v in (bound or {}).items() if v}
     channel_ips = {c.get("ip") for rec in nvr_map.values() for c in (rec.get("channels") or []) if c.get("ip")}
     dupes = duplicate_macs(devices)
     rows = []
@@ -88,16 +96,26 @@ def plan(devices, nvr_map=None, only_online=True, restore=None):
         mac = (d.get("mac") or "").strip().upper()
         risk = "duplicate" if mac and mac in dupes else mac_risk(mac)
         role = core.cctv_role(d)
-        target = restore.get(ip) or ip
+        target = bound.get(mac) or restore.get(ip) or ip
         on_nvr = (target in channel_ips) or (ip in channel_ips)
-        band = 0 if target != ip else (1 if (role == "nvr" or ip in nvr_map) else (2 if on_nvr else 3))
         why = RISK_WHY.get(risk, RISK_WHY[""])
         if target != ip:
-            why = ("moved here from %s by itself - it will be put back to %s, which is where its recorder "
-                   "channel still points" % (target, target))
+            why = (("the router reserves %s for this camera but it is sitting on %s - it will be written back "
+                    "to %s" % (target, ip, target)) if bound.get(mac) else
+                   ("moved here from %s by itself - it will be put back to %s, which is where its recorder "
+                    "channel still points" % (target, target)))
         rows.append({"ip": ip, "target": target, "name": d.get("name") or ip, "mac": mac or "-", "risk": risk,
-                     "why": why, "on_nvr": on_nvr, "role": role or "camera",
-                     "order": (band, 0 if risk else 1, core.ip_key(ip))})
+                     "why": why, "on_nvr": on_nvr, "role": role or "camera"})
+    # Order: whoever is standing on an address somebody else owns moves FIRST, so it is free when its owner is
+    # written in. Then the other corrections, then the recorders, their cameras, and the rest.
+    wanted = {r["target"] for r in rows if r["target"] != r["ip"]}
+    for r in rows:
+        moving = r["target"] != r["ip"]
+        vacating = moving and r["ip"] in wanted
+        band = 0 if vacating else (1 if moving else
+                                   (2 if (r["role"] == "nvr" or r["ip"] in nvr_map) else
+                                    (3 if r["on_nvr"] else 4)))
+        r["order"] = (band, 0 if r["risk"] else 1, core.ip_key(r["ip"]))
     rows.sort(key=lambda r: r["order"])
     return rows
 
@@ -108,7 +126,12 @@ def summary(rows):
         return "No cameras or recorders are online to lock."
     loose = [r for r in rows if r["risk"]]
     on_nvr = [r for r in rows if r["on_nvr"]]
+    wrong = [r for r in rows if r["target"] != r["ip"]]
     bits = ["%d camera(s) / recorder(s) online" % len(rows)]
+    if wrong:
+        bits.append("%d is on the wrong address and will be put back where it belongs" % len(wrong)
+                    if len(wrong) == 1 else
+                    "%d are on the wrong address and will be put back where they belong" % len(wrong))
     if loose:
         bits.append("%d of them cannot be held by a router reservation (made-up, cloned or shared MAC) - those "
                     "are the ones whose IP keeps moving" % len(loose))
