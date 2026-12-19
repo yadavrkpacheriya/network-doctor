@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.86"
+VERSION = "9.87"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13784,12 +13784,6 @@ class App(tk.Tk):
             self._endpoint_t = 0
         return code, ans
 
-    def _phone_shot_dir(self):
-        import os as _os
-        d = _os.path.join(EP.reports_dir(self._settings().get("endpoint_dir") or ""), "phone-shots")
-        _os.makedirs(d, exist_ok=True)
-        return d
-
     @staticmethod
     def _safe_dev(dev):
         import re as _re
@@ -13797,25 +13791,24 @@ class App(tk.Tk):
         return s[:48]
 
     def _phone_shot_save(self, dev, data):
-        """Store one phone screen check as a JPEG, keep only the newest few per device (nothing piles up)."""
-        import os as _os, time as _time, glob as _glob
-        d = self._phone_shot_dir()
+        """Store one phone screen check EXACTLY like a PC screenshot (Rakesh, 20 Dec: "naming should be just
+        like the PC app"): shot-<DEV>-YYYYMMDD-HHMMSS.jpg in the owner-only private folder. That way the phone's
+        shots flow through the same viewer, keep/expire, delivery-health and private lock as every PC shot."""
+        import os as _os, time as _time
+        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+        _os.makedirs(d, exist_ok=True)
         safe = self._safe_dev(dev)
-        path = _os.path.join(d, "shot-%s-%d.jpg" % (safe, int(_time.time())))
-        with open(path, "wb") as f:
+        name = "shot-%s-%s.jpg" % (safe, _time.strftime("%Y%m%d-%H%M%S"))
+        with open(_os.path.join(d, name), "wb") as f:
             f.write(data)
-        olds = sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)))
-        for p in olds[:-5]:  # keep the last 5
-            try:
-                _os.remove(p)
-            except OSError:
-                pass
+        # routine per-minute shots expire on their own via the same sweep the PC shots use; no special cap here.
 
     def _phone_shot_latest(self, dev):
         import os as _os, glob as _glob
+        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
         safe = self._safe_dev(dev)
-        olds = sorted(_glob.glob(_os.path.join(self._phone_shot_dir(), "shot-%s-*.jpg" % safe)))
-        return olds[-1] if olds else None
+        shots = sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)))  # plaintext only; .enc stays locked
+        return shots[-1] if shots else None
 
     def _save_public_report(self):
         """Save the public HTTPS reporting address for remote laptops. Rejects anything that isn't a valid

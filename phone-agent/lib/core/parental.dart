@@ -30,7 +30,7 @@ class Policy {
     this.allowDuringBedtime = const {}, // e.g. phone dialer, so a child can always call home
     this.safeContent = true, // block adult apps + force safe DNS
     this.screenshots = false, // periodic screen check (one-time on-phone approval)
-    this.shotEveryMin = 15,
+    this.shotEveryMin = 1,
     this.lockUninstall = false, // block uninstall via Device Admin (one-time on-phone approval)
   });
 
@@ -73,7 +73,7 @@ class Policy {
         allowDuringBedtime: {for (final x in ((j['allow_during_bedtime'] as List?) ?? const [])) x.toString()},
         safeContent: j['safe_content'] != false,
         screenshots: j['screenshots'] == true,
-        shotEveryMin: (j['shot_every_min'] as num?)?.toInt() ?? 15,
+        shotEveryMin: (j['shot_every_min'] as num?)?.toInt() ?? 1,
         lockUninstall: j['lock_uninstall'] == true,
       );
 }

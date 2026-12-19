@@ -16,7 +16,7 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.4.0';
+const agentVersion = '1.5.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -150,6 +150,7 @@ class Agent {
   Timer? _policyTimer;
   Timer? _shotTimer;
   DateTime _lastShot = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastFg = '';
   Policy _policy = const Policy();
   bool _safeDnsOn = false;
   bool get needsScreenConsent => _policy.enabled && _policy.screenshots && !_captureOn;
@@ -269,8 +270,14 @@ class Agent {
     if (!(_policy.enabled && _policy.screenshots)) return;
     _captureOn = await PhoneData.captureOn();
     if (!_captureOn) return; // waiting for the one-time on-phone approval
-    final every = _policy.shotEveryMin < 1 ? 15 : _policy.shotEveryMin;
+    final every = _policy.shotEveryMin < 1 ? 1 : _policy.shotEveryMin;
     if (DateTime.now().difference(_lastShot).inMinutes < every) return;
+    await _shootNow();
+  }
+
+  /// Capture one screen, upload it, delete the local copy. Shared by the every-minute cadence and the
+  /// capture-on-app-open trigger; updates _lastShot so the two do not double up.
+  Future<void> _shootNow() async {
     try {
       final path = await PhoneData.captureScreenshot();
       if (path == null) return;
@@ -292,6 +299,15 @@ class Agent {
     try {
       final pkg = await PhoneData.foregroundApp();
       if (pkg.isEmpty || pkg == 'com.pacheriya.nd_agent') return;
+      // Screen check on an app switch: grab a shot whenever the foreground app changes (debounced to 8s so a
+      // flurry of switches does not spam). The every-minute cadence is handled by maybeShoot().
+      if (pkg != _lastFg) {
+        _lastFg = pkg;
+        if (_policy.screenshots && _captureOn &&
+            DateTime.now().difference(_lastShot).inSeconds >= 8) {
+          await _shootNow();
+        }
+      }
       final d = decide(_policy, pkg,
           hour: DateTime.now().hour,
           usedTodaySec: _usedTodaySec[pkg] ?? 0,

@@ -248,7 +248,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
     int bedEnd = (pol['bedtime_end'] as num?)?.toInt() ?? -1;
     final perApp = Map<String, dynamic>.from((pol['per_app_limit_min'] as Map?) ?? const {});
     bool shots = pol['screenshots'] == true;
-    double shotEvery = ((pol['shot_every_min'] as num?)?.toDouble() ?? 15).clamp(5, 60);
+    double shotEvery = ((pol['shot_every_min'] as num?)?.toDouble() ?? 1).clamp(1, 60);
     bool lockUninstall = pol['lock_uninstall'] == true;
     // the apps most worth a daily cap
     const common = {
@@ -303,8 +303,8 @@ class _PhonesScreenState extends State<PhonesScreen> {
               SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Screen check'),
-                  subtitle: const Text('Take a screenshot every so often. The phone must allow it once '
-                      '(a recording dot shows while it is on).'),
+                  subtitle: const Text('Screenshot on every app open and on a timer. The phone must allow it '
+                      'once (a recording dot shows while it is on).'),
                   value: shots,
                   onChanged: (v) => setM(() => shots = v)),
               if (shots)
@@ -314,9 +314,9 @@ class _PhonesScreenState extends State<PhonesScreen> {
                     const Text('Every'),
                     Expanded(
                       child: Slider(
-                          min: 5,
+                          min: 1,
                           max: 60,
-                          divisions: 11,
+                          divisions: 59,
                           label: '${shotEvery.round()} min',
                           value: shotEvery,
                           onChanged: (v) => setM(() => shotEvery = v)),

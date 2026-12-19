@@ -1,3 +1,11 @@
+## Network Doctor 9.87
+
+#### agent version 2.9.47   ·   mobile 1.101.0   ·   phone agent 1.5.0
+
+**Screen check: now on every app open + every minute.**
+- The managed phone takes a screenshot the moment any app comes to the front (debounced ~8s), and on a timer you set down to **every 1 minute** (default 1 min).
+- Phone shots now use the **same name and folder as PC screenshots** (shot-<device>-YYYYMMDD-HHMMSS.jpg in the owner-only private folder), so they appear in the same screenshot viewer, delivery-health and keep/expire as every PC.
+
 ## Network Doctor 9.86
 
 #### agent version 2.9.47   ·   mobile 1.100.0   ·   phone agent 1.4.0
