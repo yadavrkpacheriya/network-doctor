@@ -3,9 +3,12 @@ package com.pacheriya.nd_agent
 import android.app.AppOpsManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.VpnService
 import android.os.Build
 import android.os.Process
 import android.provider.CallLog
@@ -40,12 +43,77 @@ class MainActivity : FlutterActivity() {
                     "appUsage" -> result.success(appUsage((call.argument<Int>("hours") ?: 24)))
                     "callLog" -> result.success(callLog((call.argument<Int>("max") ?: 200)))
                     "smsLog" -> result.success(smsLog((call.argument<Int>("max") ?: 200)))
+                    // --- parental controls (decision stays in Dart; native only reports + enforces) ---
+                    "foregroundApp" -> result.success(foregroundApp())
+                    "blockNow" -> { blockNow(call.argument<String>("reason") ?: ""); result.success(true) }
+                    "safeDnsOn" -> result.success(safeDns(true))
+                    "safeDnsOff" -> { safeDns(false); result.success(true) }
+                    "vpnReady" -> result.success(VpnService.prepare(this) == null)
                     else -> result.notImplemented()
                 }
             } catch (e: Throwable) {
                 // never crash the phone over a read: hand back nothing and let the Dart side carry on
                 result.success(null)
             }
+        }
+    }
+
+    // The package in the foreground right now, from the usage-event stream (needs usage access). "" if unknown.
+    private fun foregroundApp(): String {
+        if (!hasUsageAccess()) return ""
+        return try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val end = System.currentTimeMillis()
+            val events = usm.queryEvents(end - 60_000L, end)
+            val e = UsageEvents.Event()
+            var last = ""
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) last = e.packageName
+            }
+            last
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    // Put the full-screen block page in front and send the user Home. Harmless if called repeatedly.
+    private fun blockNow(reason: String) {
+        try {
+            startActivity(Intent(this, BlockActivity::class.java).apply {
+                putExtra("reason", reason)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            })
+        } catch (_: Throwable) {}
+    }
+
+    // Turn the safe-content DNS filter on/off. Returns false when the VPN still needs the user's one-time
+    // consent (the Dart side then shows a short "allow the safe-content filter" prompt and tries again).
+    private fun safeDns(on: Boolean): Boolean {
+        return try {
+            if (!on) {
+                startService(Intent(this, SafeDnsVpnService::class.java).apply {
+                    action = SafeDnsVpnService.ACTION_STOP
+                })
+                return true
+            }
+            val consent = VpnService.prepare(this)
+            if (consent != null) {
+                startActivityForResult(consent, 7701) // user must confirm the VPN once
+                false
+            } else {
+                startService(Intent(this, SafeDnsVpnService::class.java))
+                true
+            }
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7701 && resultCode == RESULT_OK) {
+            try { startService(Intent(this, SafeDnsVpnService::class.java)) } catch (_: Throwable) {}
         }
     }
 

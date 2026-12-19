@@ -19,6 +19,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
   bool _pro = false;
   String _err = '';
   String _pcName = '';
+  PairedPc? _pc;
 
   @override
   void initState() {
@@ -44,6 +45,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
       final s = await PcLink.state(pc);
       final list = (s['phones'] as List?) ?? const [];
       setState(() {
+        _pc = pc;
         _pro = s['pro'] == true;
         _pcName = '${pc.name}';
         _phones = [for (final p in list) Map<String, dynamic>.from(p as Map)];
@@ -181,8 +183,146 @@ class _PhonesScreenState extends State<PhonesScreen> {
           const SizedBox(height: 6),
           Text('Metadata only — no message text, no WhatsApp/Instagram chats, no call recording is collected.',
               style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade400, fontStyle: FontStyle.italic)),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () => _openControls(p),
+              icon: const Icon(Icons.shield_outlined, size: 18),
+              label: const Text('Parental controls'),
+            ),
+          ),
         ]),
       ),
     );
+  }
+
+  Future<void> _openControls(Map<String, dynamic> phone) async {
+    final pc = _pc;
+    if (pc == null) return;
+    final pol = Map<String, dynamic>.from((phone['policy'] as Map?) ?? const {});
+    bool enabled = pol['enabled'] == true;
+    bool safe = pol['safe_content'] != false;
+    double daily = ((pol['daily_limit_min'] as num?)?.toDouble() ?? 0);
+    int bedStart = (pol['bedtime_start'] as num?)?.toInt() ?? -1;
+    int bedEnd = (pol['bedtime_end'] as num?)?.toInt() ?? -1;
+    final perApp = Map<String, dynamic>.from((pol['per_app_limit_min'] as Map?) ?? const {});
+    // the apps most worth a daily cap
+    const common = {
+      'com.google.android.youtube': 'YouTube',
+      'com.instagram.android': 'Instagram',
+      'com.whatsapp': 'WhatsApp',
+      'com.facebook.katana': 'Facebook',
+    };
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setM) {
+        Widget hourPick(String label, int val, void Function(int) onSet) => Row(children: [
+              Expanded(child: Text(label)),
+              DropdownButton<int>(
+                value: val,
+                items: [
+                  const DropdownMenuItem(value: -1, child: Text('off')),
+                  for (var h = 0; h < 24; h++)
+                    DropdownMenuItem(value: h, child: Text('${h.toString().padLeft(2, '0')}:00')),
+                ],
+                onChanged: (v) => setM(() => onSet(v ?? -1)),
+              ),
+            ]);
+        return Padding(
+          padding: EdgeInsets.only(
+              left: 16, right: 16, top: 16, bottom: MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Controls — ${phone['name'] ?? phone['id']}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Controls on'),
+                  subtitle: const Text('Enforce the rules below on this phone'),
+                  value: enabled,
+                  onChanged: (v) => setM(() => enabled = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Safe content'),
+                  subtitle: const Text('Block adult websites & apps, force safe search / YouTube Restricted'),
+                  value: safe,
+                  onChanged: (v) => setM(() => safe = v)),
+              const SizedBox(height: 8),
+              Text('Daily screen time: ${daily <= 0 ? "no limit" : "${daily.round()} min"}'),
+              Slider(
+                  value: daily.clamp(0, 480),
+                  min: 0,
+                  max: 480,
+                  divisions: 32,
+                  label: daily <= 0 ? 'off' : '${daily.round()}m',
+                  onChanged: (v) => setM(() => daily = v)),
+              const Divider(),
+              const Text('Bedtime (phone rests)', style: TextStyle(fontWeight: FontWeight.w600)),
+              hourPick('From', bedStart, (v) => bedStart = v),
+              hourPick('Until', bedEnd, (v) => bedEnd = v),
+              const Divider(),
+              const Text('Per-app daily limit', style: TextStyle(fontWeight: FontWeight.w600)),
+              for (final e in common.entries)
+                Row(children: [
+                  Expanded(child: Text(e.value)),
+                  DropdownButton<int>(
+                    value: (perApp[e.key] as num?)?.toInt() ?? 0,
+                    items: const [
+                      DropdownMenuItem(value: 0, child: Text('no limit')),
+                      DropdownMenuItem(value: 15, child: Text('15 min')),
+                      DropdownMenuItem(value: 30, child: Text('30 min')),
+                      DropdownMenuItem(value: 60, child: Text('1 hour')),
+                      DropdownMenuItem(value: 120, child: Text('2 hours')),
+                    ],
+                    onChanged: (v) => setM(() {
+                      if (v == null || v == 0) {
+                        perApp.remove(e.key);
+                      } else {
+                        perApp[e.key] = v;
+                      }
+                    }),
+                  ),
+                ]),
+              const SizedBox(height: 12),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+              ]),
+              const SizedBox(height: 8),
+              Text(
+                  'The phone applies these within a minute. Screen-time blocking needs "usage access" and '
+                  '"display over other apps" allowed on the phone; safe content asks to turn on a local VPN '
+                  'filter once.',
+                  style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade400)),
+            ]),
+          ),
+        );
+      }),
+    );
+
+    if (saved != true) return;
+    final policy = {
+      'enabled': enabled,
+      'safe_content': safe,
+      'daily_limit_min': daily.round(),
+      'bedtime_start': bedStart,
+      'bedtime_end': bedEnd,
+      'per_app_limit_min': perApp,
+      'blocked': (pol['blocked'] as List?) ?? const [],
+      'allow_during_bedtime': (pol['allow_during_bedtime'] as List?) ?? const [],
+    };
+    try {
+      await PcLink.setPhonePolicy(pc, '${phone['id']}', policy);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Controls saved')));
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
   }
 }

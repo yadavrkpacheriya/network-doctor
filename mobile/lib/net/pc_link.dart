@@ -446,6 +446,22 @@ class PcLink {
   static Map<String, String> _h(PairedPc pc) =>
       {'X-ND-Token': pc.token, if (pc.userToken.isNotEmpty) 'X-ND-User': pc.userToken};
 
+  /// Set a phone's parental/screen-time policy on the PC (needs a signed-in Pro user). [policy] is the
+  /// Policy.toJson() map from the agent's shared model.
+  static Future<void> setPhonePolicy(PairedPc pc, String dev, Map<String, dynamic> policy) async {
+    final r = await _withFallback(
+        (base) => http.post(base,
+            headers: {..._h(pc), 'Content-Type': 'application/json'},
+            body: jsonEncode({'dev': dev, 'policy': policy})),
+        pc,
+        '/api/phone-policy',
+        'save the phone controls');
+    if (r.statusCode == 403) {
+      throw PcError('Sign in as a Pro user on the PC first to change phone controls.');
+    }
+    if (r.statusCode != 200) _raiseHttp(r, pc.name);
+  }
+
   /// Sign in a user on the PC (Pro). Fills pc.user / userToken / role on success.
   static Future<void> login(PairedPc pc, String user, String password) async {
     final r = await _send(

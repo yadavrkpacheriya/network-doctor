@@ -1,6 +1,6 @@
-## Network Doctor 9.84
+## Network Doctor 9.85
 
-#### agent version 2.9.47   ·   mobile 1.96.0   ·   phone agent 1.1.0
+#### agent version 2.9.47   ·   mobile 1.98.0   ·   phone agent 1.2.0
 
-- **New phone agent + "Phone details" menu in the mobile app.** For sensitive-data company handsets (R&D, after-sales), a separate small app - the Network Doctor Agent (com.pacheriya.ndagent) - reports where the phone is (office / branch / client site, the day's trail), its battery, the per-app usage list (time and data on WhatsApp, Instagram, YouTube and the rest), and call/SMS as METADATA (number, in/out/missed, time, duration, counts). It never collects message text, WhatsApp/Instagram chat contents, or call audio - the phone shows the user exactly this. The desktop app ingests those reports (kept out of the PC list) and serves them to the admin phone app's new Phone details screen over the existing tunnel.
+- **Parental / device controls for the phone agent, set from the admin app.** On the Phones tab, each phone now has a "Parental controls" sheet: turn controls on, a daily screen-time limit, a bedtime window when the phone rests, per-app daily limits (YouTube, Instagram, WhatsApp, Facebook), and "safe content" which blocks adult apps and forces a family-safe DNS (adult websites blocked, Google/YouTube safe-search on). The decision of what to block lives in the agent's tested rule engine; the phone shows a plain block screen with the reason, and the agent itself and the system UI can never be blocked, so a phone is never bricked. The PC stores each phone's policy and serves it to the agent over the tunnel; only a signed-in Pro user can change it. Works for company handsets and, openly installed, a child's phone.
 

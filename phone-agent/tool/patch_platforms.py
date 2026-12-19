@@ -23,6 +23,7 @@ PERMS = [
     "android.permission.READ_CALL_LOG",
     "android.permission.READ_SMS",
     "android.permission.READ_PHONE_STATE",
+    "android.permission.SYSTEM_ALERT_WINDOW",
 ]
 # PACKAGE_USAGE_STATS is a special "app ops" permission the user grants in Settings, declared with its own tag.
 SPECIAL = ['    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" '
@@ -48,17 +49,35 @@ def main():
     MANIFEST.write_text(text, encoding="utf-8")
     print("manifest patched")
 
-    # Drop our MethodChannel MainActivity into the generated package path (overwrites the template one).
-    src = Path("android_src/MainActivity.kt")
-    if src.exists():
-        dst_dir = Path("android/app/src/main/kotlin/com/pacheriya/nd_agent")
+    # Drop our Kotlin (MethodChannel MainActivity, block screen, safe-DNS VPN) into the generated package path.
+    srcdir = Path("android_src")
+    dst_dir = Path("android/app/src/main/kotlin/com/pacheriya/nd_agent")
+    if srcdir.exists():
         dst_dir.mkdir(parents=True, exist_ok=True)
-        (dst_dir / "MainActivity.kt").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        for kt in srcdir.glob("*.kt"):
+            (dst_dir / kt.name).write_text(kt.read_text(encoding="utf-8"), encoding="utf-8")
         # remove any MainActivity the template generated under a different org path, so there is only one
         for p in Path("android/app/src/main/kotlin").rglob("MainActivity.kt"):
             if p.resolve() != (dst_dir / "MainActivity.kt").resolve():
                 p.unlink()
-        print("MainActivity.kt installed")
+        print("kotlin installed:", ", ".join(sorted(k.name for k in srcdir.glob("*.kt"))))
+
+    # Register the block activity + the safe-DNS VpnService inside <application>.
+    text = MANIFEST.read_text(encoding="utf-8")
+    extra = []
+    if "BlockActivity" not in text:
+        extra.append('        <activity android:name=".BlockActivity" android:exported="false" '
+                     'android:excludeFromRecents="true" '
+                     'android:theme="@android:style/Theme.Material.Light.NoActionBar"/>')
+    if "SafeDnsVpnService" not in text:
+        extra.append('        <service android:name=".SafeDnsVpnService" android:exported="false" '
+                     'android:permission="android.permission.BIND_VPN_SERVICE">\n'
+                     '            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>\n'
+                     '        </service>')
+    if extra:
+        text = text.replace("</application>", "\n".join(extra) + "\n    </application>", 1)
+        MANIFEST.write_text(text, encoding="utf-8")
+        print("manifest: registered BlockActivity + SafeDnsVpnService")
     return 0
 
 

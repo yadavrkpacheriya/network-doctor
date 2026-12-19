@@ -62,6 +62,38 @@ class PhoneData {
     return out;
   }
 
+  /// The package in the foreground right now (needs usage access). "" if unknown.
+  static Future<String> foregroundApp() async {
+    try {
+      return (await _ch.invokeMethod<String>('foregroundApp')) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Show the full-screen block page with [reason] and send the child Home.
+  static Future<void> blockNow(String reason) async {
+    try {
+      await _ch.invokeMethod('blockNow', {'reason': reason});
+    } catch (_) {}
+  }
+
+  /// Turn the safe-content DNS filter on. Returns false when the VPN still needs the one-time consent
+  /// (Android then shows its own "allow VPN" dialog; calling again after the user accepts turns it on).
+  static Future<bool> safeDnsOn() async {
+    try {
+      return (await _ch.invokeMethod<bool>('safeDnsOn')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> safeDnsOff() async {
+    try {
+      await _ch.invokeMethod('safeDnsOff');
+    } catch (_) {}
+  }
+
   /// SMS metadata (number, direction, time). Never the message body.
   static Future<List<SmsRecord>> smsLog({int max = 200}) async {
     final out = <SmsRecord>[];

@@ -284,6 +284,10 @@ class ShareServer:
                 return self._report(h, client)
             if path == "/api/agent" and method == "POST":
                 return self._agent(h, client)
+            if path == "/api/phone-policy" and method == "GET":
+                return self._phone_policy_get(h)
+            if path == "/api/phone-policy" and method == "POST":
+                return self._phone_policy_set(h, client)
             if path == "/api/agent-dist" and method == "GET":
                 return self._agent_dist(h, client)
             if path == "/api/agent-want" and method == "GET":
@@ -438,6 +442,43 @@ class ShareServer:
             return self._send(h, 400, {"error": "bad request"})
         self.report_fn(client, data)
         return self._send(h, 200, {"result": "thanks"})
+
+    def _phone_policy_get(self, h):
+        """The phone agent fetches its own parental/screen-time policy here (report key auth, works over the
+        tunnel). ?dev=<id>. Returns {} when none is set, which the agent reads as 'no controls'."""
+        key = h.headers.get("X-ND-Report", "")
+        if not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
+            return self._send(h, 403, {"error": "not accepted"})
+        dev = ""
+        if "?" in h.path:
+            from urllib.parse import parse_qs, urlparse
+            dev = (parse_qs(urlparse(h.path).query).get("dev") or [""])[0]
+        pol = (self.store.get("phone_policies") or {}).get(dev) or {}
+        return self._send(h, 200, pol)
+
+    def _phone_policy_set(self, h, client):
+        """The admin app (signed-in user, over the tunnel) sets a phone's policy. Needs a signed-in session,
+        the same auth every other change uses - so only the owner can set a child's / staff phone's controls."""
+        ok, who = (self.auth.may(h.headers.get("X-ND-User", ""), "set") if self.auth else (False, "no auth"))
+        if not ok:
+            self._drain(h)
+            return self._send(h, 403, {"error": who if isinstance(who, str) else "sign in"})
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n > 65536:
+                self._drain(h)
+                return self._send(h, 413, {"error": "too large"})
+            data = json.loads(h.rfile.read(n).decode("utf-8-sig", "replace") or "{}")
+            dev = str(data.get("dev") or "").strip()
+            pol = data.get("policy")
+            if not dev or not isinstance(pol, dict):
+                raise ValueError
+        except Exception:
+            return self._send(h, 400, {"error": "bad request"})
+        self.store.setdefault("phone_policies", {})[dev] = pol
+        self.save_fn()
+        return self._send(h, 200, {"result": "saved"})
 
     def _agent(self, h, client):
         """A PC agent delivering a piece of a report file. The report KEY is the authentication, so this accepts

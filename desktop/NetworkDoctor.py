@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.84"
+VERSION = "9.85"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -15296,6 +15296,9 @@ class App(tk.Tk):
         try:
             import nd_phones
             phones = nd_phones.phones(EP.reports_dir(self._settings().get("endpoint_dir") or ""))
+            pol = (self._settings().get("share", {}) or {}).get("phone_policies", {}) or {}
+            for ph in phones:
+                ph["policy"] = pol.get(ph.get("id"), {})
         except Exception:  # noqa: BLE001 - the phone list must never break the whole snapshot
             phones = []
         snap = {"pc": socket.gethostname(), "version": VERSION, "time": now, "network": self.net,

@@ -11,10 +11,11 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'geo.dart';
+import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.1.0';
+const agentVersion = '1.2.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -83,6 +84,24 @@ class Sender {
       return false; // no signal, PC asleep, tunnel down: it stays in the outbox
     }
   }
+
+  /// Fetch this phone's parental/screen-time policy from the PC. Returns null on any failure (keep the last
+  /// policy running - a dropped connection must not quietly lift a child's controls).
+  Future<Policy?> fetchPolicy() async {
+    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return null;
+    final uri = Uri.parse('$base/api/phone-policy?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    try {
+      final r = await _c
+          .get(uri, headers: {'X-ND-Report': settings.reportKey.trim()}).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return null;
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      if (j is! Map) return null;
+      return Policy.fromJson(Map<String, dynamic>.from(j));
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// Keeps the outbox on disk so nothing is lost when the phone or the app restarts.
@@ -110,9 +129,17 @@ class Agent {
   final _battery = Battery();
   StreamSubscription<Position>? _sub;
   Timer? _usageTimer;
+  Timer? _guardTimer;
+  Timer? _policyTimer;
+  Policy _policy = const Policy();
+  bool _safeDnsOn = false;
+  Map<String, int> _usedTodaySec = {}; // package -> seconds today (refreshed each minute)
+  int _totalTodaySec = 0;
   Fix? _last;
   final List<Fix> _today = [];
   void Function(String)? onStatus;
+
+  Policy get policy => _policy;
 
   Future<bool> hasPermission() async {
     var p = await Geolocator.checkPermission();
@@ -144,9 +171,15 @@ class Agent {
     // app usage + call/SMS metadata are collected on a slow timer (not per-GPS-fix): once at start, then hourly.
     _usageTimer?.cancel();
     _usageTimer = Timer.periodic(const Duration(hours: 1), (_) => collectUsage());
+    // parental controls: refresh the policy + today's usage each minute, enforce every ~2s
+    _policyTimer?.cancel();
+    _policyTimer = Timer.periodic(const Duration(minutes: 1), (_) => refreshPolicy());
+    _guardTimer?.cancel();
+    _guardTimer = Timer.periodic(const Duration(seconds: 2), (_) => enforce());
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
+    await refreshPolicy();
   }
 
   Future<void> stop() async {
@@ -154,9 +187,53 @@ class Agent {
     _sub = null;
     _usageTimer?.cancel();
     _usageTimer = null;
+    _guardTimer?.cancel();
+    _guardTimer = null;
+    _policyTimer?.cancel();
+    _policyTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
+  }
+
+  /// Pull the latest policy from the PC, refresh today's per-app usage, and switch the safe-content DNS filter
+  /// to match. The decision of WHAT to block stays in parental.decide(); this only keeps the inputs current.
+  Future<void> refreshPolicy() async {
+    final p = await sender.fetchPolicy();
+    if (p != null) _policy = p;
+    try {
+      final apps = await PhoneData.appUsage(hours: 24);
+      final used = <String, int>{};
+      var total = 0;
+      for (final a in apps) {
+        used[a.package] = a.seconds;
+        total += a.seconds;
+      }
+      _usedTodaySec = used;
+      _totalTodaySec = total;
+    } catch (_) {}
+    // safe-content DNS follows the policy
+    if (_policy.enabled && _policy.safeContent && !_safeDnsOn) {
+      _safeDnsOn = await PhoneData.safeDnsOn();
+    } else if ((!_policy.enabled || !_policy.safeContent) && _safeDnsOn) {
+      await PhoneData.safeDnsOff();
+      _safeDnsOn = false;
+    }
+  }
+
+  /// Every couple of seconds: if the app in front should be blocked, show the block screen. Cheap - one
+  /// usage-event read; the heavy per-app totals are refreshed once a minute by refreshPolicy().
+  Future<void> enforce() async {
+    if (!_policy.enabled) return;
+    try {
+      final pkg = await PhoneData.foregroundApp();
+      if (pkg.isEmpty || pkg == 'com.pacheriya.nd_agent') return;
+      final d = decide(_policy, pkg,
+          hour: DateTime.now().hour,
+          usedTodaySec: _usedTodaySec[pkg] ?? 0,
+          totalTodaySec: _totalTodaySec);
+      if (d.blocked) await PhoneData.blockNow(d.reason);
+    } catch (_) {}
   }
 
   /// Build usage-<device>.json (app time + data) and conn-<device>.json (call + SMS METADATA - never content),
