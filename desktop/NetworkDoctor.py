@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.80"
+VERSION = "9.81"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5697,6 +5697,7 @@ class App(tk.Tk):
              ("Firmware & versions", self._camera_firmware),
              ("Edit IP / reboot (direct)", self._camera_fix),
              ("Stop cameras changing their IP", self._camera_lock_ips),
+             ("Which cameras are missing?", self._cameras_missing_window),
              ("Direct camera check (PoE, no router)", self._direct_camera_check),
              ("Cameras in this NVR / DVR", self._nvr_cameras),
              ("Check NVRs for duplicate cameras", self._nvr_dupes),
@@ -5809,32 +5810,62 @@ class App(tk.Tk):
                        selectmode="browse")
         tv.tag_configure("bad", background="#fdd8d8", foreground="#7a271a")
         rows_by_iid = {}
+        state = {"gw_mac": "", "impostors": [], "reads": {}}
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(8, 0))
         note = tk.StringVar(value="")
         ttk.Label(f, textvariable=note, foreground="#b45309", wraplength=930).pack(anchor="w", pady=(6, 0))
 
-        def run_cli(cmd):
+        def read_all():
+            """All four listings over ONE connection, through the RouterOS API. The API needs no script
+            permission and no :execute, which is exactly where the terminal route fails on RouterOS 6 - the
+            first build of this screen used it and simply sat on "Reading the router..." (Rakesh, 19 Dec).
+            Falls back to the terminal per listing only if the API refuses it."""
             cl = self.router_client(ask=False)
             if cl is None:
-                raise RuntimeError("no router login")
+                raise RuntimeError("no router login is saved on this PC")
+            reads, err = {}, ""
             with cl:
-                return cl.run_cli(cmd)
+                for key, api, cli in OD.READS:
+                    try:
+                        reads[key] = cl.cmd(api)
+                    except Exception as e1:  # noqa: BLE001 - try the terminal, then give up on this one listing
+                        try:
+                            reads[key] = cl.run_cli(cli)
+                        except Exception as e2:  # noqa: BLE001
+                            reads[key], err = [], "%s / %s" % (str(e1)[:60], str(e2)[:60])
+            return reads, err
 
         def load():
+            var.set("Reading the router...")
+
             def work():
-                reads, err = {}, ""
-                for key, cmd in OD.READS:
-                    try:
-                        reads[key] = run_cli(cmd)
-                    except Exception as e:  # noqa: BLE001 - one unreadable listing must not stop the rest
-                        reads[key], err = "", str(e)[:120]
+                try:
+                    reads, err = read_all()
+                except Exception as e:  # noqa: BLE001 - always say what happened; never sit on "Reading..."
+                    msg = str(e)[:160]
+                    self.q.put(("call", lambda m=msg: var.set("Could not read the router: " + m)))
+                    return
                 net = (self.net or "").strip() or ((self.lip or "") + "/24" if self.lip else "192.168.0.0/24")
                 found = OD.find(reads, net, getattr(self, "devices", []) or [])
                 res = OD.reservations(reads.get("leases", ""), devices=getattr(self, "devices", []) or [])
 
+                gw_mac = next((d.get("mac") for d in (getattr(self, "devices", []) or [])
+                               if d.get("ip") == self.gw and d.get("mac")), "")
+                impostors = OD.gateway_impostors(reads, self.gw or "", gw_mac)
+                state["gw_mac"], state["impostors"], state["reads"] = gw_mac, impostors, reads
+
                 def show():
-                    var.set(found["summary"] + (("   (could not read part of the router: " + err) if err else ""))
+                    head = ""
+                    if impostors:
+                        head = ("%d device(s) other than the router are answering for %s: %s. That is what takes "
+                                "the office down - a managed switch reset to its factory address is the usual "
+                                "one. Press 'Only the router may be %s'. "
+                                % (len(impostors), self.gw,
+                                   ", ".join("%s%s" % (i["mac"], " on port " + i["port"] if i["port"] else "")
+                                             for i in impostors[:4]), self.gw))
+                    var.set(head + found["summary"] + (("   (could not read part of the router: " + err)
+                                                       if err else ""))
                     tv.delete(*tv.get_children())
                     rows_by_iid.clear()
                     for r in res:
@@ -5869,7 +5900,13 @@ class App(tk.Tk):
 
             def work():
                 try:
-                    run_cli('/ip dhcp-server lease set [find where address="%s"] comment="%s"' % (r["ip"], safe))
+                    cl = self.router_client(ask=False)
+                    with cl:
+                        if r.get("id"):
+                            cl.cmd("/ip/dhcp-server/lease/set", _id=r["id"], comment=safe)
+                        else:
+                            cl.run_cli('/ip dhcp-server lease set [find where address="%s"] comment="%s"'
+                                       % (r["ip"], safe))
                     msg = "Renamed %s to '%s' on the router." % (r["ip"], safe)
                 except Exception as e:  # noqa: BLE001
                     msg = "Could not rename it: " + str(e)[:120]
@@ -5907,13 +5944,128 @@ class App(tk.Tk):
             self._router_job("Block any other DHCP server", cmd)
             note.set("Sent to the router. Re-run this screen in a minute to confirm.")
 
+        def lock_gateway():
+            gw_mac = state.get("gw_mac") or next((d.get("mac") for d in (getattr(self, "devices", []) or [])
+                                                  if d.get("ip") == self.gw and d.get("mac")), "")
+            if not (self.gw and gw_mac):
+                note.set("The router's own MAC address is not known yet - run a scan first.")
+                return
+            apply_text, _undo = OD.gateway_lock(self.gw, gw_mac, "bridge")
+            if not messagebox.askyesno(APP, "Only the router (%s) may answer for %s from now on?\n\nAnything "
+                                       "else claiming that address - a managed switch that fell back to its "
+                                       "factory 192.168.0.1, a spare router - is dropped at the bridge, so it "
+                                       "can no longer take the office down. Nothing else is affected, and no "
+                                       "device needs a reservation for this."
+                                       % (gw_mac, self.gw), parent=win):
+                return
+            self._router_job("Only the router may be " + self.gw, apply_text)
+            note.set("Sent to the router. Any switch sitting on %s must now be given an address of its own "
+                     "(its own web page), or it will have no management access." % self.gw)
+
+        def separate_pool():
+            import nd_dhcp as DH
+            reads = state.get("reads") or {}
+            try:
+                cl = self.router_client(ask=False)
+                with cl:
+                    pools = cl.cmd("/ip/pool/print")
+                    servers = cl.cmd("/ip/dhcp-server/print")
+            except Exception as e:  # noqa: BLE001
+                note.set("Could not read the router's pool: " + str(e)[:120])
+                return
+            leases = reads.get("leases") or []
+            u = DH.usage(pools, leases, servers)
+            # everything that must never be handed out: the router, this PC, and every fixed-category device
+            fixed = {self.gw, self.lip}
+            for d in (getattr(self, "devices", []) or []):
+                if d.get("ip") and d.get("category") in core.FIXED_MAC_CATS:
+                    fixed.add(d["ip"])
+            for ip in ((self.db or {}).get("nvr_map") or {}):
+                fixed.add(ip)
+            plan = DH.plan_separate(u, (self.net or "").strip() or "192.168.0.0/24", fixed)
+            if not plan:
+                note.set("The pool already keeps clear of every camera, recorder, switch and printer - nothing "
+                         "to change." if u else "No DHCP pool was found on the router.")
+                return
+            if not messagebox.askyesno(APP, "Move the address pool off your fixed devices?\n\nNow:  %s\nAfter: "
+                                       "%s  (%d addresses for phones and laptops)\n\n%d camera/switch/printer "
+                                       "address(es) are inside the pool today, which is why the router hands a "
+                                       "camera's address to a phone and two devices end up fighting over it:\n%s"
+                                       "\n\nPhones keep working - they renew into the new range within a few "
+                                       "minutes, or when they reconnect."
+                                       % (plan["old"], plan["ranges"], plan["total"], len(plan["clash"]),
+                                          ", ".join(plan["clash"][:10])), parent=win):
+                return
+            cmd = '/ip pool set [find name="%s"] ranges=%s' % (plan["pool"], plan["ranges"])
+            self._router_job("Keep fixed devices out of the DHCP pool", cmd)
+            note.set("Sent: the pool is now %s. Fixed addresses can no longer be handed to a phone."
+                     % plan["ranges"])
+
         ttk.Button(bar, text="Re-read the router", command=load).pack(side="left")
         ttk.Button(bar, text="Rename this fixed IP", command=rename).pack(side="left", padx=6)
         ttk.Button(bar, text="Remove this fixed IP", command=release).pack(side="left")
-        ttk.Button(bar, text="Block any other DHCP server", style="Big.TButton",
-                   command=block_rogue).pack(side="left", padx=10)
+        ttk.Button(bar, text="Block any other DHCP server", command=block_rogue).pack(side="left", padx=10)
+        ttk.Button(bar, text="Only the router may be the gateway", style="Big.TButton",
+                   command=lock_gateway).pack(side="left")
+        ttk.Button(bar, text="Keep fixed devices out of the pool", command=separate_pool).pack(side="left",
+                                                                                                padx=6)
         ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
         load()
+
+    def _cameras_missing_window(self):
+        """Name the cameras that are missing, instead of only counting them (Rakesh, 19 Dec: "six cameras are
+        off but can't find it - 43 cameras and 3 NVR/DVR should be running but only 40 live"). Everything
+        needed is already held in three places that were never put together: the recorders' channel maps, the
+        device history, and this scan."""
+        import nd_cammissing as CM
+        rows, counts = CM.missing(self.db or {}, getattr(self, "devices", []) or [])
+        win = tk.Toplevel(self)
+        win.title("Which cameras are missing?")
+        win.transient(self)
+        win.geometry("980x560")
+        f = ttk.Frame(win, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=CM.summary(rows, counts), foreground="#b42318" if rows else "#1f7a3d",
+                  wraplength=930, justify="left", font=("Segoe UI", 10, "bold")).pack(anchor="w", fill="x")
+        ttk.Label(f, text="Live now: %d camera(s) and %d recorder(s). Walk the list below - each row says "
+                          "where to look." % (counts["cameras_live"], counts["nvr_live"]),
+                  wraplength=930).pack(anchor="w", pady=(2, 8))
+        tv = make_tree(f, ("ip", "role", "nvr", "why"),
+                       ("Address", "Type", "On recorder", "Where it was / what it breaks"),
+                       (120, 95, 160, 470), first=("Name", 170), height=16, selectmode="browse")
+        for r in rows:
+            tv.insert("", "end", text=r["name"] or r["ip"],
+                      values=(r["ip"], "DVR / NVR" if r.get("role") == "nvr" else "Camera",
+                              ("%s ch %s" % (r["nvr"], r["chan"])) if r.get("nvr") else "-", r["why"]))
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(8, 0))
+        note = tk.StringVar(value="")
+        ttk.Label(f, textvariable=note, foreground="#b45309", wraplength=930).pack(anchor="w", pady=(6, 0))
+
+        def ping_all():
+            note.set("Knocking on each missing address...")
+
+            def work():
+                back = []
+                for r in rows:
+                    try:    # a camera that ignores ping still answers its web / video port
+                        if core.ping(r["ip"]) or any(core.tcp_open(r["ip"], p) for p in (80, 554, 34567, 8000)):
+                            back.append(r["ip"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                msg = ("%d of them answered a direct knock: %s - they are on the network but missed the scan; "
+                       "run a scan again." % (len(back), ", ".join(back[:8]))) if back else \
+                      ("None of the %d answered a direct knock - they are genuinely off (power, PoE port, or "
+                       "cable). Check the switch port each one was last seen on." % len(rows))
+                self.q.put(("call", lambda m=msg: note.set(m)))
+            threading.Thread(target=work, daemon=True, name="missing-ping").start()
+
+        ttk.Button(bar, text="Knock on each one now", style="Big.TButton", command=ping_all).pack(side="left")
+        ttk.Button(bar, text="Copy the list", command=lambda: (
+            self.clipboard_clear(),
+            self.clipboard_append("\n".join("%s  %s  %s" % (r["ip"], r["name"] or "-", r["why"]) for r in rows)),
+            note.set("Copied."))).pack(side="left", padx=8)
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
 
     def _camera_lock_apply(self, rows, progress=None):
         """Write each row's intended address INSIDE the camera (DHCP off), one at a time, in the order the plan

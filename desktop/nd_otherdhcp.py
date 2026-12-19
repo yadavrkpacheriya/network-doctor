@@ -16,12 +16,13 @@ Keeping it pure means the whole chain is tested against real RouterOS output ins
 import ipaddress
 import re
 
-# What to ask the router for. Read-only: nothing here changes a setting.
+# What to ask the router for, as API paths (no script permission needed, works on RouterOS 6 and 7) with the
+# equivalent terminal command as a fallback. Read-only: nothing here changes a setting.
 READS = (
-    ("arp", "/ip arp print detail without-paging"),
-    ("hosts", "/interface bridge host print detail without-paging"),
-    ("leases", "/ip dhcp-server lease print detail without-paging"),
-    ("neighbors", "/ip neighbor print detail without-paging"),
+    ("arp", "/ip/arp/print", "/ip arp print detail without-paging"),
+    ("hosts", "/interface/bridge/host/print", "/interface bridge host print detail without-paging"),
+    ("leases", "/ip/dhcp-server/lease/print", "/ip dhcp-server lease print detail without-paging"),
+    ("neighbors", "/ip/neighbor/print", "/ip neighbor print detail without-paging"),
 )
 
 _MAC = re.compile(r"((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})")
@@ -30,7 +31,14 @@ _FIELD = re.compile(r'([a-z-]+)=("[^"]*"|\S+)')
 
 
 def _entries(text):
-    """RouterOS 'print detail' output -> a list of {field: value}. Entries start at a numbered line."""
+    """RouterOS listings -> a list of {field: value}.
+
+    Takes either what the API hands back (already a list of dicts - this is the path the app uses, because the
+    API needs no script permission and no :execute, which is where the terminal route fails on RouterOS 6) or
+    the text of a 'print detail' command, for a router read by hand or pasted in."""
+    if isinstance(text, (list, tuple)):
+        return [{str(k): ("" if v is None else str(v)) for k, v in (e or {}).items()}
+                for e in text if isinstance(e, dict)]
     out, cur = [], None
     for raw in (text or "").splitlines():
         line = raw.strip()
@@ -118,6 +126,62 @@ def find(reads, office_net, devices=None):
     return {"foreign": foreign, "culprits": culprits, "ranges": ranges, "summary": summary}
 
 
+def gateway_impostors(reads, gw, gw_mac=""):
+    """Anything other than the router answering for the router's own address.
+
+    Rakesh, 19 Dec: "my manageable switches and routers are getting DHCP IP 0.1 and the MikroTik gets a conflict
+    - two hours wasted". A managed switch that is reset, or that fails to get a lease, falls back to its factory
+    address, and on TP-Link / Tenda gear that factory address IS 192.168.0.1 - the router's. Two devices then
+    answer for the gateway and the whole office drops in and out until one is unplugged.
+
+    Returns [{mac, port, where}] - every MAC seen holding the gateway address that is not the router's."""
+    want = (gw or "").strip()
+    mine = (gw_mac or "").strip().upper()
+    if not want:
+        return []
+    port = {}
+    for e in _entries(reads.get("hosts", "")):
+        mac = (e.get("mac-address", "") or "").upper()
+        if mac and e.get("on-interface"):
+            port.setdefault(mac, e["on-interface"])
+    out, seen = [], set()
+    for key in ("arp", "leases", "neighbors"):
+        for e in _entries(reads.get(key, "")):
+            if e.get("address", "") != want:
+                continue
+            mac = (e.get("mac-address", "") or "").upper()
+            if not mac or mac == mine or mac in seen:
+                continue
+            seen.add(mac)
+            out.append({"mac": mac, "port": port.get(mac, ""), "where": key})
+    return out
+
+
+def gateway_lock(gw, gw_mac, bridge="bridge"):
+    """RouterOS commands so ONLY the router may answer for the gateway address, and the undo for them.
+
+    This is the surgical version of gateway protection: it drops ARP that claims the gateway's address from any
+    MAC except the router's, on the bridge. Unlike turning the whole bridge to arp=reply-only, it needs no
+    reservations and cannot cut off a device that has none - it only silences whatever is pretending to be the
+    router. A switch that fell back to the factory 192.168.0.1 stops breaking the office the moment this is on;
+    give it an address of its own afterwards and it comes back as a normal device."""
+    if not gw or not gw_mac:
+        return "", ""
+    mac = gw_mac.strip().upper()
+    tag = "ND guard: only the router may be %s" % gw
+    clean = ':do {/interface bridge filter remove [find where comment="%s"]} on-error={}' % tag
+    apply_text = "\n".join([
+        "# Only the router may answer for %s. Anything else claiming it (a managed switch that fell back to its" % gw,
+        "# factory address, a spare router) is dropped at the bridge, so the office stops flapping.",
+        clean,
+        '/interface bridge filter add chain=forward mac-protocol=arp arp-src-address=%s '
+        'src-mac-address=!%s/FF:FF:FF:FF:FF:FF action=drop comment="%s"' % (gw, mac, tag),
+        '/interface bridge filter add chain=input mac-protocol=arp arp-src-address=%s '
+        'src-mac-address=!%s/FF:FF:FF:FF:FF:FF action=drop comment="%s"' % (gw, mac, tag),
+    ])
+    return apply_text, "\n".join(["# Undo: let any device answer for %s again" % gw, clean])
+
+
 def reservations(leases_text, office_net="", devices=None):
     """Every fixed (static) reservation the router holds: {ip, mac, name, comment, live_name, mismatch}.
 
@@ -136,7 +200,7 @@ def reservations(leases_text, office_net="", devices=None):
         if not ip:
             continue
         now = live.get(ip) or {}
-        out.append({"ip": ip, "mac": mac, "comment": e.get("comment", ""),
+        out.append({"ip": ip, "mac": mac, "comment": e.get("comment", ""), "id": e.get(".id", ""),
                     "live_name": now.get("name", ""), "live_mac": now.get("mac", ""),
                     "mismatch": bool(now.get("mac") and mac and now["mac"] != mac)})
     out.sort(key=lambda r: [int(x) for x in r["ip"].split(".")] if _IP.fullmatch(r["ip"]) else [999])

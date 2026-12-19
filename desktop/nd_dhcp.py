@@ -29,6 +29,8 @@ STALE_DAYS = 14         # an app-made reservation not seen for this long is rele
 
 def _ip(text):
     try:
+        if isinstance(text, int) and not isinstance(text, bool):
+            return int(ipaddress.IPv4Address(text))       # already an address as a number
         return int(ipaddress.IPv4Address(str(text).strip()))
     except Exception:  # noqa: BLE001
         return None
@@ -201,6 +203,66 @@ def plan_grow(u, net, avoid=(), step=STEP, min_free=MIN_FREE):
     if added <= 0:
         return dict(base, exhausted=True, total=size(cur), hosts=hi_host - lo_host + 1)
     return dict(base, ranges=fmt_ranges(new), added=added)
+
+
+def free_runs(net, taken):
+    """Every stretch of the subnet that holds none of `taken`, biggest first: [(lo_int, hi_int), ...]."""
+    try:
+        network = ipaddress.ip_network(str(net), strict=False)
+    except Exception:  # noqa: BLE001
+        return []
+    if network.version != 4 or network.prefixlen < 20 or network.prefixlen > 29:
+        return []
+    lo_host, hi_host = int(network.network_address) + 1, int(network.broadcast_address) - 1
+    bad = sorted({a for a in (_ip(x) for x in taken or ()) if a is not None and lo_host <= a <= hi_host})
+    runs, start = [], lo_host
+    for a in bad + [hi_host + 1]:
+        if a - 1 >= start:
+            runs.append((start, a - 1))
+        start = a + 1
+    runs.sort(key=lambda r: (-(r[1] - r[0] + 1), r[0]))
+    return runs
+
+
+def plan_separate(u, net, fixed_ips, want=None, min_want=30):
+    """Move the DHCP pool OFF the addresses that fixed devices use, so the router can never hand a camera's
+    address to a phone.
+
+    Rakesh, 19 Dec: 192.168.0.13 is a camera's address, and his phone (a rotating MAC, V2312) was given it by
+    the router - because the cameras' hand-typed addresses sit INSIDE the pool the router hands out. The router
+    only knows an address is taken when it issued the lease itself, so every hand-typed camera in the pool range
+    is an accident waiting to happen. That is the whole "cameras change IP at random" story, and no amount of
+    reservations or re-addressing fixes it while the ranges overlap.
+
+    u: usage() result (the live pool). net: the LAN as CIDR. fixed_ips: every address a fixed device holds
+    (cameras, recorders, switches, printers, the router, this PC). want: how many addresses the pool should
+    keep for phones/laptops (default: what is in use now plus headroom, at least min_want).
+
+    Returns None when the pool is already clear of every fixed address, else
+    {"ranges", "old", "pool", "id", "clash": [addresses it would stop handing out], "total"}."""
+    if not u:
+        return None
+    cur = parse_ranges(u.get("ranges"))
+    if not cur:
+        return None
+    fixed = sorted({a for a in (_ip(x) for x in fixed_ips or ()) if a is not None})
+    inside = [a for a in fixed if any(lo <= a <= hi for lo, hi in cur)]
+    if not inside:
+        return None                       # nothing of ours is in the pool: leave the router alone
+    need = want or max(min_want, int(u.get("used", 0)) - len(inside) + 10)
+    runs = free_runs(net, fixed)
+    picked, got = [], 0
+    for lo, hi in runs:
+        if got >= need:
+            break
+        take = min(hi - lo + 1, need - got)
+        picked.append((lo, lo + take - 1))
+        got += take
+    if not picked:
+        return None
+    picked.sort()
+    return {"pool": u.get("pool", ""), "id": u.get("id", ""), "old": u.get("ranges", ""),
+            "ranges": fmt_ranges(picked), "clash": [_s(a) for a in inside], "total": got}
 
 
 def describe(u):
