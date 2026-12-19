@@ -156,6 +156,8 @@ class HomeTab:
              lambda: self._tool("website")),
             ("Stop a second router / random MACs", "network guard: DHCP, DNS, private MACs",
              lambda: self._tool("guard")),
+            ("One IP range for everything", "find what gives out a second range; tidy the fixed IPs",
+             lambda: self.app._other_dhcp_window()),
             ("Give a device a fixed IP", "IP-MAC binding, applied on the router", lambda: self.app.show_tab("binding")),
             ("Watch the network live", "bandwidth now, router log, loops", lambda: self.app.show_tab("monitor")),
             ("Find the cause of a problem", "root cause from everything recorded", lambda: self.app.show_tab("rca")),
@@ -164,7 +166,7 @@ class HomeTab:
         ]
         sec_col = {s[0]: s[2] for s in nd_tabs.SECTIONS}
         page_sec = {p: s[0] for s in nd_tabs.SECTIONS for p, _ in s[4]}
-        tile_page = ["devices", "problems", "usage", "slow", "devices", "inventory", "t_website", "t_guard", "binding",
+        tile_page = ["devices", "problems", "usage", "slow", "devices", "inventory", "t_website", "t_guard", "binding", "binding",
                      "monitor", "rca", "t_speed", "setup"]
         for i, (title, sub, fn) in enumerate(actions):
             colr = sec_col.get(page_sec.get(tile_page[i] if i < len(tile_page) else "", ""), ACCENT)

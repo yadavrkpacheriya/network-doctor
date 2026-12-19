@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.79"
+VERSION = "9.80"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5777,6 +5777,143 @@ class App(tk.Tk):
                      "items": ["%s reached this PC from %s" % ("A device", ip) for ip in sorted(recent)[:6]]}]
         except Exception:  # noqa: BLE001 - never let this break a scan
             return []
+
+    def _other_dhcp_window(self):
+        """Find the device that is giving out a SECOND IP range, and tidy the router's fixed IPs (Rakesh,
+        19 Dec: his phone, set to DHCP on the office Wi-Fi, came up with 172.16.0.2/16 while the office is
+        192.168.0.0/24, and he asked which device is doing it and wanted every device back on one range).
+
+        Everything here is read from the router, because that is the only place it is visible: the foreign
+        address shows in its ARP table with the MAC behind it, and the bridge host table says which physical
+        port that MAC is on. The reservations list below shows every fixed IP, and marks the ones whose device
+        no longer matches - the state that swapped .13 and .14. Renaming or removing one is a single click."""
+        import nd_otherdhcp as OD
+        c = self.router_client(ask=True)
+        if c is None:
+            messagebox.showinfo(APP, "No router login is saved yet - add it in Setup, then run this again.")
+            return
+        win = tk.Toplevel(self)
+        win.title("One IP range for everything")
+        win.transient(self)
+        win.geometry("980x660")
+        f = ttk.Frame(win, padding=12)
+        f.pack(fill="both", expand=True)
+        var = tk.StringVar(value="Reading the router...")
+        ttk.Label(f, textvariable=var, foreground="#0f766e", wraplength=930, justify="left",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w", fill="x")
+        ttk.Label(f, text="Fixed IPs the router keeps (a red row means the device answering there is not the "
+                          "one the address is kept for):", wraplength=930).pack(anchor="w", pady=(10, 2))
+        tv = make_tree(f, ("ip", "mac", "now", "state"),
+                       ("Fixed IP", "Kept for (MAC)", "Answering there now", "State"),
+                       (110, 150, 230, 260), first=("Name on the router", 200), height=14,
+                       selectmode="browse")
+        tv.tag_configure("bad", background="#fdd8d8", foreground="#7a271a")
+        rows_by_iid = {}
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(8, 0))
+        note = tk.StringVar(value="")
+        ttk.Label(f, textvariable=note, foreground="#b45309", wraplength=930).pack(anchor="w", pady=(6, 0))
+
+        def run_cli(cmd):
+            cl = self.router_client(ask=False)
+            if cl is None:
+                raise RuntimeError("no router login")
+            with cl:
+                return cl.run_cli(cmd)
+
+        def load():
+            def work():
+                reads, err = {}, ""
+                for key, cmd in OD.READS:
+                    try:
+                        reads[key] = run_cli(cmd)
+                    except Exception as e:  # noqa: BLE001 - one unreadable listing must not stop the rest
+                        reads[key], err = "", str(e)[:120]
+                net = (self.net or "").strip() or ((self.lip or "") + "/24" if self.lip else "192.168.0.0/24")
+                found = OD.find(reads, net, getattr(self, "devices", []) or [])
+                res = OD.reservations(reads.get("leases", ""), devices=getattr(self, "devices", []) or [])
+
+                def show():
+                    var.set(found["summary"] + (("   (could not read part of the router: " + err) if err else ""))
+                    tv.delete(*tv.get_children())
+                    rows_by_iid.clear()
+                    for r in res:
+                        iid = tv.insert("", "end", text=r["comment"] or "-",
+                                        values=(r["ip"], r["mac"] or "-",
+                                                (r["live_name"] or "-") + ("  " + r["live_mac"]
+                                                                           if r["live_mac"] else ""),
+                                                "WRONG DEVICE - this address is kept for another MAC"
+                                                if r["mismatch"] else "ok"),
+                                        tags=("bad",) if r["mismatch"] else ())
+                        rows_by_iid[iid] = r
+                    note.set("%d fixed IP(s) on the router, %d of them now held by a different device."
+                             % (len(res), sum(1 for r in res if r["mismatch"])))
+                self.q.put(("call", show))
+            threading.Thread(target=work, daemon=True, name="other-dhcp").start()
+
+        def selected():
+            sel = tv.selection()
+            return rows_by_iid.get(sel[0]) if sel else None
+
+        def rename():
+            r = selected()
+            if not r:
+                note.set("Pick a row first.")
+                return
+            from tkinter import simpledialog
+            new = simpledialog.askstring(APP, "Name for the fixed IP %s on the router:" % r["ip"],
+                                         initialvalue=r["comment"] or r["live_name"] or "", parent=win)
+            if new is None:
+                return
+            safe = re.sub(r'[";\\\\]', "", new)[:40]
+
+            def work():
+                try:
+                    run_cli('/ip dhcp-server lease set [find where address="%s"] comment="%s"' % (r["ip"], safe))
+                    msg = "Renamed %s to '%s' on the router." % (r["ip"], safe)
+                except Exception as e:  # noqa: BLE001
+                    msg = "Could not rename it: " + str(e)[:120]
+                self.q.put(("call", lambda m=msg: (note.set(m), load())))
+            threading.Thread(target=work, daemon=True).start()
+
+        def release():
+            r = selected()
+            if not r:
+                note.set("Pick a row first.")
+                return
+            if not messagebox.askyesno(APP, "Remove the fixed IP %s (kept for %s) from the router?\n\nThe device "
+                                       "then gets an ordinary address from the office range. Do this for a "
+                                       "reservation that belongs to a device you no longer have, or one a "
+                                       "different device has taken over." % (r["ip"], r["mac"] or "?"),
+                                       parent=win):
+                return
+
+            def work():
+                try:
+                    run_cli('/ip dhcp-server lease remove [find where address="%s" and dynamic=no]' % r["ip"])
+                    msg = "Removed the fixed IP %s." % r["ip"]
+                except Exception as e:  # noqa: BLE001
+                    msg = "Could not remove it: " + str(e)[:120]
+                self.q.put(("call", lambda m=msg: (note.set(m), load())))
+            threading.Thread(target=work, daemon=True).start()
+
+        def block_rogue():
+            if not messagebox.askyesno(APP, "Stop any device other than the office router giving out IP "
+                                       "addresses?\n\nThe router drops DHCP answers coming from anything else "
+                                       "on the bridge. Devices already holding a wrong address get a correct "
+                                       "one at their next renewal (or restart them).", parent=win):
+                return
+            cmd = T.guard_commands({"dhcp": True}, [], self.lip, "bridge")[0]
+            self._router_job("Block any other DHCP server", cmd)
+            note.set("Sent to the router. Re-run this screen in a minute to confirm.")
+
+        ttk.Button(bar, text="Re-read the router", command=load).pack(side="left")
+        ttk.Button(bar, text="Rename this fixed IP", command=rename).pack(side="left", padx=6)
+        ttk.Button(bar, text="Remove this fixed IP", command=release).pack(side="left")
+        ttk.Button(bar, text="Block any other DHCP server", style="Big.TButton",
+                   command=block_rogue).pack(side="left", padx=10)
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
+        load()
 
     def _camera_lock_apply(self, rows, progress=None):
         """Write each row's intended address INSIDE the camera (DHCP off), one at a time, in the order the plan
