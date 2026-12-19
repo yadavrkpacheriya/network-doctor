@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.81"
+VERSION = "9.82"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -14999,6 +14999,7 @@ class App(tk.Tk):
                             addr = "http://%s:%d" % (pub, port)
                             self._settings()["remote_addr"] = addr      # phone adopts this as its remote hint
                             self._save_settings()
+                            self._rhint = None       # drop the 5-minute cache so the NEW address goes out now
                             try:
                                 if getattr(self, "share", None):
                                     self.share.remote_addr = addr       # so /api/hello hands the new address to phones

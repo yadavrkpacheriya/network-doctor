@@ -401,14 +401,51 @@ class TunnelPanel:
             self.app.q.put(("call", lambda: self._quick_started(q, url)))
         threading.Thread(target=work, daemon=True).start()
 
+    def _remember_addr(self, url):
+        """Save the tunnel's address as THIS PC's remote address, everywhere that matters.
+
+        Rakesh, 19 Dec - this is why "works on Wi-Fi, not outside" kept coming back. Starting the quick tunnel
+        only set the label on this screen: the address was never written to the settings, never handed to the
+        phone-link server, and never cleared from the 5-minute _remote_hint cache. So the PC did not know its
+        own public address, /api/state advertised nothing, the phone had nothing to adopt, and the address had
+        to be typed in by hand again after every restart - which is exactly when a quick tunnel changes it."""
+        url = (url or "").strip()
+        if not url:
+            return
+        try:
+            self.app._settings()["remote_addr"] = url
+            self.app._save_settings()
+        except Exception:  # noqa: BLE001
+            pass
+        self.app._rhint = None                      # drop the cached hint so the phone gets the NEW address
+        try:
+            if getattr(self.app, "share", None):
+                self.app.share.remote_addr = url    # /api/hello and /api/state hand it to the phone
+        except Exception:  # noqa: BLE001
+            pass
+
     def _quick_started(self, q, url):
         self.quick = q
         if url:
-            self.var_status.set(f"Running: {url}  (changes if the tunnel is restarted)")
+            self._remember_addr(url)
+            self.var_status.set(f"Running: {url}  (saved - the phone picks it up by itself on office Wi-Fi)")
             self.btn_stop.configure(state="normal")
         else:
-            self.var_status.set("Started, but no address was seen yet - press Copy address again shortly.")
+            self.var_status.set("Started, waiting for its address...")
             self.btn_stop.configure(state="normal")
+            # cloudflared sometimes prints the address a little after start: watch for it instead of leaving
+            # the PC without its own public address (and the phone with nothing to adopt).
+            def later(tries=0):
+                got = (self.quick.url if self.quick else "") or ""
+                if got:
+                    self._remember_addr(got)
+                    self.var_status.set(f"Running: {got}  (saved - the phone picks it up by itself on office "
+                                        "Wi-Fi)")
+                elif tries < 20 and self.quick and self.quick.running:
+                    self.app.after(3000, lambda: later(tries + 1))
+                else:
+                    self.var_status.set("Started, but no address was seen - press 'Start tunnel' again.")
+            self.app.after(3000, later)
         self.btn_start.configure(state="disabled" if q.running else "normal")
 
     def _quick_failed(self, msg):
@@ -416,9 +453,19 @@ class TunnelPanel:
         self.btn_start.configure(state="normal")
 
     def stop_quick(self):
+        was = (self.quick.url if self.quick else "") or ""
         if self.quick:
             self.quick.stop()
         self.quick = None
+        try:    # forget the dead address, so the phone is never handed one that answers nothing
+            if was and (self.app._settings().get("remote_addr") or "").strip() == was.strip():
+                self.app._settings()["remote_addr"] = ""
+                self.app._save_settings()
+                self.app._rhint = None
+                if getattr(self.app, "share", None):
+                    self.app.share.remote_addr = ""
+        except Exception:  # noqa: BLE001
+            pass
         self.var_status.set("Not running.")
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
