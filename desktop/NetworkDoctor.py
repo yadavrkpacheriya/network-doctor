@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.77"
+VERSION = "9.78"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -230,13 +230,37 @@ def _dpdp_assessments(reports):
     return out
 
 
+# The agent build that first folded Chrome's write-ahead log into the copied History DB. Before it, TODAY's
+# visits sit only in History-wal and the read returns nothing - which reads exactly like "the user didn't
+# browse", so an old agent must be named rather than letting the message blame the user (Rakesh, 19 Dec:
+# "browser history etc are still not getting").
+HIST_WAL_AGENT = (2, 9, 46)
+
+
+def _agent_too_old_for_history(me):
+    """('2.9.44', True) when this PC's agent predates the WAL fix; ('', False) when it is new enough/unknown."""
+    try:
+        ver = str((me or {}).get("agent") or (me or {}).get("version") or "").strip()
+        if not ver:
+            return "", False
+        return ver, tuple(int(x) for x in (ver.split(".") + ["0", "0"])[:3]) < HIST_WAL_AGENT
+    except Exception:  # noqa: BLE001 - an odd version string must never break the page
+        return "", False
+
+
 def _hist_blank_msg(me):
     """Why a PC's browser history is blank, from the agent's own diagnostic (agent 2.9.44+). Turns a bare 'nothing
     here' into a concrete cause so a fleet-wide blank is debuggable (Rakesh, 17 Dec)."""
     d = (me or {}).get("hist_diag") or {}
+    ver, old = _agent_too_old_for_history(me)
+    too_old = ("This PC's agent is %s. Today's browsing lives in Chrome's write-ahead log, which only agent "
+               "%s+ folds in - until this PC updates, its history reads as empty however much the user browses. "
+               "Right-click the PC > Update agent (or Fixer AI > Fix everything + update agents)."
+               % (ver, ".".join(str(x) for x in HIST_WAL_AGENT)))
     if not d:
-        return ("No browsing history yet - update this PC's agent to 2.9.44+ (right-click the PC > Update agent), "
-                "then it reports Chrome/Edge history on the next cycle.")
+        return too_old if old else (
+            "No browsing history yet - update this PC's agent to 2.9.44+ (right-click the PC > Update agent), "
+            "then it reports Chrome/Edge history on the next cycle.")
     prof, copied, rows, fail = (d.get("profiles", 0), d.get("copied", 0), d.get("rows", 0), d.get("copyfail", 0))
     if prof == 0:
         return "No Chrome/Edge/Brave profile found on this PC (no supported browser installed, or no one signed in yet)."
@@ -244,6 +268,10 @@ def _hist_blank_msg(me):
         return ("Found %d browser profile(s) but couldn't read the History file (browser had it locked). It retries "
                 "every cycle - this usually clears on its own." % prof)
     if rows == 0:
+        # The honest answer first: an agent older than the WAL fix ALWAYS reads 0 rows for recent browsing, so
+        # saying "nobody browsed" here would be wrong and has wasted days (Rakesh, 19 Dec).
+        if old:
+            return "Found %d profile(s) and read the History DB, but 0 visits came back. %s" % (prof, too_old)
         return ("Found %d profile(s) and read the History DB, but no visits in the last 7 days. If the user browses "
                 "in a different browser or in private/incognito, it won't appear." % prof)
     return "No browsing history in the window yet - it fills in on the next agent cycle."
@@ -5680,6 +5708,35 @@ class App(tk.Tk):
                   "address inside the camera itself. Use 'Restart & fix camera IPs' for the restart -> fixed-IP "
                   "-> bind flow.")
 
+    def _ip_watch(self):
+        """After every scan: has any camera / recorder wandered to a different address by itself? (Rakesh, 19 Dec:
+        "it is random IP change so I am not sure which will change and how many days - today one NVR .13 changed
+        to .11 automatically".) The watchdog follows each camera by its most durable handle, not by MAC - these
+        boards invent a new MAC on most boots - and says which recorder channel the move has blinded. Returns the
+        scan-issue rows; it also logs one alert per move and remembers the moves so 'Stop cameras changing their
+        IP' can offer to put each one back."""
+        import nd_ipwatch as IPW
+        try:
+            nvr_map = (self.db or {}).get("nvr_map") or {}
+            expect, events = IPW.check((self.db or {}).get(IPW.STORE) or {}, self.devices, nvr_map)
+            self.db[IPW.STORE] = expect
+            self._ip_moves = {e["new_ip"]: e["old_ip"] for e in events
+                              if e["kind"] == "moved" and e.get("new_ip")}
+            for line in IPW.alert_lines(events):
+                try:
+                    self.alert_log.add("warning", line, source="IP watchdog", lip=self.lip, gw=self.gw)
+                except Exception:  # noqa: BLE001
+                    pass
+            if events:
+                self.alert_log.save()
+            try:
+                core.save_db(self.db)
+            except Exception:  # noqa: BLE001
+                pass
+            return IPW.issues(events)
+        except Exception:  # noqa: BLE001 - the watchdog must never break a scan
+            return []
+
     def _camera_lock_ips(self):
         """Stop cameras wandering to a different IP - the thing that breaks an NVR / DVR channel (Rakesh, 19 Dec).
 
@@ -5691,28 +5748,35 @@ class App(tk.Tk):
         time, verified before the next, and anything without a working login is simply listed for you."""
         import nd_camlock as CLK
         import nd_dvrip as DV
-        rows = CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {})
+        moves = getattr(self, "_ip_moves", None) or {}
+        rows = CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {}, restore=moves)
         if not rows:
             messagebox.showinfo(APP, "No camera or recorder is online right now - run a scan first.")
             return
+        back = [r for r in rows if r["target"] != r["ip"]]
         win = tk.Toplevel(self)
         win.title("Stop cameras changing their IP")
         win.transient(self)
         fr = ttk.Frame(win, padding=12)
         fr.pack(fill="both", expand=True)
         ttk.Label(fr, text=CLK.summary(rows), foreground="#0f766e", wraplength=720).pack(anchor="w")
-        ttk.Label(fr, text="Each camera KEEPS the address it has now - it is just written inside the camera so "
-                           "the router can never move it again. A camera may restart for a few seconds.",
+        ttk.Label(fr, text=("Each camera KEEPS the address it has now - it is just written inside the camera so "
+                            "the router can never move it again. A camera may restart for a few seconds."
+                            + ("   %d camera(s) that wandered off since the last scan are at the top and will be "
+                               "PUT BACK to the address their recorder expects." % len(back) if back else "")),
                   wraplength=720).pack(anchor="w", pady=(2, 8))
-        tv = make_tree(fr, ("ip", "role", "mac", "why", "state"),
-                       ("IP (kept)", "Type", "MAC", "Why its IP moves", "Result"),
-                       (110, 90, 140, 420, 190), first=("Camera", 190), height=16,
+        tv = make_tree(fr, ("ip", "target", "role", "mac", "why", "state"),
+                       ("Answering on", "Will be fixed to", "Type", "MAC", "Why its IP moves", "Result"),
+                       (110, 110, 90, 140, 380, 190), first=("Camera", 180), height=16,
                        selectmode="extended")
         iids = {}
         for r in rows:
             iids[r["ip"]] = tv.insert("", "end", text=r["name"],
-                                      values=(r["ip"], "DVR / NVR" if r["role"] == "nvr" else "Camera",
-                                              r["mac"], r["why"], "waiting"))
+                                      values=(r["ip"], r["target"],
+                                              "DVR / NVR" if r["role"] == "nvr" else "Camera",
+                                              r["mac"], r["why"], "waiting"),
+                                      tags=("move",) if r["target"] != r["ip"] else ())
+        tv.tag_configure("move", background="#fdecb8")
         bar = ttk.Frame(fr)
         bar.pack(fill="x", pady=(8, 0))
         status = tk.StringVar(value="")
@@ -5724,19 +5788,26 @@ class App(tk.Tk):
             if not want:
                 status.set("Select the cameras you want to lock first, or use 'Lock all'.")
                 return
-            if not messagebox.askyesno(APP, "Write the address inside %d camera(s) now?\n\nNothing changes "
-                                       "address - each one keeps the IP it has today, so the NVR / DVR channels "
-                                       "keep working. A camera may restart for a few seconds.\n\nIt is done one "
-                                       "at a time and each one is checked before the next." % len(want),
+            n_back = sum(1 for r in want if r["target"] != r["ip"])
+            if not messagebox.askyesno(APP, "Write the address inside %d camera(s) now?\n\n%sA camera may restart "
+                                       "for a few seconds.\n\nIt is done one at a time and each one is checked "
+                                       "before the next."
+                                       % (len(want),
+                                          ("%d of them wandered off and will be PUT BACK to the address their "
+                                           "recorder expects; the rest keep the IP they have today, so the NVR / "
+                                           "DVR channels keep working.\n\n" % n_back) if n_back else
+                                          "Nothing changes address - each one keeps the IP it has today, so the "
+                                          "NVR / DVR channels keep working.\n\n"),
                                        parent=win):
                 return
             for b in btn.values():
                 b.configure(state="disabled")
 
             def work():
+                import nd_ipwatch as IPW
                 ok = failed = 0
                 for r in want:
-                    ip = r["ip"]
+                    ip, target = r["ip"], r["target"]
                     self.q.put(("call", lambda i=ip: tv.set(iids[i], "state", "working...")))
                     cred = self._xmeye_cred(ip)
                     if not cred:
@@ -5744,24 +5815,37 @@ class App(tk.Tk):
                         failed += 1
                     else:
                         try:
-                            DV.set_static_ip(ip, cred[0], cred[1], ip, gw=self.gw or "")
+                            DV.set_static_ip(ip, cred[0], cred[1], target, gw=self.gw or "")
                             time.sleep(2)
-                            msg = "locked to %s" % ip if DV.reachable(ip) else \
-                                  "locked to %s (still restarting - re-check in a minute)" % ip
+                            moved = target != ip
+                            # after a move the camera answers on the NEW address, so check that one
+                            alive = DV.reachable(target)
+                            msg = ("put back to %s" if moved else "locked to %s") % target
+                            if not alive:
+                                msg += " (still restarting - re-check in a minute)"
+                            try:    # remember it as deliberate, so a later move is reported as a real fault
+                                self.db[IPW.STORE] = IPW.mark_locked((self.db or {}).get(IPW.STORE) or {}, target)
+                            except Exception:  # noqa: BLE001
+                                pass
                             ok += 1
                         except Exception as e:  # noqa: BLE001 - one camera must never stop the run
                             msg = "could not set it: " + str(e)[:80]
                             failed += 1
                     self.q.put(("call", lambda i=ip, m=msg: tv.set(iids[i], "state", m)))
                     self.q.put(("call", lambda a=ok, f=failed: status.set(
-                        "%d locked, %d could not be done..." % (a, f))))
+                        "%d done, %d could not be done..." % (a, f))))
 
                 def done():
                     for b in btn.values():
                         b.configure(state="normal")
+                    try:
+                        core.save_db(self.db)
+                    except Exception:  # noqa: BLE001
+                        pass
                     status.set("Done: %d camera(s) now hold their IP inside themselves, %d could not be done "
                                "(usually no saved login for that brand - add it in Setup > Camera/NVR/DVR "
-                               "logins, or use 'Edit IP / reboot (direct)' for that one)." % (ok, failed))
+                               "logins, or use 'Edit IP / reboot (direct)' for that one). Run a scan to confirm."
+                               % (ok, failed))
                 self.q.put(("call", done))
             threading.Thread(target=work, daemon=True, name="camera-lock").start()
 
@@ -9303,6 +9387,7 @@ class App(tk.Tk):
         T.apply_tags(self.devices, self.db, self.mon.neighbors_copy() if self.mon else {})
         self._usage_devices()
         self.issues = self.issues + T.binding_issues(self.devices, self.db) + T.report_issues(self.db) + T.mac_health_issues(self.devices, T.tags_of(self.db))
+        self.issues = self.issues + self._ip_watch()
         self._new_devices(self.raw["meta"].get("new_macs") or [])
         self._missing_devices(self.raw["meta"].get("missing_macs") or [])
         try:

@@ -40,6 +40,9 @@ nd_outage.py
 nd_configbak.py
 nd_camline.py
 nd_camlock.py
+nd_ipwatch.py
+nd_remotecheck.py
+nd_tagrestore.py
 nd_xlsx.py
 nd_dpdp.py
 nd_dpdp_compliance.py

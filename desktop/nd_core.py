@@ -1337,7 +1337,8 @@ def load_db():
     db.setdefault("scans", 0)
     # Fresh install / wiped DB: bring the tags back from the shared mirror so cameras/NVR/DVR keep their names
     # without re-tagging (Rakesh, 17 Dec). Only fills what's missing locally.
-    if not any(isinstance(d, dict) and (d.get("tag") or d.get("name")) for d in db.get("devices", {}).values()):
+    if not (db.get("tags") or db.get("labels")) or not any(
+            isinstance(d, dict) and (d.get("tag") or d.get("name")) for d in db.get("devices", {}).values()):
         db = _restore_tags_from_mirror(db)
     return db
 
@@ -1360,17 +1361,37 @@ def _tag_mirror_path():
     return os.path.join(TAG_MIRROR_DIR, "device-tags.json") if TAG_MIRROR_DIR else ""
 
 
+# What a user actually types on a device and must never have to type twice. Kept here (not imported from
+# nd_tools) so nd_core has no dependency on it.
+MIRRORED_TAG_FIELDS = ("name", "dept", "location", "kind", "owner", "notes", "parent", "router_port",
+                       "switch_port", "serial", "purchase_date", "warranty_until", "watch", "priority",
+                       "machine_id", "tag", "user")
+
+
 def _write_tag_mirror(db):
-    """Save ONLY the durable identity of each device - its tag/label and name - to the shared folder, so a fresh
-    install can bring them back. Never raises; a missing/offline share just skips the mirror."""
+    """Save ONLY the durable identity of each device - everything the user typed about it - to the shared folder,
+    so a fresh install can bring them back. Never raises; a missing/offline share just skips the mirror.
+
+    Rakesh, 19 Dec ("get all cameras and PC tagged names again"): this used to read db["devices"], which holds
+    the SCAN's per-MAC history - the user's tags live in db["tags"] (nd_tools.set_tag writes there). So the
+    mirror saved almost nothing and a reinstall still lost every name, department and type. It now mirrors the
+    real tag store, and still carries the old devices-shaped entries for anything written by an older build."""
     p = _tag_mirror_path()
     if not p:
         return
     try:
-        slim = {"labels": db.get("labels", {}),
-                "tags": {mac: {k: d.get(k) for k in ("tag", "name", "kind", "dept", "owner", "user") if d.get(k)}
-                         for mac, d in (db.get("devices", {}) or {}).items()
-                         if isinstance(d, dict) and (d.get("tag") or d.get("name"))}}
+        tags = {}
+        for mac, t in (db.get("devices", {}) or {}).items():      # older builds wrote here
+            if isinstance(t, dict):
+                kept = {k: t[k] for k in MIRRORED_TAG_FIELDS if t.get(k)}
+                if kept:
+                    tags[mac] = kept
+        for mac, t in (db.get("tags", {}) or {}).items():         # the real tag store wins
+            if isinstance(t, dict):
+                kept = {k: t[k] for k in MIRRORED_TAG_FIELDS if t.get(k)}
+                if kept:
+                    tags.setdefault(mac, {}).update(kept)
+        slim = {"labels": db.get("labels", {}), "tags": tags}
         os.makedirs(TAG_MIRROR_DIR, exist_ok=True)
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -1378,6 +1399,28 @@ def _write_tag_mirror(db):
         os.replace(tmp, p)
     except Exception:  # noqa: BLE001 - the share may be offline; tags still save locally
         pass
+
+
+def merge_tags(db, slim, overwrite=False):
+    """Fold a saved {labels, tags} set (the shared mirror, or one read out of a backup) back into the db. Tags
+    land in db["tags"], which is what the device list actually reads, and in db["labels"], which is what names a
+    device during a scan. Gap-filling by default: a tag already set locally wins. Returns the db."""
+    for mac, name in (slim.get("labels", {}) or {}).items():
+        if not name:
+            continue
+        if overwrite or not db.setdefault("labels", {}).get(mac):
+            db.setdefault("labels", {})[mac] = name
+    tags = db.setdefault("tags", {})
+    for mac, t in (slim.get("tags", {}) or {}).items():
+        if not isinstance(t, dict):
+            continue
+        cur = tags.setdefault(mac, {})
+        for key, val in t.items():
+            if val and (overwrite or not cur.get(key)):
+                cur[key] = val
+        if cur.get("name") and (overwrite or not db.setdefault("labels", {}).get(mac)):
+            db.setdefault("labels", {})[mac] = cur["name"]
+    return db
 
 
 def _restore_tags_from_mirror(db):
@@ -1389,14 +1432,7 @@ def _restore_tags_from_mirror(db):
     try:
         with open(p, encoding="utf-8") as f:
             slim = json.load(f)
-        for k, v in (slim.get("labels", {}) or {}).items():
-            db.setdefault("labels", {}).setdefault(k, v)
-        devs = db.setdefault("devices", {})
-        for mac, t in (slim.get("tags", {}) or {}).items():
-            d = devs.setdefault(mac, {})
-            for key, val in (t or {}).items():
-                if val and not d.get(key):
-                    d[key] = val
+        db.update(merge_tags(db, slim))
     except Exception:  # noqa: BLE001
         pass
     return db

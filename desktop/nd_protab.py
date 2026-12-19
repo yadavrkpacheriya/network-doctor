@@ -269,6 +269,8 @@ class TunnelPanel:
         self.btn_stop = ttk.Button(bar, text="Stop tunnel", command=self.stop_quick, state="disabled")
         self.btn_stop.pack(side="left", padx=4)
         ttk.Button(bar, text="Copy address", command=self.copy_addr).pack(side="left")
+        ttk.Button(bar, text="Why can't my phone connect from outside?", style="Big.TButton",
+                   command=self.check_outside).pack(side="left", padx=8)
         self.var_status = tk.StringVar(value="Not running.")
         ttk.Label(bar, textvariable=self.var_status, foreground="#344054").pack(side="left", padx=10)
 
@@ -311,6 +313,61 @@ class TunnelPanel:
         self.app.clipboard_append(addr if addr.startswith("http") else f"https://{addr}")
         messagebox.showinfo("Network Doctor", f"Copied: {addr}\n\nPaste it in the phone app under 'Reach this PC "
                                                "from outside'.")
+
+    def check_outside(self):
+        """Say exactly WHICH step is stopping the phone from connecting over mobile data (Rakesh, 19 Dec: "mobile
+        connection outside of office is still not working"). Four things must all be true and the phone shows the
+        same "cannot connect" for every one of them, so the PC checks each itself - including the one nothing on
+        the phone can ever reveal: an empty user list, which makes the server refuse every outside connection.
+        The last step is a real end-to-end test: this PC asks its own PUBLIC address for /api/hello, so the
+        request goes out to Cloudflare and back in exactly as the phone's would."""
+        import nd_remotecheck as RC
+        app = self.app
+        addr = (self.quick.url if self.quick and self.quick.url else "") or \
+            (app._settings().get("remote_addr") or "") or app._settings().get("tunnel", {}).get("hostname", "")
+        running = bool((self.quick and self.quick.running) or app._settings().get("tunnel", {}).get("hostname"))
+        try:
+            users = sum(1 for u in (app.share.auth.users() or {}).values() if not u.get("disabled"))
+        except Exception:  # noqa: BLE001 - no auth store yet means nobody can sign in
+            users = 0
+        win = tk.Toplevel(app)
+        win.title("Why can't my phone connect from outside?")
+        win.transient(app)
+        f = ttk.Frame(win, padding=14)
+        f.pack(fill="both", expand=True)
+        var = tk.StringVar(value="Checking - the last step really calls the public address, give it a moment...")
+        ttk.Label(f, textvariable=var, foreground="#0f766e", wraplength=760, justify="left").pack(anchor="w")
+        box = tk.Text(f, width=104, height=18, wrap="word", relief="flat", background="#f8fafc")
+        box.pack(fill="both", expand=True, pady=(8, 0))
+        box.tag_configure("ok", foreground="#1f7a3d")
+        box.tag_configure("fail", foreground="#b42318")
+        box.tag_configure("warn", foreground="#b45309")
+        box.tag_configure("mute", foreground="#667085")
+
+        def work():
+            def fetch(url):
+                import urllib.request
+                with urllib.request.urlopen(url, timeout=20) as r:          # noqa: S310 - our own address
+                    return r.read(4000).decode("utf-8", "replace")
+            rows, verdict = RC.check(pro=bool(getattr(core, "IS_PRO", False)), users=users,
+                                     remote_on=bool(app._settings().get("remote_enabled")),
+                                     remote_addr=addr, tunnel_running=running, fetch=fetch)
+
+            def show():
+                var.set(verdict)
+                box.configure(state="normal")
+                box.delete("1.0", "end")
+                for r in rows:
+                    mark = {"ok": "OK   ", "fail": "NO   ", "warn": "!    "}[r["state"]]
+                    box.insert("end", mark + r["what"] + "\n", r["state"])
+                    box.insert("end", "       " + r["detail"] + "\n", "mute")
+                    if r["fix"]:
+                        box.insert("end", "       Fix: " + r["fix"] + "\n", r["state"])
+                    box.insert("end", "\n")
+                box.configure(state="disabled")
+            app.q.put(("call", show))
+        threading.Thread(target=work, daemon=True, name="remote-check").start()
+        ttk.Button(f, text="Close", command=win.destroy).pack(anchor="e", pady=(8, 0))
 
     def start_quick(self):
         if self.quick and self.quick.running:

@@ -62,13 +62,18 @@ RISK_WHY = {
 }
 
 
-def plan(devices, nvr_map=None, only_online=True):
+def plan(devices, nvr_map=None, only_online=True, restore=None):
     """Which cameras / recorders to give a fixed IP INSIDE the device, most important first.
 
-    Returns rows: {"ip", "name", "mac", "risk", "why", "on_nvr", "role", "order"}. A recorder comes first (every
-    channel points at it), then a camera that an NVR records (its channel breaks the moment it moves), then the
-    rest; within each band the ones whose MAC cannot be reserved come first, then by IP."""
+    Returns rows: {"ip", "target", "name", "mac", "risk", "why", "on_nvr", "role", "order"}. "target" is the
+    address to write into the device - normally the one it already holds, so nothing on the network moves. A
+    recorder comes first (every channel points at it), then a camera that an NVR records (its channel breaks the
+    moment it moves), then the rest; within each band the ones whose MAC cannot be reserved come first, then by IP.
+
+    `restore`: {address it wandered to: address it should hold} from the IP watchdog (nd_ipwatch). Those rows
+    come first of all and are written back to the address their recorder channel still points at."""
     nvr_map = nvr_map or {}
+    restore = restore or {}
     channel_ips = {c.get("ip") for rec in nvr_map.values() for c in (rec.get("channels") or []) if c.get("ip")}
     dupes = duplicate_macs(devices)
     rows = []
@@ -83,10 +88,15 @@ def plan(devices, nvr_map=None, only_online=True):
         mac = (d.get("mac") or "").strip().upper()
         risk = "duplicate" if mac and mac in dupes else mac_risk(mac)
         role = core.cctv_role(d)
-        on_nvr = ip in channel_ips
-        band = 0 if (role == "nvr" or ip in nvr_map) else (1 if on_nvr else 2)
-        rows.append({"ip": ip, "name": d.get("name") or ip, "mac": mac or "-", "risk": risk,
-                     "why": RISK_WHY.get(risk, RISK_WHY[""]), "on_nvr": on_nvr, "role": role or "camera",
+        target = restore.get(ip) or ip
+        on_nvr = (target in channel_ips) or (ip in channel_ips)
+        band = 0 if target != ip else (1 if (role == "nvr" or ip in nvr_map) else (2 if on_nvr else 3))
+        why = RISK_WHY.get(risk, RISK_WHY[""])
+        if target != ip:
+            why = ("moved here from %s by itself - it will be put back to %s, which is where its recorder "
+                   "channel still points" % (target, target))
+        rows.append({"ip": ip, "target": target, "name": d.get("name") or ip, "mac": mac or "-", "risk": risk,
+                     "why": why, "on_nvr": on_nvr, "role": role or "camera",
                      "order": (band, 0 if risk else 1, core.ip_key(ip))})
     rows.sort(key=lambda r: r["order"])
     return rows

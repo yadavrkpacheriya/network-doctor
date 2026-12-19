@@ -425,6 +425,8 @@ class MapTab:
         ttk.Checkbutton(top, text="Only problem paths", variable=self.var_bad, command=self.redraw).pack(side="left", padx=10)
         ttk.Button(top, text="Refresh", command=self.redraw).pack(side="left")
         ttk.Button(top, text="Import tags (CSV)", command=self.import_csv).pack(side="right")
+        ttk.Button(top, text="Restore names from a backup", command=self.restore_from_backup).pack(side="right",
+                                                                                                   padx=6)
         ttk.Button(top, text="Export tags (CSV)", command=self.export_csv).pack(side="right", padx=6)
         ttk.Label(top, text="Red = problem   Orange = warning   Grey = offline   Double-click = fold / unfold",
                   foreground="#667085").pack(side="right", padx=10)
@@ -723,6 +725,39 @@ class MapTab:
         core.save_db(self.app.db)
         self.app.after_tags_changed()
         messagebox.showinfo(APP, f"{n} device tag(s) imported" + (f", {skipped} row(s) without a valid MAC skipped." if skipped else "."))
+
+    def restore_from_backup(self):
+        """Bring every camera / PC name, department and type back out of a backup zip or folder (Rakesh, 19 Dec:
+        "read backup file and get all cameras and PC tagged names again"). It reads whichever of the known shapes
+        the backup happens to carry - the shared tag mirror, the whole database, an exported tag sheet, or the
+        saved last scan - shows what it found, and only fills in what this PC is missing."""
+        import nd_tagrestore as TR
+        p = filedialog.askopenfilename(title="Pick the backup (.zip) - or Cancel to pick a folder",
+                                       filetypes=[("Backup", "*.zip"), ("All files", "*.*")])
+        if not p:
+            p = filedialog.askdirectory(title="Pick the backup folder")
+        if not p:
+            return
+        try:
+            found, notes = TR.read_backup(p)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror(APP, "Could not read that backup: %s" % e)
+            return
+        if not found.get("tags"):
+            messagebox.showinfo(APP, "No device names or tags were found in that backup.\n\nIt should contain "
+                                     "one of: device-tags.json, devices_db.json, an exported tag sheet (CSV), or "
+                                     "last_scan.json.")
+            return
+        if not messagebox.askyesno(APP, "%s\n\nFound in:\n%s\n\nBring them back? Anything you have named on this "
+                                   "PC already is kept as it is." % (TR.summary(found, self.app.db),
+                                                                     "\n".join(notes[:8]) or p)):
+            return
+        core.merge_tags(self.app.db, found)
+        core.save_db(self.app.db)
+        self.app.after_tags_changed()
+        messagebox.showinfo(APP, "Done - %d device(s) read from the backup. Names, departments and types are "
+                                 "back; they are also copied to the shared folder so the next reinstall keeps "
+                                 "them." % len(found["tags"]))
 
 
 # ==========================================================================
