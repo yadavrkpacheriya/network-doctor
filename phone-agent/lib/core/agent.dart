@@ -129,7 +129,7 @@ class Agent {
     await settings.save();
     // distanceFilter does the first, cheapest filter in the OS itself; worthSending() does the rest.
     final opts = AndroidSettings(
-      accuracy: LocationAccuracy.balanced,
+      accuracy: LocationAccuracy.medium,
       distanceFilter: 100,
       intervalDuration: const Duration(minutes: 2),
       foregroundNotificationConfig: const ForegroundNotificationConfig(
