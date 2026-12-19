@@ -665,7 +665,7 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
         ('Block sites', () => PcToolsTab(s: s, only: const ['sites'])),
       ]),
       PcSection('Fix & Commands', Icons.build, sectionColors[6], [
-        ('Fixer AI / self-heal', () => FixerScreen(pc: _pc, embedded: true)),
+        ('Fixer AI / self-heal', () => FixerScreen(pc: widget.pc, embedded: true)),
         ('Router commands', () => PcToolsTab(s: s, only: const ['router'])),
         ('Command library', () => PcToolsTab(s: s, only: const ['library'])),
       ]),
