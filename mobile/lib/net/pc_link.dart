@@ -462,6 +462,19 @@ class PcLink {
     if (r.statusCode != 200) _raiseHttp(r, pc.name);
   }
 
+  /// Fetch the newest phone screen check (JPEG bytes), or null if there is none / not allowed.
+  static Future<List<int>?> fetchPhoneShot(PairedPc pc, String dev) async {
+    try {
+      final r = await _withFallback(
+          (base) => http.get(base, headers: _h(pc)),
+          pc,
+          '/api/phone-shot?dev=${Uri.encodeQueryComponent(dev)}',
+          'load the screen check');
+      if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) return r.bodyBytes;
+    } catch (_) {}
+    return null;
+  }
+
   /// Sign in a user on the PC (Pro). Fills pc.user / userToken / role on success.
   static Future<void> login(PairedPc pc, String user, String password) async {
     final r = await _send(

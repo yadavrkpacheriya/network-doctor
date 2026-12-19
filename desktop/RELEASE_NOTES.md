@@ -1,3 +1,13 @@
+## Network Doctor 9.86
+
+#### agent version 2.9.47   ·   mobile 1.99.0   ·   phone agent 1.3.0
+
+**Screen check for managed / children's phones (one-time approval).**
+- The phone agent can take a screenshot every few minutes after the phone allows it **once** - the child is never asked again (until the phone restarts, when a single notification asks once more). Android always shows a recording dot while it is on; that cannot be hidden without full device enrolment.
+- Turn it on per phone in the admin app: **Phones -> Parental controls -> Screen check**, and set how often (5-60 min).
+- View the latest screen from each phone's card: **Phones -> Screen check**. Only the newest few are kept; nothing piles up on the phone or the PC.
+- Still metadata-only everywhere else: no message text, no WhatsApp/Instagram chats, no call recording.
+
 ## Network Doctor 9.85
 
 #### agent version 2.9.47   ·   mobile 1.98.0   ·   phone agent 1.2.0

@@ -152,6 +152,22 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         const SizedBox(height: 8),
+        if ((_agent?.needsScreenConsent ?? false))
+          Card(
+            color: const Color(0xFFFFF4E5),
+            child: ListTile(
+              leading: const Icon(Icons.screenshot_monitor, color: Colors.orange),
+              title: const Text('Screen check needs one tap'),
+              subtitle: const Text('The office asked for periodic screen checks on this phone. Tap to allow '
+                  'it once - you will not be asked again (until the phone restarts).'),
+              trailing: FilledButton(
+                  onPressed: () async {
+                    await _agent?.enableScreenCheck();
+                    setState(() {});
+                  },
+                  child: const Text('Allow')),
+            ),
+          ),
         Row(children: [
           Expanded(
             child: FilledButton.icon(

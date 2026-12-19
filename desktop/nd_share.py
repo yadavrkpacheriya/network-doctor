@@ -75,9 +75,11 @@ class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
     def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None,
-                 agent_fn=None, want_fn=None, rd=None):
+                 agent_fn=None, want_fn=None, rd=None, shot_fn=None, shot_latest_fn=None):
         self.agent_fn = agent_fn        # (name, offset, replace, body) -> (status, answer); None = not offered
         self.want_fn = want_fn          # (pc, what) -> token-or-None; queued agent jobs over the LAN port
+        self.shot_fn = shot_fn          # (dev, jpeg_bytes) -> None; saves a phone screen check into the reports folder
+        self.shot_latest_fn = shot_latest_fn  # (dev) -> absolute path of the newest shot, or None
         self.rd = rd                    # nd_remotedesktop.RemoteDesktop; None = remote desktop not offered
         self.app_name, self.version = app_name, version
         self.snapshot_fn, self.command_fn = snapshot_fn, command_fn
@@ -288,6 +290,10 @@ class ShareServer:
                 return self._phone_policy_get(h)
             if path == "/api/phone-policy" and method == "POST":
                 return self._phone_policy_set(h, client)
+            if path == "/api/phone-shot" and method == "POST":
+                return self._phone_shot_post(h, client)
+            if path == "/api/phone-shot" and method == "GET":
+                return self._phone_shot_get(h)
             if path == "/api/agent-dist" and method == "GET":
                 return self._agent_dist(h, client)
             if path == "/api/agent-want" and method == "GET":
@@ -479,6 +485,61 @@ class ShareServer:
         self.store.setdefault("phone_policies", {})[dev] = pol
         self.save_fn()
         return self._send(h, 200, {"result": "saved"})
+
+    def _phone_shot_post(self, h, client):
+        """The phone agent uploads one screen check (raw JPEG, report key). ?dev=<id>. Stored in the reports
+        folder; the admin app reads the newest one. Metadata only would be pointless here, so this is the one
+        agent upload that carries an image - it exists only because the owner turned screen check on."""
+        key = h.headers.get("X-ND-Report", "")
+        if not self.shot_fn or not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
+            return self._send(h, 403, {"error": "not accepted"})
+        dev = ""
+        if "?" in h.path:
+            from urllib.parse import parse_qs, urlparse
+            dev = (parse_qs(urlparse(h.path).query).get("dev") or [""])[0]
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n <= 0 or n > 6_000_000:
+                self._drain(h)
+                return self._send(h, 413, {"error": "bad size"})
+            body = h.rfile.read(n)
+        except Exception:
+            return self._send(h, 400, {"error": "bad request"})
+        try:
+            self.shot_fn(dev, body)
+        except Exception:
+            return self._send(h, 500, {"error": "not saved"})
+        return self._send(h, 200, {"result": "thanks"})
+
+    def _phone_shot_get(self, h):
+        """The admin app (signed-in user) fetches the newest screen check for a phone. Returns the JPEG bytes,
+        or 404 when there is none."""
+        ok, who = (self.auth.may(h.headers.get("X-ND-User", ""), "view") if self.auth else (True, "ok"))
+        if not ok:
+            self._drain(h)
+            return self._send(h, 403, {"error": who if isinstance(who, str) else "sign in"})
+        dev = ""
+        if "?" in h.path:
+            from urllib.parse import parse_qs, urlparse
+            dev = (parse_qs(urlparse(h.path).query).get("dev") or [""])[0]
+        path = self.shot_latest_fn(dev) if self.shot_latest_fn else None
+        if not path:
+            return self._send(h, 404, {"error": "no shot"})
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except Exception:
+            return self._send(h, 404, {"error": "no shot"})
+        h.send_response(200)
+        h.send_header("Content-Type", "image/jpeg")
+        h.send_header("Content-Length", str(len(data)))
+        h.send_header("Cache-Control", "no-store")
+        h.end_headers()
+        try:
+            h.wfile.write(data)
+        except Exception:
+            pass
 
     def _agent(self, h, client):
         """A PC agent delivering a piece of a report file. The report KEY is the authentication, so this accepts

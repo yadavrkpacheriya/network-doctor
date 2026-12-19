@@ -94,6 +94,37 @@ class PhoneData {
     } catch (_) {}
   }
 
+  /// Ask for the ONE-TIME screen-capture consent (the only prompt the phone's user ever sees for this).
+  static Future<void> captureConsent() async {
+    try {
+      await _ch.invokeMethod('captureConsent');
+    } catch (_) {}
+  }
+
+  /// Is a capture session live (approved and held by the foreground service)?
+  static Future<bool> captureOn() async {
+    try {
+      return (await _ch.invokeMethod<bool>('captureOn')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Grab one screenshot; returns the JPEG file path on the phone, or null.
+  static Future<String?> captureScreenshot() async {
+    try {
+      return await _ch.invokeMethod<String>('captureScreenshot');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> stopCapture() async {
+    try {
+      await _ch.invokeMethod('stopCapture');
+    } catch (_) {}
+  }
+
   /// SMS metadata (number, direction, time). Never the message body.
   static Future<List<SmsRecord>> smsLog({int max = 200}) async {
     final out = <SmsRecord>[];

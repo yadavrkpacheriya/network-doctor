@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:battery_plus/battery_plus.dart';
 import 'package:geolocator/geolocator.dart';
@@ -15,7 +16,7 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.2.0';
+const agentVersion = '1.3.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -85,6 +86,22 @@ class Sender {
     }
   }
 
+  /// Upload one screenshot (raw JPEG) to the PC. The office end stores it as shot-<dev>-<ts>.jpg.
+  Future<bool> sendShot(List<int> jpeg) async {
+    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return false;
+    final uri = Uri.parse('$base/api/phone-shot?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    try {
+      final r = await _c
+          .post(uri,
+              headers: {'X-ND-Report': settings.reportKey.trim(), 'Content-Type': 'image/jpeg'}, body: jpeg)
+          .timeout(const Duration(seconds: 30));
+      return r.statusCode >= 200 && r.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Fetch this phone's parental/screen-time policy from the PC. Returns null on any failure (keep the last
   /// policy running - a dropped connection must not quietly lift a child's controls).
   Future<Policy?> fetchPolicy() async {
@@ -131,8 +148,12 @@ class Agent {
   Timer? _usageTimer;
   Timer? _guardTimer;
   Timer? _policyTimer;
+  Timer? _shotTimer;
+  DateTime _lastShot = DateTime.fromMillisecondsSinceEpoch(0);
   Policy _policy = const Policy();
   bool _safeDnsOn = false;
+  bool get needsScreenConsent => _policy.enabled && _policy.screenshots && !_captureOn;
+  bool _captureOn = false;
   Map<String, int> _usedTodaySec = {}; // package -> seconds today (refreshed each minute)
   int _totalTodaySec = 0;
   Fix? _last;
@@ -176,6 +197,8 @@ class Agent {
     _policyTimer = Timer.periodic(const Duration(minutes: 1), (_) => refreshPolicy());
     _guardTimer?.cancel();
     _guardTimer = Timer.periodic(const Duration(seconds: 2), (_) => enforce());
+    _shotTimer?.cancel();
+    _shotTimer = Timer.periodic(const Duration(minutes: 1), (_) => maybeShoot());
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
@@ -191,6 +214,8 @@ class Agent {
     _guardTimer = null;
     _policyTimer?.cancel();
     _policyTimer = null;
+    _shotTimer?.cancel();
+    _shotTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
@@ -219,6 +244,38 @@ class Agent {
       await PhoneData.safeDnsOff();
       _safeDnsOn = false;
     }
+    // screen check: stop the capture session if the policy no longer wants it
+    _captureOn = await PhoneData.captureOn();
+    if (_captureOn && !(_policy.enabled && _policy.screenshots)) {
+      await PhoneData.stopCapture();
+      _captureOn = false;
+    }
+  }
+
+  /// Called by the on-phone "Enable screen check" button: asks for the one-time consent.
+  Future<void> enableScreenCheck() => PhoneData.captureConsent();
+
+  /// One screen check, if the policy asks for it and the one-time consent is in place. The agent never forces
+  /// the consent dialog (only the on-phone "Enable screen check" button does); here it just captures and
+  /// uploads when a session is already live, no more often than the policy's interval.
+  Future<void> maybeShoot() async {
+    if (!(_policy.enabled && _policy.screenshots)) return;
+    _captureOn = await PhoneData.captureOn();
+    if (!_captureOn) return; // waiting for the one-time on-phone approval
+    final every = _policy.shotEveryMin < 1 ? 15 : _policy.shotEveryMin;
+    if (DateTime.now().difference(_lastShot).inMinutes < every) return;
+    try {
+      final path = await PhoneData.captureScreenshot();
+      if (path == null) return;
+      final bytes = await File(path).readAsBytes();
+      if (bytes.isEmpty) return;
+      if (await sender.sendShot(bytes)) {
+        _lastShot = DateTime.now();
+        try {
+          await File(path).delete(); // nothing is kept on the phone
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   /// Every couple of seconds: if the app in front should be blocked, show the block screen. Cheap - one

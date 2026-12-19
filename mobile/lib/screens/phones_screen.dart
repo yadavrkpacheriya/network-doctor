@@ -3,6 +3,8 @@
 // the owner set up openly. For each: where it is, battery, the app-usage list (WhatsApp/Instagram/... time +
 // data) and call/SMS METADATA counts. No message content, no chat contents, no recording is ever collected -
 // the card says so. The data comes from the paired office PC's /api/state over the tunnel.
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../net/pc_link.dart';
@@ -184,15 +186,53 @@ class _PhonesScreenState extends State<PhonesScreen> {
           Text('Metadata only — no message text, no WhatsApp/Instagram chats, no call recording is collected.',
               style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade400, fontStyle: FontStyle.italic)),
           const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            TextButton.icon(
+              onPressed: () => _viewShot(p),
+              icon: const Icon(Icons.screenshot_monitor, size: 18),
+              label: const Text('Screen check'),
+            ),
+            TextButton.icon(
               onPressed: () => _openControls(p),
               icon: const Icon(Icons.shield_outlined, size: 18),
               label: const Text('Parental controls'),
             ),
-          ),
+          ]),
         ]),
+      ),
+    );
+  }
+
+  Future<void> _viewShot(Map<String, dynamic> phone) async {
+    final pc = _pc;
+    if (pc == null) return;
+    showDialog(
+        context: context,
+        builder: (_) => const Center(child: CircularProgressIndicator()));
+    final bytes = await PcLink.fetchPhoneShot(pc, '${phone['id']}');
+    if (!mounted) return;
+    Navigator.of(context).pop(); // close the spinner
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('${phone['name'] ?? phone['id']} — latest screen',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            if (bytes == null)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('No screen check yet. Turn on "Screen check" in Parental controls, then allow it '
+                    'once on the phone.'),
+              )
+            else
+              Flexible(child: InteractiveViewer(child: Image.memory(Uint8List.fromList(bytes)))),
+            const SizedBox(height: 8),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
+          ]),
+        ),
       ),
     );
   }
@@ -207,6 +247,8 @@ class _PhonesScreenState extends State<PhonesScreen> {
     int bedStart = (pol['bedtime_start'] as num?)?.toInt() ?? -1;
     int bedEnd = (pol['bedtime_end'] as num?)?.toInt() ?? -1;
     final perApp = Map<String, dynamic>.from((pol['per_app_limit_min'] as Map?) ?? const {});
+    bool shots = pol['screenshots'] == true;
+    double shotEvery = ((pol['shot_every_min'] as num?)?.toDouble() ?? 15).clamp(5, 60);
     // the apps most worth a daily cap
     const common = {
       'com.google.android.youtube': 'YouTube',
@@ -250,6 +292,30 @@ class _PhonesScreenState extends State<PhonesScreen> {
                   subtitle: const Text('Block adult websites & apps, force safe search / YouTube Restricted'),
                   value: safe,
                   onChanged: (v) => setM(() => safe = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Screen check'),
+                  subtitle: const Text('Take a screenshot every so often. The phone must allow it once '
+                      '(a recording dot shows while it is on).'),
+                  value: shots,
+                  onChanged: (v) => setM(() => shots = v)),
+              if (shots)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8, bottom: 4),
+                  child: Row(children: [
+                    const Text('Every'),
+                    Expanded(
+                      child: Slider(
+                          min: 5,
+                          max: 60,
+                          divisions: 11,
+                          label: '${shotEvery.round()} min',
+                          value: shotEvery,
+                          onChanged: (v) => setM(() => shotEvery = v)),
+                    ),
+                    Text('${shotEvery.round()} min'),
+                  ]),
+                ),
               const SizedBox(height: 8),
               Text('Daily screen time: ${daily <= 0 ? "no limit" : "${daily.round()} min"}'),
               Slider(
@@ -314,6 +380,8 @@ class _PhonesScreenState extends State<PhonesScreen> {
       'per_app_limit_min': perApp,
       'blocked': (pol['blocked'] as List?) ?? const [],
       'allow_during_bedtime': (pol['allow_during_bedtime'] as List?) ?? const [],
+      'screenshots': shots,
+      'shot_every_min': shotEvery.round(),
     };
     try {
       await PcLink.setPhonePolicy(pc, '${phone['id']}', policy);

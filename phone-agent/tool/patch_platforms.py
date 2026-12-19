@@ -24,6 +24,7 @@ PERMS = [
     "android.permission.READ_SMS",
     "android.permission.READ_PHONE_STATE",
     "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
 ]
 # PACKAGE_USAGE_STATS is a special "app ops" permission the user grants in Settings, declared with its own tag.
 SPECIAL = ['    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" '
@@ -74,6 +75,9 @@ def main():
                      'android:permission="android.permission.BIND_VPN_SERVICE">\n'
                      '            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>\n'
                      '        </service>')
+    if "ScreenCaptureService" not in text:
+        extra.append('        <service android:name=".ScreenCaptureService" android:exported="false" '
+                     'android:foregroundServiceType="mediaProjection"/>')
     if extra:
         text = text.replace("</application>", "\n".join(extra) + "\n    </application>", 1)
         MANIFEST.write_text(text, encoding="utf-8")

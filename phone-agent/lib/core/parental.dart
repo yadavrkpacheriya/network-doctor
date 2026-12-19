@@ -29,6 +29,8 @@ class Policy {
     this.blocked = const {}, // packages always blocked
     this.allowDuringBedtime = const {}, // e.g. phone dialer, so a child can always call home
     this.safeContent = true, // block adult apps + force safe DNS
+    this.screenshots = false, // periodic screen check (one-time on-phone approval)
+    this.shotEveryMin = 15,
   });
 
   final bool enabled;
@@ -39,6 +41,8 @@ class Policy {
   final Set<String> blocked;
   final Set<String> allowDuringBedtime;
   final bool safeContent;
+  final bool screenshots;
+  final int shotEveryMin;
 
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
@@ -49,6 +53,8 @@ class Policy {
         'blocked': blocked.toList(),
         'allow_during_bedtime': allowDuringBedtime.toList(),
         'safe_content': safeContent,
+        'screenshots': screenshots,
+        'shot_every_min': shotEveryMin,
       };
 
   static Policy fromJson(Map<String, dynamic> j) => Policy(
@@ -63,6 +69,8 @@ class Policy {
         blocked: {for (final x in ((j['blocked'] as List?) ?? const [])) x.toString()},
         allowDuringBedtime: {for (final x in ((j['allow_during_bedtime'] as List?) ?? const [])) x.toString()},
         safeContent: j['safe_content'] != false,
+        screenshots: j['screenshots'] == true,
+        shotEveryMin: (j['shot_every_min'] as num?)?.toInt() ?? 15,
       );
 }
 

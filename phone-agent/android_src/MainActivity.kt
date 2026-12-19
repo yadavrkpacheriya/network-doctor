@@ -7,6 +7,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
@@ -49,6 +50,11 @@ class MainActivity : FlutterActivity() {
                     "safeDnsOn" -> result.success(safeDns(true))
                     "safeDnsOff" -> { safeDns(false); result.success(true) }
                     "vpnReady" -> result.success(VpnService.prepare(this) == null)
+                    // --- one-approval screen capture ---
+                    "captureConsent" -> { askCaptureConsent(); result.success(true) }
+                    "captureOn" -> result.success(ScreenCaptureService.running)
+                    "captureScreenshot" -> result.success(ScreenCaptureService.instance?.grab())
+                    "stopCapture" -> { stopCapture(); result.success(true) }
                     else -> result.notImplemented()
                 }
             } catch (e: Throwable) {
@@ -110,10 +116,39 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Ask for screen-capture consent ONCE. After the user taps allow, the foreground service holds the
+    // projection so the child is not prompted again (until a reboot).
+    private fun askCaptureConsent() {
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), 7702)
+        } catch (_: Throwable) {}
+    }
+
+    private fun startCapture(code: Int, data: Intent) {
+        val i = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_START
+            putExtra(ScreenCaptureService.EXTRA_CODE, code)
+            putExtra(ScreenCaptureService.EXTRA_DATA, data)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+    }
+
+    private fun stopCapture() {
+        try {
+            startService(Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP
+            })
+        } catch (_: Throwable) {}
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 7701 && resultCode == RESULT_OK) {
             try { startService(Intent(this, SafeDnsVpnService::class.java)) } catch (_: Throwable) {}
+        }
+        if (requestCode == 7702 && resultCode == RESULT_OK && data != null) {
+            startCapture(resultCode, data)
         }
     }
 

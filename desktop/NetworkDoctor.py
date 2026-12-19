@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.85"
+VERSION = "9.86"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13784,6 +13784,39 @@ class App(tk.Tk):
             self._endpoint_t = 0
         return code, ans
 
+    def _phone_shot_dir(self):
+        import os as _os
+        d = _os.path.join(EP.reports_dir(self._settings().get("endpoint_dir") or ""), "phone-shots")
+        _os.makedirs(d, exist_ok=True)
+        return d
+
+    @staticmethod
+    def _safe_dev(dev):
+        import re as _re
+        s = _re.sub(r"[^A-Za-z0-9._-]+", "_", str(dev or "phone")).strip("_") or "phone"
+        return s[:48]
+
+    def _phone_shot_save(self, dev, data):
+        """Store one phone screen check as a JPEG, keep only the newest few per device (nothing piles up)."""
+        import os as _os, time as _time, glob as _glob
+        d = self._phone_shot_dir()
+        safe = self._safe_dev(dev)
+        path = _os.path.join(d, "shot-%s-%d.jpg" % (safe, int(_time.time())))
+        with open(path, "wb") as f:
+            f.write(data)
+        olds = sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)))
+        for p in olds[:-5]:  # keep the last 5
+            try:
+                _os.remove(p)
+            except OSError:
+                pass
+
+    def _phone_shot_latest(self, dev):
+        import os as _os, glob as _glob
+        safe = self._safe_dev(dev)
+        olds = sorted(_glob.glob(_os.path.join(self._phone_shot_dir(), "shot-%s-*.jpg" % safe)))
+        return olds[-1] if olds else None
+
     def _save_public_report(self):
         """Save the public HTTPS reporting address for remote laptops. Rejects anything that isn't a valid
         https:// (or http:// for a test) URL, so a bad value can never reach the agent's report.txt."""
@@ -13897,7 +13930,8 @@ class App(tk.Tk):
             self.share = SH.ShareServer(APP, VERSION, self._snapshot, self._remote_cmd, store, self._save_settings,
                                         report_fn=lambda client, data: self.q.put(("pc_report", client, data)),
                                         auth=getattr(self, "accounts", None), agent_fn=self._agent_drop,
-                                        want_fn=self._agent_want_token, rd=self.rd)
+                                        want_fn=self._agent_want_token, rd=self.rd,
+                                        shot_fn=self._phone_shot_save, shot_latest_fn=self._phone_shot_latest)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
             self.share.remote_addr = (self._settings().get("remote_addr") or "").strip()   # phone refreshes this on LAN
             self._save_settings()
