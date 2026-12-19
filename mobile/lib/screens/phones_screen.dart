@@ -1,14 +1,14 @@
-// Phone details - the staff company phones (R&D, after-sales, other sensitive-data handsets) that run the
-// Network Doctor Agent. Rakesh wanted this on his MOBILE admin app (19 Dec): where each phone is, battery,
-// the app-usage list (WhatsApp/Instagram/... time + data), and the call/SMS METADATA tally. It never shows
-// message content or a recording, because the agent never collects any - the card says so plainly.
+// Phone details - a TOP-LEVEL menu in the admin app (its own tab, Pro only), not inside the PC section.
+// Shows the phones that run the Network Doctor Agent: company handsets (R&D, after-sales) or a family phone
+// the owner set up openly. For each: where it is, battery, the app-usage list (WhatsApp/Instagram/... time +
+// data) and call/SMS METADATA counts. No message content, no chat contents, no recording is ever collected -
+// the card says so. The data comes from the paired office PC's /api/state over the tunnel.
 import 'package:flutter/material.dart';
 
 import '../net/pc_link.dart';
 
 class PhonesScreen extends StatefulWidget {
-  const PhonesScreen({super.key, required this.pc});
-  final PairedPc pc;
+  const PhonesScreen({super.key});
   @override
   State<PhonesScreen> createState() => _PhonesScreenState();
 }
@@ -16,7 +16,9 @@ class PhonesScreen extends StatefulWidget {
 class _PhonesScreenState extends State<PhonesScreen> {
   List<Map<String, dynamic>> _phones = [];
   bool _loading = true;
+  bool _pro = false;
   String _err = '';
+  String _pcName = '';
 
   @override
   void initState() {
@@ -30,9 +32,20 @@ class _PhonesScreenState extends State<PhonesScreen> {
       _err = '';
     });
     try {
-      final s = await PcLink.state(widget.pc);
+      final pcs = await PcLink.load();
+      final pc = PcLink.current ?? (pcs.isNotEmpty ? pcs.first : null);
+      if (pc == null) {
+        setState(() {
+          _loading = false;
+          _err = 'Pair this app with your office PC first (PCs tab), then your phones appear here.';
+        });
+        return;
+      }
+      final s = await PcLink.state(pc);
       final list = (s['phones'] as List?) ?? const [];
       setState(() {
+        _pro = s['pro'] == true;
+        _pcName = '${pc.name}';
         _phones = [for (final p in list) Map<String, dynamic>.from(p as Map)];
         _loading = false;
       });
@@ -71,25 +84,40 @@ class _PhonesScreenState extends State<PhonesScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _err.isNotEmpty
-              ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_err)))
-              : _phones.isEmpty
-                  ? const Center(
-                      child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                          'No company phones are reporting yet.\n\nInstall the Network Doctor Agent on a '
-                          'phone, enter this office\'s address and report key, and allow location all the '
-                          'time. It will appear here.',
-                          textAlign: TextAlign.center),
-                    ))
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(padding: const EdgeInsets.all(12), children: [
-                        for (final p in _phones) _phoneCard(p),
-                      ]),
-                    ),
+              ? _message(Icons.link_off, _err)
+              : !_pro
+                  ? _message(Icons.workspace_premium,
+                      'Phone details is a Pro feature.\n\nTurn on Pro in the PC app (Setup > Pro / Activate), '
+                      'then phones that run the Network Doctor Agent show here.')
+                  : _phones.isEmpty
+                      ? _message(Icons.smartphone,
+                          'No phones are reporting yet.\n\nInstall the Network Doctor Agent on a phone (a '
+                          'company handset or a family phone), enter this office\'s address and report key, '
+                          'and allow location all the time. It appears here within a few minutes.')
+                      : RefreshIndicator(
+                          onRefresh: _load,
+                          child: ListView(padding: const EdgeInsets.all(12), children: [
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8, left: 4),
+                              child: Text('${_phones.length} phone(s) · via $_pcName',
+                                  style: const TextStyle(color: Colors.black54, fontSize: 12)),
+                            ),
+                            for (final p in _phones) _phoneCard(p),
+                          ]),
+                        ),
     );
   }
+
+  Widget _message(IconData icon, String text) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 48, color: Colors.black26),
+            const SizedBox(height: 16),
+            Text(text, textAlign: TextAlign.center),
+          ]),
+        ),
+      );
 
   Widget _phoneCard(Map<String, dynamic> p) {
     final site = (p['site'] ?? '').toString();
@@ -116,19 +144,18 @@ class _PhonesScreenState extends State<PhonesScreen> {
               ]),
             ),
             if (battery >= 0)
-              Text('$battery%',
-                  style: TextStyle(color: battery <= 20 ? Colors.red : Colors.black54)),
+              Text('$battery%', style: TextStyle(color: battery <= 20 ? Colors.red : Colors.black54)),
           ]),
           const SizedBox(height: 6),
-          Text(site.isEmpty ? 'Away from every office site' : 'At $site',
+          Text(site.isEmpty ? 'Away from every saved site' : 'At $site',
               style: TextStyle(color: site.isEmpty ? Colors.orange.shade800 : Colors.green.shade800)),
           if ((p['lat'] is num) && (p['lon'] is num))
             Text('${(p['lat'] as num).toStringAsFixed(5)}, ${(p['lon'] as num).toStringAsFixed(5)}',
                 style: const TextStyle(fontSize: 12, color: Colors.black45)),
           const Divider(),
-          // calls / sms metadata
           if (calls.isNotEmpty) ...[
-            Text('Calls & messages (count only)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+            const Text('Calls & messages (count only)',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
             Text(
                 'In ${calls['calls_in'] ?? 0} · Out ${calls['calls_out'] ?? 0} · '
                 'Missed ${calls['calls_missed'] ?? 0} · Talk ${_time(((calls['call_seconds'] ?? 0) as num).toInt())}\n'
@@ -136,9 +163,8 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 8),
           ],
-          // app usage
           if (appList.isNotEmpty) ...[
-            Text('Apps used (time · data)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+            const Text('Apps used (time · data)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
             for (final a in appList.take(8))
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
@@ -153,8 +179,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
               ),
           ],
           const SizedBox(height: 6),
-          Text(
-              'Metadata only — no message text, no WhatsApp/Instagram chats, no call recording is collected.',
+          Text('Metadata only — no message text, no WhatsApp/Instagram chats, no call recording is collected.',
               style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade400, fontStyle: FontStyle.italic)),
         ]),
       ),

@@ -15,7 +15,6 @@ import 'pc_actions.dart';
 import 'day_timeline_screen.dart';
 import 'fixer_screen.dart';
 import 'pc_more.dart';
-import 'phones_screen.dart';
 
 /// "Office PC": pair with the Network Doctor PC app and show its results.
 class PcScreen extends StatefulWidget {
@@ -656,9 +655,6 @@ class _PcDashboardState extends State<PcDashboard> with WidgetsBindingObserver {
         ('Day timeline & screenshots', () => DayTimelineScreen(pcName: '${s['pc'] ?? ''}')),
         ('Slow website?', () => PcToolsTab(s: s, only: const ['slow'])),
         ('Ping / traceroute', () => PcToolsTab(s: s, only: const ['ping'])),
-      ]),
-      PcSection('Phones', Icons.smartphone, sectionColors[4], [
-        ('Phone details (R&D / field staff)', () => PhonesScreen(pc: widget.pc)),
       ]),
       PcSection('Compliance', Icons.verified_user, sectionColors[4], [
         ('DPDP & IT compliance', () => ComplianceTab(s: s, onRefresh: _load)),

@@ -10,6 +10,7 @@ import 'package:workmanager/workmanager.dart';
 import 'net/pc_link.dart';
 import 'net/telemetry.dart';
 import 'net/update.dart';
+import 'screens/phones_screen.dart';
 import 'net/notify.dart';
 
 import 'screens/about_screen.dart';
@@ -147,14 +148,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     // About tab's Updates card - this just gets the user there instead of opening a browser
                     onPressed: () => setState(() {
                           _update = null;
-                          _tab = 3;
+                          _tab = 4;
                         }),
                     child: const Text('Update')),
               ],
             ),
           ),
         Expanded(
-            child: IndexedStack(index: _tab, children: const [ScanScreen(), ToolsScreen(), PcScreen(), AboutScreen()])),
+            child: IndexedStack(index: _tab, children: const [ScanScreen(), ToolsScreen(), PcScreen(), PhonesScreen(), AboutScreen()])),
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -163,6 +164,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           NavigationDestination(icon: Icon(Icons.wifi_find_outlined), selectedIcon: Icon(Icons.wifi_find), label: 'This network'),
           NavigationDestination(icon: Icon(Icons.handyman_outlined), selectedIcon: Icon(Icons.handyman), label: 'Tools'),
           NavigationDestination(icon: Icon(Icons.computer_outlined), selectedIcon: Icon(Icons.computer), label: 'PCs'),
+          NavigationDestination(icon: Icon(Icons.smartphone_outlined), selectedIcon: Icon(Icons.smartphone), label: 'Phones'),
           NavigationDestination(icon: Icon(Icons.info_outline), selectedIcon: Icon(Icons.info), label: 'About'),
         ],
       ),
