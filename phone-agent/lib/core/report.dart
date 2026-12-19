@@ -1,0 +1,174 @@
+/// The files this agent sends to Network Doctor, in the exact shapes the app already accepts.
+///
+/// The phone agent deliberately speaks the SAME protocol as the Windows PC agent instead of inventing one:
+/// POST /api/agent?name=<file>&replace=1 with the header X-ND-Report: <key>. The app's nd_agentdrop.py only
+/// accepts file names matching
+///     ^(pc|usage|histlog|activity|screennames|events|prog|conn|leak|auth|key|health|heal|report)-
+///      [A-Za-z0-9][A-Za-z0-9_.\-]{0,62}\.(json|csv|txt)$
+/// so a phone whose name has a space, a bracket or an apostrophe would be silently dropped. safeDeviceId()
+/// below is what keeps that from happening, and it is tested.
+library;
+
+import 'dart:convert';
+
+import 'geo.dart';
+
+/// A device id the app's report-name rule accepts: letters, digits, dot, dash and underscore, first character
+/// alphanumeric, at most 63 characters. "Rakesh's Pixel 8a" -> "Rakeshs_Pixel_8a".
+String safeDeviceId(String raw) {
+  final cleaned = raw.replaceAll(RegExp(r"['\u2019]"), '').replaceAll(RegExp(r'[^A-Za-z0-9_.\-]+'), '_');
+  var s = cleaned.replaceAll(RegExp(r'_+'), '_');
+  while (s.isNotEmpty && !RegExp(r'^[A-Za-z0-9]').hasMatch(s)) {
+    s = s.substring(1);
+  }
+  if (s.isEmpty) s = 'phone';
+  if (s.length > 63) s = s.substring(0, 63);
+  return s;
+}
+
+/// "pc-Rakeshs_Pixel_8a.json" and friends.
+String reportFileName(String kind, String deviceId, {String ext = 'json'}) =>
+    '$kind-${safeDeviceId(deviceId)}.$ext';
+
+/// The registration / "this device exists" report - the same shape the PC agent sends, so the phone appears
+/// in the app's own lists with its current place instead of needing a separate screen.
+Map<String, dynamic> deviceReport({
+  required String deviceId,
+  required String agentVersion,
+  String model = '',
+  String androidVersion = '',
+  String owner = '',
+  String dept = '',
+  int battery = -1,
+  Fix? lastFix,
+  String site = '',
+  DateTime? now,
+}) {
+  final t = (now ?? DateTime.now()).toUtc();
+  return {
+    'pc': safeDeviceId(deviceId),
+    'kind': 'phone',
+    'agent': agentVersion,
+    'time': t.toIso8601String(),
+    'model': model,
+    'os': androidVersion.isEmpty ? 'Android' : 'Android $androidVersion',
+    'owner': owner,
+    'dept': dept,
+    'battery': battery,
+    'site': site,
+    if (lastFix != null) ...{
+      'lat': lastFix.lat,
+      'lon': lastFix.lon,
+      'accuracy_m': lastFix.accuracyM,
+      'fix_time': lastFix.at.toUtc().toIso8601String(),
+    },
+  };
+}
+
+String _csvCell(String v) {
+  final s = v.replaceAll('"', '""');
+  return RegExp(r'[",\n\r]').hasMatch(s) ? '"$s"' : s;
+}
+
+/// The day's trail as activity-<device>.csv. One row per fix that was worth sending.
+String trailCsv(List<Fix> fixes) {
+  final b = StringBuffer('time,lat,lon,accuracy_m,site,battery\n');
+  for (final f in fixes) {
+    b.writeln([
+      f.at.toUtc().toIso8601String(),
+      f.lat.toStringAsFixed(6),
+      f.lon.toStringAsFixed(6),
+      f.accuracyM.toStringAsFixed(0),
+      _csvCell(f.site.isEmpty ? 'elsewhere' : f.site),
+      f.battery.toString(),
+    ].join(','));
+  }
+  return b.toString();
+}
+
+/// How long each app was in the foreground, and how much data it used - usage-<device>.json.
+Map<String, dynamic> usageReport({
+  required String deviceId,
+  required List<AppUse> apps,
+  DateTime? day,
+}) {
+  final d = (day ?? DateTime.now());
+  return {
+    'pc': safeDeviceId(deviceId),
+    'kind': 'phone',
+    'day': '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}',
+    'apps': [for (final a in apps) a.toJson()],
+  };
+}
+
+/// One app's share of the day.
+class AppUse {
+  const AppUse(this.package, {this.name = '', this.seconds = 0, this.rxBytes = 0, this.txBytes = 0});
+  final String package;
+  final String name;
+  final int seconds;
+  final int rxBytes;
+  final int txBytes;
+
+  Map<String, dynamic> toJson() => {
+        'package': package,
+        'name': name.isEmpty ? package : name,
+        'seconds': seconds,
+        'rx_bytes': rxBytes,
+        'tx_bytes': txBytes,
+      };
+}
+
+/// One thing waiting to be sent. Reports are kept on the phone until the app confirms them, so a field user
+/// who spends the morning with no signal still delivers the whole morning when the phone finds a network -
+/// losing exactly the hours you most want to see is the failure that makes a tracker pointless.
+class Pending {
+  Pending(this.name, this.body, {this.contentType = 'application/json'});
+  final String name;
+  final String body;
+  final String contentType;
+
+  Map<String, dynamic> toJson() => {'name': name, 'body': body, 'type': contentType};
+
+  static Pending fromJson(Map<String, dynamic> j) => Pending(
+        (j['name'] ?? '').toString(),
+        (j['body'] ?? '').toString(),
+        contentType: (j['type'] ?? 'application/json').toString(),
+      );
+}
+
+/// A bounded outbox. Oldest entries are dropped first when it is full, so a phone that has been offline for a
+/// week cannot fill its storage; [max] is deliberately small because the trail is thinned before it gets here.
+class Outbox {
+  Outbox({this.max = 400});
+  final int max;
+  final List<Pending> items = [];
+
+  void add(Pending p) {
+    items.add(p);
+    while (items.length > max) {
+      items.removeAt(0);
+    }
+  }
+
+  /// Replace any older copy of the same file name: only the newest pc-<device>.json matters, while every
+  /// trail csv is distinct, so this keeps the outbox small without losing history.
+  void addLatest(Pending p) {
+    items.removeWhere((x) => x.name == p.name);
+    add(p);
+  }
+
+  String encode() => jsonEncode([for (final p in items) p.toJson()]);
+
+  void decode(String text) {
+    items.clear();
+    try {
+      for (final x in (jsonDecode(text) as List)) {
+        items.add(Pending.fromJson(Map<String, dynamic>.from(x as Map)));
+      }
+    } catch (_) {
+      // a corrupted outbox is dropped, never crashes the agent
+    }
+  }
+}

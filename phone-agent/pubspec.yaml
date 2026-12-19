@@ -1,0 +1,22 @@
+name: nd_agent
+description: Network Doctor Agent - the app a company phone runs so the office knows where it is.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+# The plugins are added by the CI workflow on the first run (flutter pub add), exactly like the admin app,
+# so their versions resolve against the Flutter the runner actually has instead of being pinned here and
+# breaking the build later.
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

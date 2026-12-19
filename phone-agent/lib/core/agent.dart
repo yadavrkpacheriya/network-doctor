@@ -1,0 +1,230 @@
+/// Settings, sending and the tracking loop. The decisions live in geo.dart / report.dart (and are tested);
+/// this file is the plumbing that talks to the phone and to Network Doctor.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:battery_plus/battery_plus.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'geo.dart';
+import 'report.dart';
+
+const agentVersion = '1.0.0';
+
+/// What the phone was told once, at setup.
+class AgentSettings {
+  AgentSettings({this.serverUrl = '', this.reportKey = '', this.deviceId = '', this.owner = '', this.dept = '',
+      this.sites = const [], this.running = false});
+  String serverUrl; // https://nd.pacheriya.com  (or http://192.168.0.70:8787 on the office LAN)
+  String reportKey;
+  String deviceId;
+  String owner;
+  String dept;
+  List<Site> sites;
+  bool running;
+
+  static Future<AgentSettings> load() async {
+    final p = await SharedPreferences.getInstance();
+    List<Site> sites = const [];
+    try {
+      sites = [
+        for (final s in (jsonDecode(p.getString('sites') ?? '[]') as List))
+          Site.fromJson(Map<String, dynamic>.from(s as Map))
+      ];
+    } catch (_) {}
+    return AgentSettings(
+      serverUrl: p.getString('server') ?? '',
+      reportKey: p.getString('key') ?? '',
+      deviceId: p.getString('device') ?? '',
+      owner: p.getString('owner') ?? '',
+      dept: p.getString('dept') ?? '',
+      sites: sites,
+      running: p.getBool('running') ?? false,
+    );
+  }
+
+  Future<void> save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('server', serverUrl.trim());
+    await p.setString('key', reportKey.trim());
+    await p.setString('device', deviceId.trim());
+    await p.setString('owner', owner.trim());
+    await p.setString('dept', dept.trim());
+    await p.setString('sites', jsonEncode([for (final s in sites) s.toJson()]));
+    await p.setBool('running', running);
+  }
+
+  bool get paired => serverUrl.trim().isNotEmpty && reportKey.trim().isNotEmpty && deviceId.trim().isNotEmpty;
+}
+
+/// Sends a report file the way the Windows agent does: POST /api/agent?name=...&replace=1 with X-ND-Report.
+class Sender {
+  Sender(this.settings, {http.Client? client}) : _c = client ?? http.Client();
+  final AgentSettings settings;
+  final http.Client _c;
+
+  Future<bool> send(Pending p) async {
+    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return false;
+    final uri = Uri.parse('$base/api/agent?name=${Uri.encodeQueryComponent(p.name)}&replace=1');
+    try {
+      final r = await _c
+          .post(uri,
+              headers: {'X-ND-Report': settings.reportKey.trim(), 'Content-Type': p.contentType},
+              body: utf8.encode(p.body))
+          .timeout(const Duration(seconds: 20));
+      return r.statusCode >= 200 && r.statusCode < 300;
+    } catch (_) {
+      return false; // no signal, PC asleep, tunnel down: it stays in the outbox
+    }
+  }
+}
+
+/// Keeps the outbox on disk so nothing is lost when the phone or the app restarts.
+class OutboxStore {
+  static const _k = 'outbox';
+  final Outbox box = Outbox();
+
+  Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    box.decode(p.getString(_k) ?? '[]');
+  }
+
+  Future<void> save() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_k, box.encode());
+  }
+}
+
+/// The agent itself: watch where the phone is, decide what is worth sending, send it, keep the rest.
+class Agent {
+  Agent(this.settings, {Sender? sender}) : sender = sender ?? Sender(settings);
+  final AgentSettings settings;
+  final Sender sender;
+  final OutboxStore store = OutboxStore();
+  final _battery = Battery();
+  StreamSubscription<Position>? _sub;
+  Fix? _last;
+  final List<Fix> _today = [];
+  void Function(String)? onStatus;
+
+  Future<bool> hasPermission() async {
+    var p = await Geolocator.checkPermission();
+    if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
+    return p == LocationPermission.always || p == LocationPermission.whileInUse;
+  }
+
+  Future<void> start() async {
+    if (_sub != null) return;
+    await store.load();
+    if (!await hasPermission()) {
+      onStatus?.call('Location permission is needed - choose "Allow all the time".');
+      return;
+    }
+    settings.running = true;
+    await settings.save();
+    // distanceFilter does the first, cheapest filter in the OS itself; worthSending() does the rest.
+    final opts = AndroidSettings(
+      accuracy: LocationAccuracy.balanced,
+      distanceFilter: 100,
+      intervalDuration: const Duration(minutes: 2),
+      foregroundNotificationConfig: const ForegroundNotificationConfig(
+        notificationTitle: 'Network Doctor Agent',
+        notificationText: 'Reporting this company phone to the office',
+        enableWakeLock: true,
+      ),
+    );
+    _sub = Geolocator.getPositionStream(locationSettings: opts).listen(_onPosition);
+    onStatus?.call('Running.');
+    await _report();
+  }
+
+  Future<void> stop() async {
+    await _sub?.cancel();
+    _sub = null;
+    settings.running = false;
+    await settings.save();
+    onStatus?.call('Stopped.');
+  }
+
+  Future<void> _onPosition(Position pos) async {
+    final battery = await _safeBattery();
+    final site = siteFor(settings.sites, pos.latitude, pos.longitude);
+    // geolocator has had this both nullable and not across versions: take it either way
+    final when = (pos.timestamp as DateTime?) ?? DateTime.now();
+    final fix = Fix(when, pos.latitude, pos.longitude,
+        accuracyM: pos.accuracy, battery: battery, site: site?.name ?? '');
+    if (!worthSending(_last, fix)) return;
+    _last = fix;
+    _today.add(fix);
+    await _report();
+  }
+
+  Future<int> _safeBattery() async {
+    try {
+      return await _battery.batteryLevel;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  /// Build the current reports, then try to empty the outbox.
+  Future<void> _report() async {
+    final dev = settings.deviceId;
+    store.box.addLatest(Pending(
+      reportFileName('pc', dev),
+      jsonEncode(deviceReport(
+        deviceId: dev,
+        agentVersion: agentVersion,
+        owner: settings.owner,
+        dept: settings.dept,
+        battery: _last?.battery ?? -1,
+        site: _last?.site ?? '',
+        lastFix: _last,
+      )),
+    ));
+    if (_today.isNotEmpty) {
+      store.box.addLatest(Pending(
+        reportFileName('activity', dev, ext: 'csv'),
+        trailCsv(thinTrail(_today)),
+        contentType: 'text/csv',
+      ));
+    }
+    await flush();
+  }
+
+  /// Send everything waiting. Anything that fails stays for the next try.
+  Future<void> flush() async {
+    await store.load();
+    final left = <Pending>[];
+    for (final p in List<Pending>.from(store.box.items)) {
+      if (!await sender.send(p)) left.add(p);
+    }
+    store.box.items
+      ..clear()
+      ..addAll(left);
+    await store.save();
+    onStatus?.call(left.isEmpty
+        ? 'All reports delivered.'
+        : '${left.length} report(s) waiting for a connection.');
+  }
+
+  /// "Where is this phone right now" - used by the Check now button.
+  Future<Fix?> currentFix() async {
+    if (!await hasPermission()) return null;
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
+      final site = siteFor(settings.sites, pos.latitude, pos.longitude);
+      final when = (pos.timestamp as DateTime?) ?? DateTime.now();
+      return Fix(when, pos.latitude, pos.longitude,
+          accuracyM: pos.accuracy, battery: await _safeBattery(), site: site?.name ?? '');
+    } catch (_) {
+      return null;
+    }
+  }
+}

@@ -1,0 +1,116 @@
+name: Phone agent - build Android app
+
+# Builds the Network Doctor AGENT - the small app a company phone runs so the office knows where that phone
+# is. Separate from the admin app in mobile/ (package com.pacheriya.networkdoctor): this one is
+# com.pacheriya.ndagent, installed on staff phones, and it has no UI for looking at the network.
+#
+#  * First run: creates the Android project files with `flutter create`, adds the plugins, and commits them
+#    so every later build is identical (the same pattern the admin app uses).
+#  * Every run: flutter analyze, flutter test, then builds the APK.
+#  * A new version in phone-agent/pubspec.yaml is published as the release "agent-vX.Y.Z" (never "latest",
+#    so neither the Windows updater nor the admin app's updater sees it).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "phone-agent/**"
+      - ".github/workflows/phone-agent-android.yml"
+  pull_request:
+    paths:
+      - "phone-agent/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: phone-agent-android
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: phone-agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create Android project files (first run only)
+        id: boot
+        run: |
+          if [ ! -d android ]; then
+            flutter create --project-name nd_agent --org com.pacheriya --platforms android .
+            rm -f test/widget_test.dart
+            flutter pub add http shared_preferences geolocator battery_plus
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          fi
+          python3 tool/patch_platforms.py
+          flutter pub get
+
+      - name: Check the code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee test.log || {
+            grep -A22 "EXCEPTION CAUGHT" test.log | grep -v "^\s*$" | head -30 |
+              while IFS= read -r l; do echo "::error::$l"; done
+            exit 1; }
+
+      - name: Save generated project files to the repository
+        if: steps.boot.outputs.created == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A .
+          git commit -m "Phone agent: add generated Android project files"
+          git push
+
+      - name: Build the APK
+        run: flutter build apk --release
+
+      - name: Read version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(grep -E '^version:' pubspec.yaml | sed -E 's/^version: *([0-9.]+).*/\1/')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "agent-v$v" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main' && steps.ver.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk NetworkDoctor-Agent.apk
+          sha256sum NetworkDoctor-Agent.apk | awk '{print $1"  NetworkDoctor-Agent.apk"}' > NetworkDoctor-Agent.apk.sha256
+          gh release create "agent-v${{ steps.ver.outputs.version }}" \
+            --repo "${{ github.repository }}" --latest=false \
+            --title "Phone agent ${{ steps.ver.outputs.version }}" \
+            --notes "The app a company phone runs. Install it on the phone, enter the office address and report key, and allow location all the time." \
+            NetworkDoctor-Agent.apk NetworkDoctor-Agent.apk.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-agent-apk
+          path: phone-agent/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: ignore
