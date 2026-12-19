@@ -2139,23 +2139,65 @@ CAM_BRANDS = (("hikvision", "Hikvision"), ("dahua", "Dahua"), ("xmeye", "XMeye")
 
 _NVR_RE = re.compile(r"\b(nvr|dvr|xvr|hvr|recorder)\b")
 
+# Recorders the app has PROVED are recorders, rather than guessed from wording. An IP that has a saved channel
+# map (db["nvr_map"], filled by the NVR read and by the built-in seeds) IS a recorder - cameras are plugged into
+# its channels - and every camera IP sitting ON one of those channels is a plain camera. nd_core keeps no db of
+# its own, so the app hands these over with set_recorders() / set_recorders_from_db() after any db change.
+# Rakesh, 19 Dec: 46 cameras and 2 recorders all sat in one "CCTV cameras" group, because a recorder that serves
+# no readable web page (XMeye/DVRIP binary only) and is named/tagged like a camera was never told apart.
+RECORDER_IPS = set()
+RECORDER_MACS = set()
+CHANNEL_IPS = set()
+
+
+def set_recorders(recorder_ips=(), recorder_macs=(), channel_ips=()):
+    """Remember which addresses are known recorders, and which are cameras on a recorder's channel."""
+    RECORDER_IPS.clear()
+    RECORDER_IPS.update(str(x).strip() for x in recorder_ips if str(x or "").strip())
+    RECORDER_MACS.clear()
+    RECORDER_MACS.update(str(x).strip().upper() for x in recorder_macs if str(x or "").strip())
+    CHANNEL_IPS.clear()
+    CHANNEL_IPS.update(str(x).strip() for x in channel_ips if str(x or "").strip())
+
+
+def set_recorders_from_db(db, devices=None):
+    """Read the proven recorder / channel-camera addresses out of db["nvr_map"] (and, when the scanned devices
+    are given, the MAC of each recorder so it stays a recorder after its IP changes). Safe to call often."""
+    nvr_map = (db or {}).get("nvr_map") or {}
+    ips = [ip for ip in nvr_map if ip]
+    chans = [c.get("ip") for rec in nvr_map.values() for c in (rec.get("channels") or []) if c.get("ip")]
+    macs = [d.get("mac") for d in (devices or []) if d.get("mac") and d.get("ip") in nvr_map]
+    macs += list(RECORDER_MACS)          # a recorder seen earlier keeps its MAC even if it is offline now
+    set_recorders(ips, macs, chans)
+    return len(ips)
+
 
 def cctv_role(d):
     """Within the CCTV family, tell a RECORDER (NVR / DVR) apart from a plain camera - automatically, so the user
-    does not have to tag each one. '' for non-CCTV devices. A tag the user set always wins; otherwise the device's
-    own web page / name / model is checked for nvr/dvr/recorder wording and for a recorder's many video streams."""
+    does not have to tag each one. '' for non-CCTV devices.
+
+    Order, strongest evidence first: a 'DVR / NVR' tag the user set; then PROOF from the saved channel maps (a
+    device with its own channel list is a recorder; a device sitting on someone's channel is a camera) - proof
+    outranks a plain 'Camera' tag or auto-name, which is what used to hide every recorder among its own cameras;
+    then a 'Camera' tag the user set; then the device's own web page / name / model wording."""
     if d.get("category") != CAT_CAM:
         return ""
     k = (d.get("kind") or "").lower()
-    if "nvr" in k or "dvr" in k:
+    if _NVR_RE.search(k):
         return "nvr"
+    ips = {x for x in ({d.get("ip") or ""} | set(d.get("ips") or ())) if x}
+    mac = (d.get("mac") or "").upper()
+    if (ips & RECORDER_IPS) or (mac and mac in RECORDER_MACS):
+        return "nvr"
+    if ips & CHANNEL_IPS:
+        return "camera"                  # it is a camera ON a recorder's channel, whatever it is called
     if k == "camera":
         return "camera"
     http = d.get("http") or {}
     txt = " ".join(str(x) for x in (d.get("name", ""), http.get("title", ""), http.get("server", ""),
                                     http.get("realm", ""), str(http.get("blob", ""))[:2000],
-                                    (d.get("upnp") or {}).get("modelName", ""),
-                                    " ".join(d.get("notes") or []))).lower()
+                                    (d.get("upnp") or {}).get("modelName", ""), d.get("model", ""),
+                                    d.get("reason", ""), " ".join(d.get("notes") or []))).lower()
     if _NVR_RE.search(txt):
         return "nvr"
     return "camera"

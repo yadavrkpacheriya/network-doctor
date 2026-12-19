@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.76"
+VERSION = "9.77"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -708,6 +708,7 @@ class App(tk.Tk):
         try:
             import nd_nvrseed
             nd_nvrseed.apply(self.db)        # built-in channel maps for recorders whose web API is encrypted
+            core.set_recorders_from_db(self.db)   # so recorders list apart from cameras from the first draw
         except Exception:  # noqa: BLE001
             pass
         self.oui = {}
@@ -1355,9 +1356,10 @@ class App(tk.Tk):
         if clear_everything:
             if not messagebox.askyesno(APP, "Clear all %d alert(s) now?\n\nNetwork Doctor will auto-fix every safe "
                                        "one, close the false alarms, and take the rest off the list too - including "
-                                       "hardware items it can't fix itself (worn disk, low RAM). Those stay visible "
-                                       "on the Computers list with their Replace / Upgrade verdict, so nothing is "
-                                       "lost - the alert list just empties. Continue?" % len(open_alerts)):
+                                       "the hardware items it can't fix itself (worn disk, low RAM) and anything "
+                                       "that needs a person (a breach to clean, a port forward to close). Those stay "
+                                       "visible on the Computers and Security pages with their verdict, so nothing "
+                                       "is lost - the alert list just empties. Continue?" % len(open_alerts)):
                 return
         elif not messagebox.askyesno(APP, "Fix all %d open alert(s) now?\n\nNetwork Doctor will auto-fix every safe one, "
                                    "close the ones it can see are false alarms, and leave only the few that need you "
@@ -1402,8 +1404,24 @@ class App(tk.Tk):
                     # promecefpluginhost.exe / photolaunch.exe "hiding") is NOT solid proof, so Fix all clears it
                     # instead of handing 72 back. Only "genuine" is held for the user to decide (Quarantine/clean).
                     if verdict == "genuine" or self._is_real_hardware_problem(x, r) or kind == "risky_download":
-                        needs_you += 1          # a real breach/virus with proof, a real hardware fault (failing disk,
-                        continue                # corrupt FS, memory error), or a flagged download awaiting keep/remove
+                        # A real breach/virus with proof, a real hardware fault (failing disk, corrupt FS, memory
+                        # error), or a flagged download awaiting keep/remove. This used to just count and move on,
+                        # leaving the row 'open' for ever - so the same rows sat on the list however often Fix all
+                        # was pressed, and "Fix & clear everything" never emptied the list it promises to empty
+                        # (Rakesh, 19 Dec). Now the row is always CLOSED to a status that says what happened:
+                        #   plain Fix all         -> 'needs_you' (Needs you: a person must act - replace the disk,
+                        #                           clean the PC). Still shown under "Real issues only", but it
+                        #                           stops being re-counted as a brand-new open row every scan.
+                        #   Fix & clear everything-> taken off the alert list as that button's confirmation says;
+                        #                           the condition still shows on the Computers / Security page.
+                        self.alert_log.set_status(
+                            [x["id"]], AL.held_status(getattr(self, "_fa_clear_everything", False)),
+                            by="%s (needs a person - %s; kept on the Computers / Security page)"
+                               % ("Fix & clear everything" if getattr(self, "_fa_clear_everything", False)
+                                  else "Fix all",
+                                  "breach with proof" if verdict == "genuine" else "hardware / your decision"))
+                        needs_you += 1
+                        continue
                     # 1) has a safe auto-fix (e.g. a router guard) -> apply it now (bypass the repeat threshold)
                     has_safe = kind in AL.AUTO_SAFE and any(a.get("where") == "router" for a in r.get("auto", []))
                     if has_safe and self.router_client(ask=False) is not None:
@@ -5650,6 +5668,7 @@ class App(tk.Tk):
              ("Camera health report", self._camera_health),
              ("Firmware & versions", self._camera_firmware),
              ("Edit IP / reboot (direct)", self._camera_fix),
+             ("Stop cameras changing their IP", self._camera_lock_ips),
              ("Direct camera check (PoE, no router)", self._direct_camera_check),
              ("Cameras in this NVR / DVR", self._nvr_cameras),
              ("Check NVRs for duplicate cameras", self._nvr_dupes),
@@ -5657,7 +5676,101 @@ class App(tk.Tk):
              ("Restart & fix camera IPs", lambda: self.show_tab("bwplan")),
              ("PoE & camera settings", lambda: self.show_tab("setup"))],
             intro="Every CCTV camera and recorder on the network. DVR / NVR recorders are told apart from cameras "
-                  "automatically. Use 'Restart & fix camera IPs' for the restart -> fixed-IP -> bind flow.")
+                  "automatically. A camera whose IP keeps moving: 'Stop cameras changing their IP' writes the "
+                  "address inside the camera itself. Use 'Restart & fix camera IPs' for the restart -> fixed-IP "
+                  "-> bind flow.")
+
+    def _camera_lock_ips(self):
+        """Stop cameras wandering to a different IP - the thing that breaks an NVR / DVR channel (Rakesh, 19 Dec).
+
+        A router reservation cannot hold these cameras: most of them invent a new locally-administered MAC on
+        every boot, and some ship with a cloned / blank OUI shared by several cameras - and a reservation is
+        keyed by MAC. So this writes each camera's CURRENT address INSIDE the camera (DHCP off, nd_dvrip), which
+        is the only place it can't be taken away from. Nothing moves to a new address: every camera keeps the IP
+        it already has, so the recorder's channels, the saved maps and the tags all stay correct. One camera at a
+        time, verified before the next, and anything without a working login is simply listed for you."""
+        import nd_camlock as CLK
+        import nd_dvrip as DV
+        rows = CLK.plan(getattr(self, "devices", []) or [], (self.db or {}).get("nvr_map") or {})
+        if not rows:
+            messagebox.showinfo(APP, "No camera or recorder is online right now - run a scan first.")
+            return
+        win = tk.Toplevel(self)
+        win.title("Stop cameras changing their IP")
+        win.transient(self)
+        fr = ttk.Frame(win, padding=12)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text=CLK.summary(rows), foreground="#0f766e", wraplength=720).pack(anchor="w")
+        ttk.Label(fr, text="Each camera KEEPS the address it has now - it is just written inside the camera so "
+                           "the router can never move it again. A camera may restart for a few seconds.",
+                  wraplength=720).pack(anchor="w", pady=(2, 8))
+        tv = make_tree(fr, ("ip", "role", "mac", "why", "state"),
+                       ("IP (kept)", "Type", "MAC", "Why its IP moves", "Result"),
+                       (110, 90, 140, 420, 190), first=("Camera", 190), height=16,
+                       selectmode="extended")
+        iids = {}
+        for r in rows:
+            iids[r["ip"]] = tv.insert("", "end", text=r["name"],
+                                      values=(r["ip"], "DVR / NVR" if r["role"] == "nvr" else "Camera",
+                                              r["mac"], r["why"], "waiting"))
+        bar = ttk.Frame(fr)
+        bar.pack(fill="x", pady=(8, 0))
+        status = tk.StringVar(value="")
+        ttk.Label(fr, textvariable=status, foreground="#b45309", wraplength=720).pack(anchor="w", pady=(6, 0))
+        btn = {}
+
+        def start(selected_only):
+            want = [r for r in rows if not selected_only or iids[r["ip"]] in tv.selection()]
+            if not want:
+                status.set("Select the cameras you want to lock first, or use 'Lock all'.")
+                return
+            if not messagebox.askyesno(APP, "Write the address inside %d camera(s) now?\n\nNothing changes "
+                                       "address - each one keeps the IP it has today, so the NVR / DVR channels "
+                                       "keep working. A camera may restart for a few seconds.\n\nIt is done one "
+                                       "at a time and each one is checked before the next." % len(want),
+                                       parent=win):
+                return
+            for b in btn.values():
+                b.configure(state="disabled")
+
+            def work():
+                ok = failed = 0
+                for r in want:
+                    ip = r["ip"]
+                    self.q.put(("call", lambda i=ip: tv.set(iids[i], "state", "working...")))
+                    cred = self._xmeye_cred(ip)
+                    if not cred:
+                        msg = "no working login - add it in Setup > Camera/NVR/DVR logins"
+                        failed += 1
+                    else:
+                        try:
+                            DV.set_static_ip(ip, cred[0], cred[1], ip, gw=self.gw or "")
+                            time.sleep(2)
+                            msg = "locked to %s" % ip if DV.reachable(ip) else \
+                                  "locked to %s (still restarting - re-check in a minute)" % ip
+                            ok += 1
+                        except Exception as e:  # noqa: BLE001 - one camera must never stop the run
+                            msg = "could not set it: " + str(e)[:80]
+                            failed += 1
+                    self.q.put(("call", lambda i=ip, m=msg: tv.set(iids[i], "state", m)))
+                    self.q.put(("call", lambda a=ok, f=failed: status.set(
+                        "%d locked, %d could not be done..." % (a, f))))
+
+                def done():
+                    for b in btn.values():
+                        b.configure(state="normal")
+                    status.set("Done: %d camera(s) now hold their IP inside themselves, %d could not be done "
+                               "(usually no saved login for that brand - add it in Setup > Camera/NVR/DVR "
+                               "logins, or use 'Edit IP / reboot (direct)' for that one)." % (ok, failed))
+                self.q.put(("call", done))
+            threading.Thread(target=work, daemon=True, name="camera-lock").start()
+
+        btn["all"] = ttk.Button(bar, text="Lock all (%d)" % len(rows), style="Big.TButton",
+                                command=lambda: start(False))
+        btn["all"].pack(side="left")
+        btn["sel"] = ttk.Button(bar, text="Lock selected", command=lambda: start(True))
+        btn["sel"].pack(side="left", padx=8)
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
 
     def _xmeye_cred(self, ip):
         """A working (user, password) for the XMeye/local camera at `ip`, or None. Tries the device's saved
@@ -5800,6 +5913,8 @@ class App(tk.Tk):
                 _NMAP.set_map(self.db, ip, chans, name=ip)
                 try:
                     core.save_db(self.db)
+                    # this recorder is now proven: the device lists group it under DVR / NVR from here on
+                    core.set_recorders_from_db(self.db, getattr(self, "devices", []))
                 except Exception:  # noqa: BLE001
                     pass
             else:
@@ -9281,6 +9396,12 @@ class App(tk.Tk):
     # ---------------------------------------------------------------- tables
     def fill_devices(self):
         tv = self.tv
+        # Which devices are recorders is read fresh from the saved channel maps before every draw, so a recorder
+        # read (or a new seed) splits the list into "DVR / NVR recorders" and "CCTV cameras" straight away.
+        try:
+            core.set_recorders_from_db(self.db, self.devices)
+        except Exception:  # noqa: BLE001
+            pass
         tv.delete(*tv.get_children())
         qy = self.var_q.get().strip().lower()
         bad = {}

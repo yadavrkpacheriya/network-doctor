@@ -1,3 +1,13 @@
+## Network Doctor 9.77
+
+#### agent version 2.9.47   ·   mobile 1.95.0
+
+- **"Fix all" and "Fix & clear everything" now really clear the list.** An alert the app cannot fix by itself (a breach with real proof, a failing disk, a port forward only a person should close) was counted and then left **open**, so the same rows sat on the list however often the buttons were pressed, and every later report counted up on them (Times: 7868). Now the row is always closed to a definite state: plain **Fix all** marks it **Needs you** - still listed under "Real issues only" so you act on it, but it stops re-opening and re-counting; **Fix & clear everything** takes it off the alert list as its confirmation promises, with the condition still shown on the Computers / Security pages.
+- **A PC whose issues are all handled no longer says "Noted - needs you".** A one-line-per-PC row whose own Fix column read "No action needed - all 13 items on this PC are handled" still showed the status "Noted - needs you" next to it, which looked as if nothing had been fixed. Such a row now reads **Handled - nothing to do (13)** (or "Fixed (all 13)").
+- **The "keeps coming back - needs a permanent fix" banner only counts what still needs you.** It treated every alert that was not literally "fixed" as still open, so two problems whose every log entry already read *acknowledged* kept the banner (and its Send-to-Claude button) alive.
+- **DVR / NVR recorders are listed apart from the cameras again.** A recorder that serves no readable web page (XMeye / DVRIP only) and is named or tagged like a camera was grouped with the 46 cameras it records. The app already knows its recorders - anything with a saved channel map is one - so that proof now decides: recorders go in **DVR / NVR recorders**, and a camera sitting on a recorder's channel is a camera, whatever it is called.
+- **New: "Stop cameras changing their IP" (Cameras & DVR / NVR page).** Cameras here keep moving to a different address, which breaks the recorder channel pointing at them. A router reservation cannot hold them - most of these boards invent a new (locally administered) MAC on every boot, and some ship with a cloned / blank MAC shared by several cameras, and a reservation is keyed by MAC. The new screen lists every camera and recorder with **why** its IP moves, then writes the address **inside the camera** (DHCP off) one at a time, verifying each. Nothing moves to a new address - every camera keeps the IP it has today, so recorder channels, saved maps and tags all stay correct.
+
 ## Network Doctor 9.76
 
 #### agent version 2.9.47   ·   mobile 1.95.0

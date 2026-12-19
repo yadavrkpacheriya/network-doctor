@@ -38,6 +38,18 @@ STATUS_LABEL = {
 NEEDS_ATTENTION = ("open", "needs_you")
 
 
+def held_status(clear_everything):
+    """What 'Fix all' must store for an alert it CANNOT fix by itself - a breach with real proof, a failing disk,
+    a port forward only a person should close. Either way the row is CLOSED to a definite status, never left
+    'open': an open row is re-counted by every later report, which is why the same rows sat on the list no matter
+    how often Fix all was pressed (Rakesh, 19 Dec).
+      plain Fix all           -> 'needs_you': still listed under "Real issues only" (you must act), but it stops
+                                 re-opening and re-nagging.
+      Fix & clear everything  -> 'acknowledged': off the alert list too, as that button promises; the condition
+                                 itself is still shown on the Computers / Security pages with its verdict."""
+    return "acknowledged" if clear_everything else "needs_you"
+
+
 def status_label(status):
     """Plain-words version of a stored alert status string, for display only."""
     return STATUS_LABEL.get((status or "").lower(), str(status or "").title())

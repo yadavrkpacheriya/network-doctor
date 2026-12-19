@@ -2698,8 +2698,9 @@ class AlertsTab:
             seen.add(iid)
             tv.insert("", "end", iid=iid, text=time.strftime("%d-%b %H:%M:%S", time.localtime(x["t"])),
                       values=(AL.PRIO[x["prio"]], dev, x["text"], x["fix"], x.get("count", 1),
-                              AL.status_text(x)),
-                      tags=("fixed",) if x.get("status") == "fixed" else (f"p{x['prio']}",))
+                              x.get("_status_text") or AL.status_text(x)),
+                      tags=("fixed",) if (x.get("status") == "fixed" or x.get("_status_text")) else
+                           (f"p{x['prio']}",))
             self.rows[iid] = x
             if members:
                 self.groups[iid] = members
@@ -2778,6 +2779,13 @@ class AlertsTab:
             row["prio"] = min((m["prio"] for m in live), default=min(m["prio"] for m in members))
             row["last"] = max(m["last"] for m in members)
             row["status"] = (live[0].get("status") if live else "acknowledged")
+            if not live:
+                # Say plainly that this PC's row is DONE. The row used to inherit the head alert's close reason,
+                # so a PC whose Fix column says "No action needed - all 13 items handled" showed the status
+                # "Noted - needs you" next to it, and it looked as if Fix all had changed nothing (Rakesh, 19 Dec).
+                row["_status_text"] = ("Fixed (all %d)" % len(members)
+                                       if all(m.get("status") == "fixed" for m in members)
+                                       else "Handled - nothing to do (%d)" % len(members))
             row["_members"] = members
             row["_pc"] = pc
             row["_sev_counts"] = (crit, med, low)

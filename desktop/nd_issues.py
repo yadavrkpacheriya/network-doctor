@@ -43,7 +43,11 @@ def group(items, now=None, days=1):
             g["detail"] = x.get("detail", "") or x.get("text", "") or g["detail"]
             g["item"] = x.get("item", "") or g["item"]
         g["last"] = max(g["last"], x.get("last", now))
-        if x.get("status") != "fixed":
+        # "Still open" means it STILL WANTS THE USER - open, or needs_you (a real condition only a person can
+        # settle). An alert that was closed as acknowledged / contained / fixed is handled and must not keep the
+        # "keeps coming back - needs a permanent fix" banner alive: Rakesh, 19 Dec got that banner for two
+        # problems whose every log entry already read [acknowledged].
+        if x.get("status", "open") in ("open", "needs_you", ""):
             g["open"] = True
     rows = sorted(by.values(), key=lambda r: r["count"], reverse=True)
     for r in rows:
