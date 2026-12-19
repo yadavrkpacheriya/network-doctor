@@ -10,8 +10,12 @@ environment:
 # so their versions resolve against the Flutter the runner actually has instead of being pinned here and
 # breaking the build later.
 dependencies:
+  battery_plus: ^7.1.2
   flutter:
     sdk: flutter
+  geolocator: ^14.2.0
+  http: ^1.7.0
+  shared_preferences: ^2.5.6
 
 dev_dependencies:
   flutter_test:
