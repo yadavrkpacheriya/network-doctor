@@ -1,0 +1,81 @@
+/// Dart side of the native metadata reader (MainActivity.kt). Turns the raw maps the platform channel returns
+/// into the typed records in report.dart / apps.dart. No content is ever requested or returned - see the
+/// native file's header.
+library;
+
+import 'package:flutter/services.dart';
+
+import 'apps.dart';
+import 'report.dart';
+
+class PhoneData {
+  static const _ch = MethodChannel('nd_agent/phone');
+
+  /// Has the user granted "usage access" in Settings? App-usage time needs it; without it the list is empty.
+  static Future<bool> hasUsageAccess() async {
+    try {
+      return (await _ch.invokeMethod<bool>('hasUsageAccess')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Per-app foreground seconds + data bytes over the last [hours], already named and categorised.
+  static Future<List<AppUse>> appUsage({int hours = 24}) async {
+    final out = <AppUse>[];
+    try {
+      final rows = await _ch.invokeMethod<List<dynamic>>('appUsage', {'hours': hours});
+      for (final r in rows ?? const []) {
+        final m = Map<String, dynamic>.from(r as Map);
+        final pkg = (m['package'] ?? '').toString();
+        if (pkg.isEmpty) continue;
+        final info = identify(pkg);
+        out.add(AppUse(
+          pkg,
+          name: info.name,
+          seconds: (m['seconds'] as num?)?.toInt() ?? 0,
+          rxBytes: (m['rx_bytes'] as num?)?.toInt() ?? 0,
+          txBytes: (m['tx_bytes'] as num?)?.toInt() ?? 0,
+        ));
+      }
+    } catch (_) {}
+    out.sort((a, b) => b.seconds.compareTo(a.seconds));
+    return out;
+  }
+
+  /// Call-log metadata (number, direction, time, duration). Never audio.
+  static Future<List<CallRecord>> callLog({int max = 200}) async {
+    final out = <CallRecord>[];
+    try {
+      final rows = await _ch.invokeMethod<List<dynamic>>('callLog', {'max': max});
+      for (final r in rows ?? const []) {
+        final m = Map<String, dynamic>.from(r as Map);
+        out.add(CallRecord(
+          (m['number'] ?? '').toString(),
+          (m['direction'] ?? 'other').toString(),
+          DateTime.fromMillisecondsSinceEpoch((m['date'] as num?)?.toInt() ?? 0),
+          seconds: (m['seconds'] as num?)?.toInt() ?? 0,
+          contact: (m['contact'] ?? '').toString(),
+        ));
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// SMS metadata (number, direction, time). Never the message body.
+  static Future<List<SmsRecord>> smsLog({int max = 200}) async {
+    final out = <SmsRecord>[];
+    try {
+      final rows = await _ch.invokeMethod<List<dynamic>>('smsLog', {'max': max});
+      for (final r in rows ?? const []) {
+        final m = Map<String, dynamic>.from(r as Map);
+        out.add(SmsRecord(
+          (m['number'] ?? '').toString(),
+          (m['direction'] ?? 'in').toString(),
+          DateTime.fromMillisecondsSinceEpoch((m['date'] as num?)?.toInt() ?? 0),
+        ));
+      }
+    } catch (_) {}
+    return out;
+  }
+}

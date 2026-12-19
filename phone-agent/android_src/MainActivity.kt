@@ -1,0 +1,167 @@
+package com.pacheriya.nd_agent
+
+import android.app.AppOpsManager
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.Process
+import android.provider.CallLog
+import android.provider.Telephony
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.Calendar
+
+/**
+ * Native data for the Network Doctor Agent.
+ *
+ * Everything here is METADATA only, by deliberate design (Rakesh, 19 Dec):
+ *   - app usage  : seconds in the foreground per package (UsageStatsManager) + bytes per package
+ *                  (NetworkStatsManager). No idea what was typed or shown.
+ *   - call log   : number, type (in/out/missed), date, duration. Never the audio - Android cannot record a
+ *                  call from a normal app anyway, and we do not try.
+ *   - sms        : address, type (in/out), date. The BODY column is never read.
+ *
+ * There is no NotificationListener and no AccessibilityService in this app, so WhatsApp/Instagram message
+ * contents and their per-contact chats are never touched - only each app's foreground time and data volume.
+ */
+class MainActivity : FlutterActivity() {
+    private val channel = "nd_agent/phone"
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channel).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "hasUsageAccess" -> result.success(hasUsageAccess())
+                    "appUsage" -> result.success(appUsage((call.argument<Int>("hours") ?: 24)))
+                    "callLog" -> result.success(callLog((call.argument<Int>("max") ?: 200)))
+                    "smsLog" -> result.success(smsLog((call.argument<Int>("max") ?: 200)))
+                    else -> result.notImplemented()
+                }
+            } catch (e: Throwable) {
+                // never crash the phone over a read: hand back nothing and let the Dart side carry on
+                result.success(null)
+            }
+        }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        return try {
+            val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                ops.unsafeCheckOpNoThrow("android:get_usage_stats", Process.myUid(), packageName)
+            else
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow("android:get_usage_stats", Process.myUid(), packageName)
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    private fun appUsage(hours: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        if (!hasUsageAccess()) return out
+        val end = System.currentTimeMillis()
+        val start = end - hours.toLong() * 3600_000L
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val stats = usm.queryAndAggregateUsageStats(start, end) ?: return out
+        val data = perPackageBytes(start, end)
+        for ((pkg, u) in stats) {
+            val secs = (u.totalTimeInForeground / 1000L)
+            val bytes = data[pkg]
+            if (secs <= 0 && bytes == null) continue
+            val row = HashMap<String, Any>()
+            row["package"] = pkg
+            row["seconds"] = secs
+            row["rx_bytes"] = bytes?.first ?: 0L
+            row["tx_bytes"] = bytes?.second ?: 0L
+            out.add(row)
+        }
+        return out
+    }
+
+    // bytes per uid -> resolved to package. Best-effort: needs READ_PHONE_STATE on some OEMs; returns what it can.
+    private fun perPackageBytes(start: Long, end: Long): Map<String, Pair<Long, Long>> {
+        val map = HashMap<String, Pair<Long, Long>>()
+        try {
+            val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+            val pm = packageManager
+            for (type in intArrayOf(ConnectivityManager.TYPE_WIFI, ConnectivityManager.TYPE_MOBILE)) {
+                val summary = nsm.querySummary(type, null, start, end) ?: continue
+                val bucket = NetworkStats.Bucket()
+                while (summary.hasNextBucket()) {
+                    summary.getNextBucket(bucket)
+                    val pkgs = pm.getPackagesForUid(bucket.uid) ?: continue
+                    val pkg = pkgs.firstOrNull() ?: continue
+                    val prev = map[pkg] ?: Pair(0L, 0L)
+                    map[pkg] = Pair(prev.first + bucket.rxBytes, prev.second + bucket.txBytes)
+                }
+                summary.close()
+            }
+        } catch (e: Throwable) {
+            // no permission / OEM restriction: usage seconds still work, data just comes back 0
+        }
+        return map
+    }
+
+    private fun callLog(max: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        val since = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }.timeInMillis
+        val cols = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE,
+                CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME)
+        contentResolver.query(CallLog.Calls.CONTENT_URI, cols,
+                "${CallLog.Calls.DATE}>=?", arrayOf(since.toString()),
+                "${CallLog.Calls.DATE} DESC").use { c ->
+            if (c == null) return out
+            var n = 0
+            while (c.moveToNext() && n < max) {
+                val type = c.getInt(1)
+                val dir = when (type) {
+                    CallLog.Calls.INCOMING_TYPE -> "in"
+                    CallLog.Calls.OUTGOING_TYPE -> "out"
+                    CallLog.Calls.MISSED_TYPE -> "missed"
+                    CallLog.Calls.REJECTED_TYPE -> "rejected"
+                    else -> "other"
+                }
+                val row = HashMap<String, Any>()
+                row["number"] = c.getString(0) ?: ""
+                row["direction"] = dir
+                row["date"] = c.getLong(2)
+                row["seconds"] = c.getLong(3)
+                row["contact"] = c.getString(4) ?: ""
+                out.add(row)
+                n++
+            }
+        }
+        return out
+    }
+
+    // SMS METADATA ONLY: address, type, date. The BODY column is deliberately NOT in the projection.
+    private fun smsLog(max: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        val since = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }.timeInMillis
+        val cols = arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.TYPE, Telephony.Sms.DATE)
+        contentResolver.query(Telephony.Sms.CONTENT_URI, cols,
+                "${Telephony.Sms.DATE}>=?", arrayOf(since.toString()),
+                "${Telephony.Sms.DATE} DESC").use { c ->
+            if (c == null) return out
+            var n = 0
+            while (c.moveToNext() && n < max) {
+                val type = c.getInt(1)
+                val dir = if (type == Telephony.Sms.MESSAGE_TYPE_SENT) "out" else "in"
+                val row = HashMap<String, Any>()
+                row["number"] = c.getString(0) ?: ""
+                row["direction"] = dir
+                row["date"] = c.getLong(2)
+                out.add(row)
+                n++
+            }
+        }
+        return out
+    }
+}

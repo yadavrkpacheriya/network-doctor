@@ -102,6 +102,80 @@ Map<String, dynamic> usageReport({
   };
 }
 
+/// One call, as METADATA only - who, which way, when, how long. Never the audio, never a recording. This is
+/// the line agreed with Rakesh (19 Dec): a company phone may log that a call happened, not listen to it.
+class CallRecord {
+  const CallRecord(this.number, this.direction, this.at, {this.seconds = 0, this.contact = ''});
+  final String number; // may be masked to the last 4 digits for display; stored as the phone reports it
+  final String direction; // in | out | missed | rejected
+  final DateTime at;
+  final int seconds;
+  final String contact;
+
+  Map<String, dynamic> toJson() => {
+        'number': number,
+        'direction': direction,
+        'at': at.toUtc().toIso8601String(),
+        'seconds': seconds,
+        if (contact.isNotEmpty) 'contact': contact,
+      };
+}
+
+/// SMS as METADATA only - direction, the other number, when. NEVER the message text. Reading the words of a
+/// text would sweep in OTPs, bank codes and the private messages of people who never consented; this records
+/// only that a message passed, which is what a company-device policy can legitimately cover.
+class SmsRecord {
+  const SmsRecord(this.number, this.direction, this.at, {this.contact = ''});
+  final String number;
+  final String direction; // in | out
+  final DateTime at;
+  final String contact;
+
+  Map<String, dynamic> toJson() => {
+        'number': number,
+        'direction': direction,
+        'at': at.toUtc().toIso8601String(),
+        if (contact.isNotEmpty) 'contact': contact,
+      };
+}
+
+/// The communications report - calls-<device>.json. Metadata rows plus a tally, so the admin app can show
+/// "14 calls, 2 missed, 1h 20m" without ever holding the content of a single one.
+Map<String, dynamic> callsReport({
+  required String deviceId,
+  required List<CallRecord> calls,
+  required List<SmsRecord> sms,
+  DateTime? day,
+}) {
+  final d = day ?? DateTime.now();
+  int inC = 0, outC = 0, missed = 0, secs = 0;
+  for (final c in calls) {
+    if (c.direction == 'in') inC++;
+    if (c.direction == 'out') outC++;
+    if (c.direction == 'missed' || c.direction == 'rejected') missed++;
+    secs += c.seconds;
+  }
+  final smsIn = sms.where((s) => s.direction == 'in').length;
+  final smsOut = sms.where((s) => s.direction == 'out').length;
+  return {
+    'pc': safeDeviceId(deviceId),
+    'kind': 'phone',
+    'day': '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}',
+    'summary': {
+      'calls_in': inC,
+      'calls_out': outC,
+      'calls_missed': missed,
+      'call_seconds': secs,
+      'sms_in': smsIn,
+      'sms_out': smsOut,
+    },
+    'calls': [for (final c in calls) c.toJson()],
+    'sms': [for (final s in sms) s.toJson()],
+    'content': 'metadata-only', // a marker the app can show: no bodies, no audio were ever collected
+  };
+}
+
 /// One app's share of the day.
 class AppUse {
   const AppUse(this.package, {this.name = '', this.seconds = 0, this.rxBytes = 0, this.txBytes = 0});

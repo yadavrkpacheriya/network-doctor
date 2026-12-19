@@ -186,9 +186,14 @@ class _HomePageState extends State<HomePage> {
               SizedBox(height: 6),
               Text('• Where the phone is, when it moves - and which office / branch / client site that is.\n'
                   '• Battery level, so a phone about to die is not mistaken for one switched off.\n'
+                  '• How long each app is used and how much data it uses (time on WhatsApp, Instagram, '
+                  'YouTube and the rest).\n'
+                  '• Call and SMS records: the number, in or out, the time and how long - a log that a call '
+                  'or text happened.\n'
                   '• The phone name, the person and the department it was given to.\n\n'
-                  'It does NOT read messages, calls, photos or the screen. Nothing is sent while it is '
-                  'stopped, and everything waits on the phone until it can reach the office.'),
+                  'It does NOT read the words of your messages or WhatsApp/Instagram chats, does NOT record '
+                  'calls, and does NOT see your photos or your screen. Nothing is sent while it is stopped, '
+                  'and everything waits on the phone until it can reach the office.'),
             ]),
           ),
         ),

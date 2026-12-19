@@ -11,9 +11,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'geo.dart';
+import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.0.0';
+const agentVersion = '1.1.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -108,6 +109,7 @@ class Agent {
   final OutboxStore store = OutboxStore();
   final _battery = Battery();
   StreamSubscription<Position>? _sub;
+  Timer? _usageTimer;
   Fix? _last;
   final List<Fix> _today = [];
   void Function(String)? onStatus;
@@ -139,16 +141,49 @@ class Agent {
       ),
     );
     _sub = Geolocator.getPositionStream(locationSettings: opts).listen(_onPosition);
+    // app usage + call/SMS metadata are collected on a slow timer (not per-GPS-fix): once at start, then hourly.
+    _usageTimer?.cancel();
+    _usageTimer = Timer.periodic(const Duration(hours: 1), (_) => collectUsage());
     onStatus?.call('Running.');
     await _report();
+    await collectUsage();
   }
 
   Future<void> stop() async {
     await _sub?.cancel();
     _sub = null;
+    _usageTimer?.cancel();
+    _usageTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
+  }
+
+  /// Build usage-<device>.json (app time + data) and conn-<device>.json (call + SMS METADATA - never content),
+  /// then try to send. Safe to call any time; does nothing harmful when permissions are not granted (the lists
+  /// just come back empty).
+  Future<void> collectUsage() async {
+    final dev = settings.deviceId;
+    try {
+      final apps = await PhoneData.appUsage(hours: 24);
+      if (apps.isNotEmpty) {
+        store.box.addLatest(Pending(
+          reportFileName('usage', dev),
+          jsonEncode(usageReport(deviceId: dev, apps: apps)),
+        ));
+      }
+      final calls = await PhoneData.callLog();
+      final sms = await PhoneData.smsLog();
+      if (calls.isNotEmpty || sms.isNotEmpty) {
+        store.box.addLatest(Pending(
+          reportFileName('conn', dev),
+          jsonEncode(callsReport(deviceId: dev, calls: calls, sms: sms)),
+        ));
+      }
+    } catch (_) {
+      // a reader failing must never stop location reporting
+    }
+    await flush();
   }
 
   Future<void> _onPosition(Position pos) async {
