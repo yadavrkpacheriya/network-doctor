@@ -31,6 +31,7 @@ SOURCE_FILES = ["NetworkDoctor.py", "nd_core.py", "nd_monitor.py", "nd_update.py
 UA = {"User-Agent": "NetworkDoctor-updater", "Accept": "application/vnd.github+json"}
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
+IS_WIN = not (IS_MAC or IS_LINUX)
 # the file each kind of computer downloads from a release
 ASSET = "NetworkDoctor-macOS.zip" if IS_MAC else ("NetworkDoctor-Linux" if IS_LINUX else "NetworkDoctor.exe")
 # Where the .deb package installs the binary (see linux/build_deb.sh) - owned by root and tracked by dpkg,
@@ -50,6 +51,41 @@ def is_packaged_install():
         return IS_LINUX and posixpath.dirname(posixpath.abspath(sys.executable)) == PACKAGED_INSTALL_DIR
     except Exception:
         return False
+
+
+SETUP_ASSET = "NetworkDoctor-Setup.exe"      # the installer, used when the app cannot replace its own exe
+
+
+def install_dir_writable(path=None):
+    """Can this copy replace its own .exe where it stands?
+
+    Rakesh, 19 Dec ("auto update both mobile and desktop app"): the installer puts the app in
+    C:\\Program Files\\Network Doctor, and the updater's helper does `move /y new old` there. Program Files is
+    not writable by an ordinary user, so the move failed 40 times and the update quietly gave up - which is
+    why every new version had to be installed by hand. When this returns False the updater fetches the SETUP
+    .exe instead and runs it silently, elevated, which is the supported way to update an installed copy."""
+    folder = path or os.path.dirname(os.path.abspath(sys.executable))
+    probe = os.path.join(folder, ".nd_write_test")
+    try:
+        with open(probe, "w", encoding="ascii") as f:
+            f.write("x")
+        os.remove(probe)
+        return True
+    except Exception:  # noqa: BLE001 - no permission, read-only media, anything: treat as not writable
+        return False
+
+
+_SETUP_MODE = None
+
+
+def use_setup_installer():
+    """True for a frozen Windows copy that cannot overwrite itself (an installed, non-elevated app).
+    Worked out once per run - the answer cannot change while the app is open, and the check writes a probe
+    file, which is not worth doing on every 20-minute update check."""
+    global _SETUP_MODE
+    if _SETUP_MODE is None:
+        _SETUP_MODE = bool(IS_WIN and is_frozen() and not install_dir_writable())
+    return _SETUP_MODE
 
 
 def deb_asset_name(version):
@@ -136,7 +172,12 @@ def check(current_version, timeout=15):
     version = tag.lstrip("v")
     # the .deb-installed copy downloads and installs the .deb itself (apply_deb), not the bare
     # NetworkDoctor-Linux binary - its asset name carries the version number, unlike every other ASSET
-    asset_name = deb_asset_name(version) if (IS_LINUX and is_packaged_install()) else ASSET
+    if IS_LINUX and is_packaged_install():
+        asset_name = deb_asset_name(version)
+    elif use_setup_installer():
+        asset_name = SETUP_ASSET      # an installed copy updates itself by running the installer, silently
+    else:
+        asset_name = ASSET
     assets = {a.get("name"): a for a in data.get("assets", [])}
     exe = assets.get(asset_name)
     sha = assets.get(asset_name + ".sha256")
@@ -170,6 +211,11 @@ def download_exe(info, progress=lambda done, total: None):
         # needs a scratch spot for apply_deb() to hand to 'pkexec apt-get install -y <path>'
         folder = tempfile.gettempdir()
         dest = os.path.join(folder, info.get("asset_name") or deb_asset_name(info["version"]))
+    elif info.get("asset_name") == SETUP_ASSET:
+        # An installed copy cannot write to its own folder (Program Files), so the installer is downloaded to
+        # the temp folder and run from there - see apply_setup.
+        folder = tempfile.gettempdir()
+        dest = os.path.join(folder, SETUP_ASSET)
     else:
         folder = os.path.dirname(sys.executable) if is_frozen() else tempfile.gettempdir()
         dest = os.path.join(folder, "NetworkDoctor.new" if IS_LINUX else "NetworkDoctor.new.exe")
@@ -264,8 +310,56 @@ def apply_update(path, args=()):
         apply_deb(path, args)
     elif IS_LINUX:
         apply_linux(path, args)
+    elif str(path).lower().endswith("setup.exe"):
+        apply_setup(path, args)
     else:
         apply_exe(path, args)
+
+
+def apply_setup(path, args=()):
+    """Update an INSTALLED copy by running the downloaded installer silently, with a UAC prompt.
+
+    An installed app lives in Program Files, which it cannot write to, so swapping its own .exe never worked
+    (see install_dir_writable). The installer can: Inno Setup replaces the files, keeps the Start-menu and
+    uninstall entries correct, and /VERYSILENT means the only thing the user sees is Windows asking for
+    permission once. A tiny helper runs it AFTER this process exits - the installer cannot replace a running
+    .exe either - and then starts the new version. Caller must exit."""
+    exe = sys.executable
+    bat = os.path.join(tempfile.gettempdir(), f"nd_setup_{int(time.time())}.cmd")
+    # /RESTARTAPPLICATIONS is deliberately NOT used: the helper starts the app itself, with our own arguments.
+    script = f"""@echo off
+ping -n 3 127.0.0.1 >nul
+"{path}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL
+if errorlevel 1 (
+  echo Network Doctor could not install the update - run "{path}" by hand. > "%TEMP%\\NetworkDoctor_update_failed.txt"
+  set PYINSTALLER_RESET_ENVIRONMENT=1
+  start "" "{exe}" --update-failed
+  goto end
+)
+del "{path}" >nul 2>&1
+set PYINSTALLER_RESET_ENVIRONMENT=1
+start "" "{exe}" {" ".join(args)}
+:end
+del "%~f0"
+"""
+    with open(bat, "w", encoding="ascii", errors="replace") as f:
+        f.write(script)
+    kw = dict(creationflags=0x08000000, close_fds=True, env=clean_env())
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0
+        kw["startupinfo"] = si
+    except AttributeError:
+        pass
+    # ShellExecute "runas" so Windows asks for permission once; without it the silent install just fails.
+    try:
+        import ctypes
+        if ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", f'/c "{bat}"', None, 0) > 32:
+            return
+    except Exception:  # noqa: BLE001 - fall back to a plain start (works when already elevated)
+        pass
+    subprocess.Popen(["cmd", "/c", bat], **kw)
 
 
 def apply_deb(path, args=()):
