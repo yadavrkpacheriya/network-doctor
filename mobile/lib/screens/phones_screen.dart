@@ -249,6 +249,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
     final perApp = Map<String, dynamic>.from((pol['per_app_limit_min'] as Map?) ?? const {});
     bool shots = pol['screenshots'] == true;
     double shotEvery = ((pol['shot_every_min'] as num?)?.toDouble() ?? 15).clamp(5, 60);
+    bool lockUninstall = pol['lock_uninstall'] == true;
     // the apps most worth a daily cap
     const common = {
       'com.google.android.youtube': 'YouTube',
@@ -292,6 +293,13 @@ class _PhonesScreenState extends State<PhonesScreen> {
                   subtitle: const Text('Block adult websites & apps, force safe search / YouTube Restricted'),
                   value: safe,
                   onChanged: (v) => setM(() => safe = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Stop uninstall'),
+                  subtitle: const Text('Block removing the agent from this phone. The phone allows device admin '
+                      'once; after that, uninstall is blocked until it is turned off again.'),
+                  value: lockUninstall,
+                  onChanged: (v) => setM(() => lockUninstall = v)),
               SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Screen check'),
@@ -382,6 +390,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
       'allow_during_bedtime': (pol['allow_during_bedtime'] as List?) ?? const [],
       'screenshots': shots,
       'shot_every_min': shotEvery.round(),
+      'lock_uninstall': lockUninstall,
     };
     try {
       await PcLink.setPhonePolicy(pc, '${phone['id']}', policy);

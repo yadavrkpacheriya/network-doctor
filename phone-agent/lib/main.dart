@@ -168,6 +168,22 @@ class _HomePageState extends State<HomePage> {
                   child: const Text('Allow')),
             ),
           ),
+        if ((_agent?.needsAdmin ?? false))
+          Card(
+            color: const Color(0xFFFFF4E5),
+            child: ListTile(
+              leading: const Icon(Icons.lock_outline, color: Colors.orange),
+              title: const Text('Uninstall lock needs one tap'),
+              subtitle: const Text('The office asked that this app not be removable from this phone. Tap to turn '
+                  'on device admin once - after that, uninstalling is blocked until it is turned off again.'),
+              trailing: FilledButton(
+                  onPressed: () async {
+                    await _agent?.enableUninstallLock();
+                    setState(() {});
+                  },
+                  child: const Text('Allow')),
+            ),
+          ),
         Row(children: [
           Expanded(
             child: FilledButton.icon(

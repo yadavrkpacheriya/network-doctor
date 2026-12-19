@@ -31,6 +31,7 @@ class Policy {
     this.safeContent = true, // block adult apps + force safe DNS
     this.screenshots = false, // periodic screen check (one-time on-phone approval)
     this.shotEveryMin = 15,
+    this.lockUninstall = false, // block uninstall via Device Admin (one-time on-phone approval)
   });
 
   final bool enabled;
@@ -43,6 +44,7 @@ class Policy {
   final bool safeContent;
   final bool screenshots;
   final int shotEveryMin;
+  final bool lockUninstall;
 
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
@@ -55,6 +57,7 @@ class Policy {
         'safe_content': safeContent,
         'screenshots': screenshots,
         'shot_every_min': shotEveryMin,
+        'lock_uninstall': lockUninstall,
       };
 
   static Policy fromJson(Map<String, dynamic> j) => Policy(
@@ -71,6 +74,7 @@ class Policy {
         safeContent: j['safe_content'] != false,
         screenshots: j['screenshots'] == true,
         shotEveryMin: (j['shot_every_min'] as num?)?.toInt() ?? 15,
+        lockUninstall: j['lock_uninstall'] == true,
       );
 }
 

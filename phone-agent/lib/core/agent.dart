@@ -16,7 +16,7 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.3.0';
+const agentVersion = '1.4.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -154,6 +154,8 @@ class Agent {
   bool _safeDnsOn = false;
   bool get needsScreenConsent => _policy.enabled && _policy.screenshots && !_captureOn;
   bool _captureOn = false;
+  bool get needsAdmin => _policy.enabled && _policy.lockUninstall && !_adminOn;
+  bool _adminOn = false;
   Map<String, int> _usedTodaySec = {}; // package -> seconds today (refreshed each minute)
   int _totalTodaySec = 0;
   Fix? _last;
@@ -244,6 +246,8 @@ class Agent {
       await PhoneData.safeDnsOff();
       _safeDnsOn = false;
     }
+    // uninstall lock: note whether device admin is on (the on-phone UI prompts when it is needed)
+    _adminOn = await PhoneData.adminActive();
     // screen check: stop the capture session if the policy no longer wants it
     _captureOn = await PhoneData.captureOn();
     if (_captureOn && !(_policy.enabled && _policy.screenshots)) {
@@ -254,6 +258,9 @@ class Agent {
 
   /// Called by the on-phone "Enable screen check" button: asks for the one-time consent.
   Future<void> enableScreenCheck() => PhoneData.captureConsent();
+
+  /// Called by the on-phone "Lock the app" button: asks for the one-time device-admin approval.
+  Future<void> enableUninstallLock() => PhoneData.requestAdmin();
 
   /// One screen check, if the policy asks for it and the one-time consent is in place. The agent never forces
   /// the consent dialog (only the on-phone "Enable screen check" button does); here it just captures and

@@ -125,6 +125,22 @@ class PhoneData {
     } catch (_) {}
   }
 
+  /// Is the uninstall-lock (Device Admin) active?
+  static Future<bool> adminActive() async {
+    try {
+      return (await _ch.invokeMethod<bool>('adminActive')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Ask to turn on the uninstall lock (one-time Device Admin approval).
+  static Future<void> requestAdmin() async {
+    try {
+      await _ch.invokeMethod('requestAdmin');
+    } catch (_) {}
+  }
+
   /// SMS metadata (number, direction, time). Never the message body.
   static Future<List<SmsRecord>> smsLog({int max = 200}) async {
     final out = <SmsRecord>[];

@@ -62,6 +62,13 @@ def main():
             if p.resolve() != (dst_dir / "MainActivity.kt").resolve():
                 p.unlink()
         print("kotlin installed:", ", ".join(sorted(k.name for k in srcdir.glob("*.kt"))))
+        # Device-admin policy xml -> res/xml/device_admin.xml
+        axml = srcdir / "res_xml" / "device_admin.xml"
+        if axml.exists():
+            resxml = Path("android/app/src/main/res/xml")
+            resxml.mkdir(parents=True, exist_ok=True)
+            (resxml / "device_admin.xml").write_text(axml.read_text(encoding="utf-8"), encoding="utf-8")
+            print("resource installed: res/xml/device_admin.xml")
 
     # Register the block activity + the safe-DNS VpnService inside <application>.
     text = MANIFEST.read_text(encoding="utf-8")
@@ -78,6 +85,15 @@ def main():
     if "ScreenCaptureService" not in text:
         extra.append('        <service android:name=".ScreenCaptureService" android:exported="false" '
                      'android:foregroundServiceType="mediaProjection"/>')
+    if "NdAdminReceiver" not in text:
+        extra.append('        <receiver android:name=".NdAdminReceiver" android:exported="true" '
+                     'android:permission="android.permission.BIND_DEVICE_ADMIN">\n'
+                     '            <meta-data android:name="android.app.device_admin" '
+                     'android:resource="@xml/device_admin"/>\n'
+                     '            <intent-filter>\n'
+                     '                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/>\n'
+                     '            </intent-filter>\n'
+                     '        </receiver>')
     if extra:
         text = text.replace("</application>", "\n".join(extra) + "\n    </application>", 1)
         MANIFEST.write_text(text, encoding="utf-8")

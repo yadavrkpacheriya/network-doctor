@@ -55,6 +55,9 @@ class MainActivity : FlutterActivity() {
                     "captureOn" -> result.success(ScreenCaptureService.running)
                     "captureScreenshot" -> result.success(ScreenCaptureService.instance?.grab())
                     "stopCapture" -> { stopCapture(); result.success(true) }
+                    // --- uninstall lock (device admin) ---
+                    "adminActive" -> result.success(adminActive())
+                    "requestAdmin" -> { requestAdmin(); result.success(true) }
                     else -> result.notImplemented()
                 }
             } catch (e: Throwable) {
@@ -139,6 +142,29 @@ class MainActivity : FlutterActivity() {
             startService(Intent(this, ScreenCaptureService::class.java).apply {
                 action = ScreenCaptureService.ACTION_STOP
             })
+        } catch (_: Throwable) {}
+    }
+
+    private fun adminComponent() = android.content.ComponentName(this, NdAdminReceiver::class.java)
+
+    private fun adminActive(): Boolean {
+        return try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+            dpm.isAdminActive(adminComponent())
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // Ask to turn on Device Admin ONCE. After that, Android blocks uninstalling the app until admin is turned
+    // back off in Settings - the child cannot just tap uninstall.
+    private fun requestAdmin() {
+        try {
+            val i = Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            i.putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent())
+            i.putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Turn this on so this managed phone's Network Doctor app cannot be uninstalled without approval.")
+            startActivity(i)
         } catch (_: Throwable) {}
     }
 

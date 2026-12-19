@@ -91,7 +91,10 @@ void main() {
         perAppLimitMin: {'com.google.android.youtube': 30},
         blocked: {'com.tinder'},
         allowDuringBedtime: {'com.google.android.dialer'},
-        safeContent: true);
+        safeContent: true,
+        screenshots: true,
+        shotEveryMin: 20,
+        lockUninstall: true);
     final q = Policy.fromJson(p.toJson());
     expect(q.dailyLimitMin, 90);
     expect(q.bedtimeStartHour, 21);
@@ -99,6 +102,9 @@ void main() {
     expect(q.blocked.contains('com.tinder'), isTrue);
     expect(q.allowDuringBedtime.contains('com.google.android.dialer'), isTrue);
     expect(q.safeContent, isTrue);
+    expect(q.screenshots, isTrue);
+    expect(q.shotEveryMin, 20);
+    expect(q.lockUninstall, isTrue);
     expect(decide(q, 'com.tinder', hour: 12).blocked, isTrue);
   });
 }
