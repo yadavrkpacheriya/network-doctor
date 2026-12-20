@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import 'core/agent.dart';
 import 'core/geo.dart';
+import 'core/parental.dart';
 
 void main() => runApp(const AgentApp());
 
@@ -54,6 +55,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _edit() async {
     final s = _s!;
     final server = TextEditingController(text: s.serverUrl);
+    final lan = TextEditingController(text: s.lanUrl);
     final key = TextEditingController(text: s.reportKey);
     final device = TextEditingController(text: s.deviceId);
     final owner = TextEditingController(text: s.owner);
@@ -65,6 +67,7 @@ class _HomePageState extends State<HomePage> {
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             _f(server, 'Office address', 'https://nd.pacheriya.com'),
+            _f(lan, 'Office Wi-Fi address (optional)', 'http://192.168.0.70:8787 - works with no internet'),
             _f(key, 'Report key', 'from Network Doctor on the IT PC'),
             _f(device, 'Phone name', 'Sales phone 1'),
             _f(owner, 'Used by', 'name'),
@@ -80,6 +83,7 @@ class _HomePageState extends State<HomePage> {
     if (ok != true) return;
     s
       ..serverUrl = server.text
+      ..lanUrl = lan.text
       ..reportKey = key.text
       ..deviceId = device.text
       ..owner = owner.text
@@ -103,6 +107,135 @@ class _HomePageState extends State<HomePage> {
       _status = f == null ? 'No location yet - is permission set to "Allow all the time"?' : 'Location updated.';
     });
     if (f != null) await _agent?.flush();
+  }
+
+  // PIN-gate, then open the on-phone controls. These work with NO office network at all - for a home or
+  // child phone the parent sets limits here, and the agent enforces them fully offline.
+  Future<void> _openLocalControls() async {
+    final a = _agent;
+    if (a == null) return;
+    if (!a.hasPin) {
+      final pin = await _askPin('Set a parent PIN', 'Create a PIN so only you can change these controls.');
+      if (pin == null || pin.length < 4) {
+        if (pin != null && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PIN must be at least 4 digits')));
+        }
+        return;
+      }
+      await a.setParentPin(pin);
+    } else {
+      final pin = await _askPin('Enter parent PIN', 'Enter your PIN to change the controls on this phone.');
+      if (pin == null) return;
+      if (!a.checkPin(pin)) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Wrong PIN')));
+        return;
+      }
+    }
+    await _editLocalPolicy();
+  }
+
+  Future<String?> _askPin(String title, String blurb) {
+    final ctl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(blurb, style: const TextStyle(fontSize: 13)),
+          const SizedBox(height: 10),
+          TextField(
+              controller: ctl,
+              autofocus: true,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'PIN')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctl.text.trim()), child: const Text('OK')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editLocalPolicy() async {
+    final a = _agent!;
+    final p = a.localPolicy;
+    bool enabled = p.enabled, safe = p.safeContent, shots = p.screenshots, lock = p.lockUninstall;
+    double daily = p.dailyLimitMin.toDouble().clamp(0, 600);
+    int bedStart = p.bedtimeStartHour, bedEnd = p.bedtimeEndHour;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(builder: (c, setD) {
+        Widget hour(String label, int v, void Function(int) on) => Row(children: [
+              Expanded(child: Text(label)),
+              DropdownButton<int>(
+                  value: v,
+                  items: [
+                    const DropdownMenuItem(value: -1, child: Text('off')),
+                    for (var h = 0; h < 24; h++)
+                      DropdownMenuItem(value: h, child: Text('${h.toString().padLeft(2, '0')}:00')),
+                  ],
+                  onChanged: (x) => setD(() => on(x ?? -1))),
+            ]);
+        return AlertDialog(
+          title: const Text('Controls on this phone'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Controls on'),
+                  value: enabled,
+                  onChanged: (v) => setD(() => enabled = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Safe content (block adult, safe search)'),
+                  value: safe,
+                  onChanged: (v) => setD(() => safe = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Screen check (every minute, in use)'),
+                  value: shots,
+                  onChanged: (v) => setD(() => shots = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Stop uninstall (device admin)'),
+                  value: lock,
+                  onChanged: (v) => setD(() => lock = v)),
+              Row(children: [
+                const Expanded(child: Text('Daily screen limit')),
+                Text(daily < 1 ? 'off' : '${daily.round()} min'),
+              ]),
+              Slider(min: 0, max: 600, divisions: 40, value: daily, onChanged: (v) => setD(() => daily = v)),
+              hour('Bedtime from', bedStart, (x) => bedStart = x),
+              hour('Bedtime to', bedEnd, (x) => bedEnd = x),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+          ],
+        );
+      }),
+    );
+    if (saved != true) return;
+    await a.setLocalPolicy(Policy(
+      enabled: enabled,
+      safeContent: safe,
+      screenshots: shots,
+      shotEveryMin: p.shotEveryMin < 1 ? 1 : p.shotEveryMin,
+      lockUninstall: lock,
+      dailyLimitMin: daily.round(),
+      bedtimeStartHour: bedStart,
+      bedtimeEndHour: bedEnd,
+      perAppLimitMin: p.perAppLimitMin,
+      blocked: p.blocked,
+      allowDuringBedtime: p.allowDuringBedtime,
+    ));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved - active on this phone now')));
+      setState(() {});
+    }
   }
 
   @override
@@ -225,6 +358,12 @@ class _HomePageState extends State<HomePage> {
                 label: const Text('Check now')),
           ),
         ]),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _openLocalControls,
+          icon: const Icon(Icons.shield_moon),
+          label: const Text('Controls on this phone (works offline)'),
+        ),
         const SizedBox(height: 16),
         const Card(
           child: Padding(

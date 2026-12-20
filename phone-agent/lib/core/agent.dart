@@ -16,13 +16,14 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.7.0';
+const agentVersion = '1.8.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
-  AgentSettings({this.serverUrl = '', this.reportKey = '', this.deviceId = '', this.owner = '', this.dept = '',
-      this.sites = const [], this.running = false});
-  String serverUrl; // https://nd.pacheriya.com  (or http://192.168.0.70:8787 on the office LAN)
+  AgentSettings({this.serverUrl = '', this.lanUrl = '', this.reportKey = '', this.deviceId = '', this.owner = '',
+      this.dept = '', this.sites = const [], this.running = false});
+  String serverUrl; // https://nd.pacheriya.com - reachable from anywhere (over the internet / tunnel)
+  String lanUrl; // optional office-LAN address, e.g. http://192.168.0.70:8787 - works with NO internet on Wi-Fi
   String reportKey;
   String deviceId;
   String owner;
@@ -41,6 +42,7 @@ class AgentSettings {
     } catch (_) {}
     return AgentSettings(
       serverUrl: p.getString('server') ?? '',
+      lanUrl: p.getString('lan') ?? '',
       reportKey: p.getString('key') ?? '',
       deviceId: p.getString('device') ?? '',
       owner: p.getString('owner') ?? '',
@@ -53,6 +55,7 @@ class AgentSettings {
   Future<void> save() async {
     final p = await SharedPreferences.getInstance();
     await p.setString('server', serverUrl.trim());
+    await p.setString('lan', lanUrl.trim());
     await p.setString('key', reportKey.trim());
     await p.setString('device', deviceId.trim());
     await p.setString('owner', owner.trim());
@@ -61,7 +64,10 @@ class AgentSettings {
     await p.setBool('running', running);
   }
 
-  bool get paired => serverUrl.trim().isNotEmpty && reportKey.trim().isNotEmpty && deviceId.trim().isNotEmpty;
+  bool get paired =>
+      (serverUrl.trim().isNotEmpty || lanUrl.trim().isNotEmpty) &&
+      reportKey.trim().isNotEmpty &&
+      deviceId.trim().isNotEmpty;
 }
 
 /// Sends a report file the way the Windows agent does: POST /api/agent?name=...&replace=1 with X-ND-Report.
@@ -69,50 +75,81 @@ class Sender {
   Sender(this.settings, {http.Client? client}) : _c = client ?? http.Client();
   final AgentSettings settings;
   final http.Client _c;
+  bool online = false; // last attempt reached a PC (any endpoint) - drives the "working offline" status
+  String _lastGood = ''; // the endpoint that worked last time; tried first so a slow link isn't re-probed
 
-  Future<bool> send(Pending p) async {
-    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (base.isEmpty) return false;
-    final uri = Uri.parse('$base/api/agent?name=${Uri.encodeQueryComponent(p.name)}&replace=1');
-    try {
-      final r = await _c
-          .post(uri,
-              headers: {'X-ND-Report': settings.reportKey.trim(), 'Content-Type': p.contentType},
-              body: utf8.encode(p.body))
-          .timeout(const Duration(seconds: 20));
-      return r.statusCode >= 200 && r.statusCode < 300;
-    } catch (_) {
-      return false; // no signal, PC asleep, tunnel down: it stays in the outbox
+  /// All the ways to reach the PC, best-first: the one that worked last time, then the internet/tunnel
+  /// address, then the office-LAN address. The LAN address is what lets the phone keep reporting on the
+  /// office Wi-Fi even when the internet is down.
+  List<String> _bases() {
+    final out = <String>[];
+    void add(String u) {
+      final b = u.trim().replaceAll(RegExp(r'/+$'), '');
+      if (b.isNotEmpty && !out.contains(b)) out.add(b);
     }
+    add(_lastGood);
+    add(settings.serverUrl);
+    add(settings.lanUrl);
+    return out;
   }
 
-  /// Upload one screenshot (raw JPEG) to the PC. The office end stores it as shot-<dev>-<ts>.jpg.
-  Future<bool> sendShot(List<int> jpeg) async {
-    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (base.isEmpty) return false;
-    final uri = Uri.parse('$base/api/phone-shot?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
-    try {
-      final r = await _c
-          .post(uri,
-              headers: {'X-ND-Report': settings.reportKey.trim(), 'Content-Type': 'image/jpeg'}, body: jpeg)
-          .timeout(const Duration(seconds: 30));
-      return r.statusCode >= 200 && r.statusCode < 300;
-    } catch (_) {
-      return false;
+  /// POST to each endpoint until one accepts it. [slow] gives big uploads (screenshots) a longer timeout than
+  /// the small, latency-sensitive reports, so a stuck screenshot never holds up a location update.
+  Future<bool> _post(String path, Object body, String contentType, {bool slow = false}) async {
+    final bases = _bases();
+    if (bases.isEmpty) return false;
+    final timeout = Duration(seconds: slow ? 45 : 12);
+    for (final base in bases) {
+      try {
+        final r = await _c
+            .post(Uri.parse('$base$path'),
+                headers: {'X-ND-Report': settings.reportKey.trim(), 'Content-Type': contentType}, body: body)
+            .timeout(timeout);
+        if (r.statusCode >= 200 && r.statusCode < 300) {
+          _lastGood = base;
+          online = true;
+          return true;
+        }
+      } catch (_) {
+        // try the next endpoint (slow internet on one path, LAN still up on another)
+      }
     }
+    online = false;
+    return false;
   }
 
-  /// Fetch and clear the pending remote commands for this phone (report key auth). The PC pops them, so each
-  /// command runs once. Returns a list of {cmd, arg}; empty on any failure.
+  Future<String?> _get(String path) async {
+    final bases = _bases();
+    for (final base in bases) {
+      try {
+        final r = await _c
+            .get(Uri.parse('$base$path'), headers: {'X-ND-Report': settings.reportKey.trim()})
+            .timeout(const Duration(seconds: 12));
+        if (r.statusCode == 200) {
+          _lastGood = base;
+          online = true;
+          return utf8.decode(r.bodyBytes);
+        }
+      } catch (_) {}
+    }
+    online = false;
+    return null;
+  }
+
+  Future<bool> send(Pending p) =>
+      _post('/api/agent?name=${Uri.encodeQueryComponent(p.name)}&replace=1', utf8.encode(p.body), p.contentType);
+
+  /// Upload one screenshot (raw JPEG). Marked slow so it never starves the small location reports.
+  Future<bool> sendShot(List<int> jpeg) =>
+      _post('/api/phone-shot?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}', jpeg, 'image/jpeg',
+          slow: true);
+
+  /// Fetch and clear the pending remote commands for this phone. The PC pops them, so each runs once.
   Future<List<Map<String, dynamic>>> fetchCommands() async {
-    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (base.isEmpty) return const [];
-    final uri = Uri.parse('$base/api/phone-cmd?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    final body = await _get('/api/phone-cmd?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    if (body == null) return const [];
     try {
-      final r = await _c
-          .get(uri, headers: {'X-ND-Report': settings.reportKey.trim()}).timeout(const Duration(seconds: 15));
-      if (r.statusCode != 200) return const [];
-      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final j = jsonDecode(body);
       final list = (j is Map ? j['commands'] : j) as List?;
       if (list == null) return const [];
       return [for (final c in list) Map<String, dynamic>.from(c as Map)];
@@ -121,17 +158,13 @@ class Sender {
     }
   }
 
-  /// Fetch this phone's parental/screen-time policy from the PC. Returns null on any failure (keep the last
-  /// policy running - a dropped connection must not quietly lift a child's controls).
+  /// Fetch this phone's parental/screen-time policy. Returns null on any failure (keep the last policy running -
+  /// a dropped connection must not quietly lift a child's controls; they keep working fully offline).
   Future<Policy?> fetchPolicy() async {
-    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (base.isEmpty) return null;
-    final uri = Uri.parse('$base/api/phone-policy?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    final body = await _get('/api/phone-policy?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    if (body == null) return null;
     try {
-      final r = await _c
-          .get(uri, headers: {'X-ND-Report': settings.reportKey.trim()}).timeout(const Duration(seconds: 15));
-      if (r.statusCode != 200) return null;
-      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final j = jsonDecode(body);
       if (j is! Map) return null;
       return Policy.fromJson(Map<String, dynamic>.from(j));
     } catch (_) {
@@ -169,9 +202,13 @@ class Agent {
   Timer? _policyTimer;
   Timer? _shotTimer;
   Timer? _cmdTimer;
+  Timer? _beatTimer;
   DateTime _lastShot = DateTime.fromMillisecondsSinceEpoch(0);
   String _lastFg = '';
   Policy _policy = const Policy();
+  Policy? _serverPolicy; // last policy pushed from the office PC (null on a home phone that never connects)
+  Policy _localPolicy = const Policy(); // controls set ON THIS PHONE - used when there is no office PC at all
+  String _parentPin = ''; // protects the on-phone controls + stopping the agent (home/child phone)
   bool _safeDnsOn = false;
   bool get needsScreenConsent => _policy.enabled && _policy.screenshots && !_captureOn;
   bool _captureOn = false;
@@ -194,9 +231,42 @@ class Agent {
     return p == LocationPermission.always || p == LocationPermission.whileInUse;
   }
 
+  // --- on-phone controls that work with NO office network (home / child phone) ---
+  Policy get localPolicy => _localPolicy;
+  bool get hasPin => _parentPin.isNotEmpty;
+  bool checkPin(String pin) => _parentPin.isNotEmpty && pin == _parentPin;
+
+  Future<void> loadLocal() async {
+    final p = await SharedPreferences.getInstance();
+    _parentPin = p.getString('parent_pin') ?? '';
+    try {
+      final s = p.getString('local_policy');
+      if (s != null && s.isNotEmpty) _localPolicy = Policy.fromJson(jsonDecode(s) as Map<String, dynamic>);
+    } catch (_) {}
+  }
+
+  Future<void> setParentPin(String pin) async {
+    _parentPin = pin.trim();
+    final p = await SharedPreferences.getInstance();
+    await p.setString('parent_pin', _parentPin);
+  }
+
+  /// Save controls set on the phone itself. Takes effect immediately, even with no internet and no office PC.
+  Future<void> setLocalPolicy(Policy pol) async {
+    _localPolicy = pol;
+    final p = await SharedPreferences.getInstance();
+    await p.setString('local_policy', jsonEncode(pol.toJson()));
+    if (_serverPolicy == null) {
+      _policy = pol; // no office PC in the picture - the on-phone policy is the live one
+      await _applyPolicySideEffects();
+    }
+  }
+
   Future<void> start() async {
     if (_sub != null) return;
     await store.load();
+    await loadLocal();
+    _policy = _serverPolicy ?? _localPolicy; // enforce from the phone's own controls until/unless the PC pushes one
     if (!await hasPermission()) {
       onStatus?.call('Location permission is needed - choose "Allow all the time".');
       return;
@@ -228,6 +298,11 @@ class Agent {
     // remote actions: pick up pending commands from the admin app every ~15s
     _cmdTimer?.cancel();
     _cmdTimer = Timer.periodic(const Duration(seconds: 15), (_) => pollCommands());
+    // heartbeat: every ~45s resend the latest location (fresh "last seen") and drain the outbox. This is what
+    // makes location sharing reliable on a slow or on-and-off link - the newest fix keeps retrying on its own,
+    // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
+    _beatTimer?.cancel();
+    _beatTimer = Timer.periodic(const Duration(seconds: 45), (_) => heartbeat());
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
@@ -247,6 +322,8 @@ class Agent {
     _shotTimer = null;
     _cmdTimer?.cancel();
     _cmdTimer = null;
+    _beatTimer?.cancel();
+    _beatTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
@@ -256,7 +333,10 @@ class Agent {
   /// to match. The decision of WHAT to block stays in parental.decide(); this only keeps the inputs current.
   Future<void> refreshPolicy() async {
     final p = await sender.fetchPolicy();
-    if (p != null) _policy = p;
+    if (p != null) _serverPolicy = p; // the office PC is managing this phone
+    // Effective policy: the office PC wins when it is managing this phone; otherwise the phone's own on-device
+    // controls apply. A home phone that never reaches a PC runs entirely on _localPolicy - fully offline.
+    _policy = _serverPolicy ?? _localPolicy;
     try {
       final apps = await PhoneData.appUsage(hours: 24);
       final used = <String, int>{};
@@ -268,18 +348,20 @@ class Agent {
       _usedTodaySec = used;
       _totalTodaySec = total;
     } catch (_) {}
-    // safe-content DNS follows the policy
+    await _applyPolicySideEffects();
+  }
+
+  /// Turn the current policy into device state that must hold even with no network: safe-content DNS on/off,
+  /// and stopping the screen-capture session if screenshots were switched off. All of this runs locally.
+  Future<void> _applyPolicySideEffects() async {
     if (_policy.enabled && _policy.safeContent && !_safeDnsOn) {
       _safeDnsOn = await PhoneData.safeDnsOn();
     } else if ((!_policy.enabled || !_policy.safeContent) && _safeDnsOn) {
       await PhoneData.safeDnsOff();
       _safeDnsOn = false;
     }
-    // uninstall lock: note whether device admin is on (the on-phone UI prompts when it is needed)
     _adminOn = await PhoneData.adminActive();
-    // reliability: note whether we are exempt from battery optimisation (prompt once if not)
     _batteryExempt = await PhoneData.ignoringBattery();
-    // screen check: stop the capture session if the policy no longer wants it
     _captureOn = await PhoneData.captureOn();
     if (_captureOn && !(_policy.enabled && _policy.screenshots)) {
       await PhoneData.stopCapture();
@@ -331,6 +413,17 @@ class Agent {
     }
   }
 
+  /// Re-send the latest location with a fresh timestamp and drain the outbox. Cheap (one tiny report) and it
+  /// runs on its own timer, so even a stationary phone stays "live" and a queued backlog clears as soon as any
+  /// endpoint is reachable again.
+  Future<void> heartbeat() async {
+    if (_last != null) await _report(); // refreshes pc-<dev>.json time + flushes
+    else await flush();
+    onStatus?.call(sender.online
+        ? 'Connected.'
+        : 'Working offline - controls active, ${store.box.items.length} report(s) queued.');
+  }
+
   void _logEvent(String kind, String detail) {
     _events.add([DateTime.now().toIso8601String(), kind, detail]);
     if (_events.length > 500) _events.removeRange(0, _events.length - 500);
@@ -352,6 +445,7 @@ class Agent {
     if (!(_policy.enabled && _policy.screenshots)) return;
     _captureOn = await PhoneData.captureOn();
     if (!_captureOn) return; // waiting for the one-time on-phone approval
+    if (!sender.online) return; // link is down - let the small location reports have the pipe; shots resume later
     if (!await PhoneData.inUse()) return; // idle/locked phone - skip, a lock-screen shot is useless
     final every = _policy.shotEveryMin < 1 ? 1 : _policy.shotEveryMin;
     if (DateTime.now().difference(_lastShot).inMinutes < every) return;
@@ -387,7 +481,7 @@ class Agent {
       if (pkg != _lastFg) {
         _lastFg = pkg;
         _logEvent('open', pkg); // app-open history for the activity log
-        if (_policy.screenshots && _captureOn &&
+        if (_policy.screenshots && _captureOn && sender.online &&
             DateTime.now().difference(_lastShot).inSeconds >= 8) {
           await _shootNow();
         }

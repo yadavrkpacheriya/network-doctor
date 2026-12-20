@@ -1,8 +1,10 @@
 ## Network Doctor 9.88
 
-#### agent version 2.9.47   ·   mobile 1.102.0   ·   phone agent 1.7.0
+#### agent version 2.9.47   ·   mobile 1.102.0   ·   phone agent 1.8.0
 
 **Phone agent: much more advanced.**
+- **Tougher connection + offline**: the agent tries the internet address AND an optional office-Wi-Fi address (works with no internet on the LAN), remembers whichever worked, retries a backlog every 45s, and sends small location reports ahead of big screenshots on a slow link.
+- **Works with no office network at all (home / child phone)**: set limits, bedtime, safe content, screen check and uninstall-lock ON THE PHONE behind a parent PIN - the agent enforces them fully offline; app-blocking and safe-content DNS need no server.
 - **Idle phones are skipped**: automatic screen checks only fire while the phone is actually in use (screen on + unlocked); no useless lock-screen shots, less data and battery.
 - **Remote actions** from the admin app (Phones card): Locate now, Screenshot now, Lock now, Ring (find the phone), Stop ring, and push a full-screen Message. The agent picks these up within ~15s.
 - **Live location & geofences**: arrive/leave a saved place is logged; each phone card shows a recent trail plot and an "Open in Maps" button for the exact spot.
