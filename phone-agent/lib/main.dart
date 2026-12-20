@@ -30,16 +30,32 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   AgentSettings? _s;
   Agent? _agent;
   String _status = 'Loading...';
   Fix? _where;
+  bool _appUnlocked = false; // the parent has entered the PIN this session (whole-app lock)
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Re-lock when the app leaves the foreground, so a child can't reopen an already-unlocked session.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      if (mounted && _appUnlocked) setState(() => _appUnlocked = false);
+    }
   }
 
   Future<void> _load() async {
@@ -128,7 +144,8 @@ class _HomePageState extends State<HomePage> {
     final a = _agent;
     if (a == null) return;
     if (!a.hasPin) {
-      final pin = await _askPin('Set a parent PIN', 'Create a PIN so only you can change these controls.');
+      final pin = await _askPin('Set a parent PIN',
+          'Create a PIN. It locks this whole app so only you can open it and change settings.');
       if (pin == null || pin.length < 4) {
         if (pin != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PIN must be at least 4 digits')));
@@ -136,7 +153,8 @@ class _HomePageState extends State<HomePage> {
         return;
       }
       await a.setParentPin(pin);
-    } else {
+      _appUnlocked = true; // the parent who just set it is in
+    } else if (!_appUnlocked) {
       final pin = await _askPin('Enter parent PIN', 'Enter your PIN to change the controls on this phone.');
       if (pin == null) return;
       if (!a.checkPin(pin)) {
@@ -145,6 +163,48 @@ class _HomePageState extends State<HomePage> {
       }
     }
     await _editLocalPolicy();
+  }
+
+  Widget _appLockGate() {
+    final ctl = TextEditingController();
+    Future<void> tryUnlock() async {
+      if (_agent?.checkPin(ctl.text.trim()) ?? false) {
+        setState(() => _appUnlocked = true);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Wrong PIN')));
+      }
+    }
+
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.lock, size: 56, color: Colors.indigo),
+            const SizedBox(height: 16),
+            const Text('Network Doctor Agent', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const SizedBox(height: 6),
+            const Text('Locked. Enter the parent PIN to open settings.',
+                textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: ctl,
+              autofocus: true,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              decoration: const InputDecoration(labelText: 'Parent PIN', border: OutlineInputBorder()),
+              onSubmitted: (_) => tryUnlock(),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(onPressed: tryUnlock, icon: const Icon(Icons.lock_open), label: const Text('Unlock')),
+            const SizedBox(height: 20),
+            const Text('Monitoring and controls keep running while this is locked.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.black38)),
+          ]),
+        ),
+      ),
+    );
   }
 
   Future<String?> _askPin(String title, String blurb) {
@@ -255,6 +315,10 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final s = _s;
     if (s == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    // Whole-app PIN lock: once the parent sets a PIN, the child cannot open the agent to change the office
+    // address, stop reporting, or touch the controls (Rakesh, 20 Dec). Monitoring keeps running in the
+    // background regardless - this only locks the screen.
+    if ((_agent?.hasPin ?? false) && !_appUnlocked) return _appLockGate();
     final w = _where;
     return Scaffold(
       appBar: AppBar(title: const Text('Network Doctor Agent')),

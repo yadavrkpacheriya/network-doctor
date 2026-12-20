@@ -1,0 +1,155 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:google_sign_in/google_sign_in.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Cloud mode: read the phones straight from the Cloudflare backend, signed in with the owner's Google account -
+/// no office PC involved (Rakesh, 20 Dec). The ID token Google gives us is sent as X-ND-User; the Worker only
+/// accepts the owner email + our OAuth client. Configure the cloud URL and the Google Web client id once in the
+/// app (see cloud/README.md); nothing needs a rebuild to point it at your deployment.
+class Cloud {
+  static const _urlKey = 'cloud_url';
+  static const _cidKey = 'cloud_client_id';
+  static const _onKey = 'cloud_mode';
+
+  static String url = '';
+  static String webClientId = '';
+  static bool enabled = false;
+  static String _idToken = '';
+  static GoogleSignIn? _gsi;
+
+  static Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    url = (p.getString(_urlKey) ?? 'https://nd.pacheriya.com').trim();
+    webClientId = (p.getString(_cidKey) ?? '').trim();
+    enabled = p.getBool(_onKey) ?? false;
+  }
+
+  static Future<void> save({String? cloudUrl, String? clientId, bool? on}) async {
+    final p = await SharedPreferences.getInstance();
+    if (cloudUrl != null) {
+      url = cloudUrl.trim();
+      await p.setString(_urlKey, url);
+    }
+    if (clientId != null) {
+      webClientId = clientId.trim();
+      await p.setString(_cidKey, webClientId);
+    }
+    if (on != null) {
+      enabled = on;
+      await p.setBool(_onKey, on);
+    }
+  }
+
+  static bool get configured => url.isNotEmpty && webClientId.isNotEmpty;
+  static bool get signedIn => _idToken.isNotEmpty;
+
+  static GoogleSignIn _signIn() =>
+      _gsi ??= GoogleSignIn(serverClientId: webClientId, scopes: const ['email']);
+
+  /// Interactive Google sign-in (opens the browser/account picker). Returns the signed-in email, or null.
+  static Future<String?> signInInteractive() async {
+    try {
+      final acct = await _signIn().signIn();
+      if (acct == null) return null;
+      final auth = await acct.authentication;
+      _idToken = auth.idToken ?? '';
+      return _idToken.isEmpty ? null : acct.email;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Quiet refresh of the token (it expires ~1h). Called before/after a 403. Returns true if we have a token.
+  static Future<bool> refresh() async {
+    try {
+      final acct = await _signIn().signInSilently();
+      if (acct == null) return _idToken.isNotEmpty;
+      final auth = await acct.authentication;
+      if ((auth.idToken ?? '').isNotEmpty) _idToken = auth.idToken!;
+      return _idToken.isNotEmpty;
+    } catch (_) {
+      return _idToken.isNotEmpty;
+    }
+  }
+
+  static Future<void> signOut() async {
+    _idToken = '';
+    try {
+      await _signIn().signOut();
+    } catch (_) {}
+  }
+
+  static Map<String, String> get _h => {'X-ND-User': _idToken};
+
+  static Uri _u(String path) => Uri.parse('${url.replaceAll(RegExp(r'/+$'), '')}$path');
+
+  /// GET with one silent re-auth on 401/403 (token expired).
+  static Future<http.Response?> _get(String path) async {
+    try {
+      var r = await http.get(_u(path), headers: _h).timeout(const Duration(seconds: 20));
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        if (await refresh()) r = await http.get(_u(path), headers: _h).timeout(const Duration(seconds: 20));
+      }
+      return r;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<http.Response?> _post(String path, Map<String, dynamic> body) async {
+    try {
+      final h = {..._h, 'Content-Type': 'application/json'};
+      var r = await http.post(_u(path), headers: h, body: jsonEncode(body)).timeout(const Duration(seconds: 20));
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        if (await refresh()) {
+          r = await http.post(_u(path), headers: h, body: jsonEncode(body)).timeout(const Duration(seconds: 20));
+        }
+      }
+      return r;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>> state() async {
+    final r = await _get('/api/state');
+    if (r == null || r.statusCode != 200) return {'pro': false, 'phones': []};
+    try {
+      return Map<String, dynamic>.from(jsonDecode(r.body) as Map);
+    } catch (_) {
+      return {'pro': false, 'phones': []};
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> shotList(String dev) async {
+    final r = await _get('/api/phone-shot?list=1&dev=${Uri.encodeQueryComponent(dev)}');
+    if (r == null || r.statusCode != 200) return const [];
+    try {
+      final j = jsonDecode(r.body);
+      final list = (j is Map ? j['shots'] : j) as List?;
+      return list == null ? const [] : [for (final s in list) Map<String, dynamic>.from(s as Map)];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<int>?> shotBytes(String dev, {String? name}) async {
+    final q = name == null ? '' : '&name=${Uri.encodeQueryComponent(name)}';
+    final r = await _get('/api/phone-shot?dev=${Uri.encodeQueryComponent(dev)}$q');
+    if (r == null || r.statusCode != 200 || r.bodyBytes.isEmpty) return null;
+    return r.bodyBytes;
+  }
+
+  static Future<bool> setPolicy(String dev, Map<String, dynamic> policy) async {
+    final r = await _post('/api/phone-policy', {'dev': dev, 'policy': policy});
+    return r != null && r.statusCode == 200;
+  }
+
+  static Future<bool> sendCmd(String dev, String cmd, {String arg = ''}) async {
+    final r = await _post('/api/phone-cmd', {'dev': dev, 'cmd': cmd, 'arg': arg});
+    return r != null && r.statusCode == 200;
+  }
+}

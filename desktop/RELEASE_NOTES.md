@@ -1,4 +1,11 @@
-## Network Doctor 9.93 + mobile 1.110.0
+## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.11.0
+
+*Phone agent 1.11.0 - whole-app PIN lock:* once the parent sets a PIN, the agent itself is locked - the child can't open it to change the office address, stop reporting or touch the controls. It re-locks when the app leaves the screen. Monitoring keeps running while locked.
+
+**Cloud phone tracking + Google sign-in (no PC).**
+- New Cloudflare backend in the repo (`cloud/`): the phone agent reports to the cloud (set its address to your cloud URL - no app change), and the admin app reads from the cloud. Deploy guide in `cloud/README.md`.
+- The Phones menu now signs in with **Google, in the browser - no email, no activation secret** (the old secret box is gone). One-time Cloud setup (menu > Cloud setup): cloud address + your Google Web client id.
+- Everything (location, screen checks, controls, remote actions) runs against the cloud; the fingerprint/screen-lock gate still applies.
 
 **Get agents from inside the apps - no files passed by hand.**
 - **Admin app -> About -> Install agents:** the **phone agent** downloads from here (open the link on the child's/family phone, or Copy link to send it there), and the **PC agent/app** too (download on any PC). Both always fetch the newest build from GitHub.

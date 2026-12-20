@@ -1,0 +1,11 @@
+{
+  "name": "nd-cloud",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Network Doctor cloud backend (Cloudflare Worker + D1 + R2)",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "schema": "wrangler d1 execute nd-cloud --file=schema.sql --remote"
+  }
+}

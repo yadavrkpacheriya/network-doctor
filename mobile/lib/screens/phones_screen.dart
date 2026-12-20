@@ -10,7 +10,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../net/pc_link.dart';
+import '../net/cloud.dart';
 
 class PhonesScreen extends StatefulWidget {
   const PhonesScreen({super.key});
@@ -27,7 +27,6 @@ class _PhonesScreenState extends State<PhonesScreen> {
   bool _unlocked = false; // passed biometric this session
   String _err = '';
   String _pcName = '';
-  PairedPc? _pc;
 
   @override
   void initState() {
@@ -43,22 +42,25 @@ class _PhonesScreenState extends State<PhonesScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       _bioOn = prefs.getBool('phones_biometric') ?? false;
-      _ownerLoggedIn = prefs.getBool('phones_owner_login') ?? false;
-      final pcs = await PcLink.load();
-      final pc = PcLink.current ?? (pcs.isNotEmpty ? pcs.first : null);
-      if (pc == null) {
+      await Cloud.load();
+      if (!Cloud.configured) {
         setState(() {
           _loading = false;
-          _err = 'Pair this app with your office PC first (PCs tab), then your phones appear here.';
+          _ownerLoggedIn = false;
         });
-        return;
+        return; // the gate shows "Set up cloud" then "Sign in with Google"
       }
-      final s = await PcLink.state(pc);
+      await Cloud.refresh(); // silent token refresh if already signed in
+      _ownerLoggedIn = Cloud.signedIn;
+      if (!_ownerLoggedIn) {
+        setState(() => _loading = false);
+        return; // the gate shows "Sign in with Google"
+      }
+      final s = await Cloud.state();
       final list = (s['phones'] as List?) ?? const [];
       setState(() {
-        _pc = pc;
-        _pro = s['pro'] == true;
-        _pcName = '${pc.name}';
+        _pro = s['pro'] == true || s['cloud'] == true;
+        _pcName = 'cloud';
         _phones = [for (final p in list) Map<String, dynamic>.from(p as Map)];
         _loading = false;
       });
@@ -101,6 +103,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
                   value: 'bio',
                   checked: _bioOn,
                   child: const Text('Require fingerprint / screen lock')),
+              const PopupMenuItem(value: 'cloud', child: Text('Cloud setup')),
               if (_ownerLoggedIn) const PopupMenuItem(value: 'logout', child: Text('Sign out')),
             ],
           ),
@@ -110,15 +113,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
           ? const Center(child: CircularProgressIndicator())
           : _err.isNotEmpty
               ? _message(Icons.link_off, _err)
-              : !_pro
-                  ? _message(Icons.workspace_premium,
-                      'Phone details is a Pro feature.\n\nTurn on Pro in the PC app (Setup > Pro / Activate), '
-                      'then phones that run the Network Doctor Agent show here.')
-                  : !_ownerLoggedIn
-                      ? _loginGate()
-                      : (_bioOn && !_unlocked)
-                          ? _lockGate()
-                          : _phones.isEmpty
+              : !_ownerLoggedIn
+                  ? _loginGate()
+                  : (_bioOn && !_unlocked)
+                      ? _lockGate()
+                      : _phones.isEmpty
                       ? _message(Icons.smartphone,
                           'No phones are reporting yet.\n\nInstall the Network Doctor Agent on a phone (a '
                           'company handset or a family phone), enter this office\'s address and report key, '
@@ -155,12 +154,43 @@ class _PhonesScreenState extends State<PhonesScreen> {
       await prefs.setBool('phones_biometric', _bioOn);
       if (mounted) setState(() {});
     } else if (v == 'logout') {
-      await prefs.setBool('phones_owner_login', false);
+      await Cloud.signOut();
       setState(() {
         _ownerLoggedIn = false;
         _unlocked = false;
       });
+    } else if (v == 'cloud') {
+      await _cloudSetup();
     }
+  }
+
+  /// One-time cloud setup: the cloud address and your Google Web client id (from cloud/README.md). No secret.
+  Future<void> _cloudSetup() async {
+    await Cloud.load();
+    final urlC = TextEditingController(text: Cloud.url.isEmpty ? 'https://nd.pacheriya.com' : Cloud.url);
+    final cidC = TextEditingController(text: Cloud.webClientId);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Cloud setup'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Point the app at your cloud. Then sign in with Google - no secret.',
+              style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 10),
+          TextField(controller: urlC,
+              decoration: const InputDecoration(labelText: 'Cloud address', hintText: 'https://nd.pacheriya.com')),
+          TextField(controller: cidC,
+              decoration: const InputDecoration(labelText: 'Google Web client id', hintText: 'xxxxx.apps.googleusercontent.com')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await Cloud.save(cloudUrl: urlC.text.trim(), clientId: cidC.text.trim(), on: true);
+    await _load();
   }
 
   Future<bool> _authenticate() async {
@@ -176,41 +206,21 @@ class _PhonesScreenState extends State<PhonesScreen> {
     }
   }
 
+  /// Direct Google sign-in through the browser - no email, no secret (Rakesh, 20 Dec).
   Future<void> _doLogin() async {
-    final pc = _pc;
-    if (pc == null) return;
-    final email = TextEditingController();
-    final secret = TextEditingController();
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Sign in with your account'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Only your account can open phone tracking. Use the owner email and activation secret '
-              'from the PC app.', style: TextStyle(fontSize: 13)),
-          const SizedBox(height: 10),
-          TextField(controller: email, autofocus: true, keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(labelText: 'Owner email')),
-          TextField(controller: secret, obscureText: true,
-              decoration: const InputDecoration(labelText: 'Activation secret')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign in')),
-        ],
-      ),
-    );
-    if (go != true) return;
-    try {
-      await PcLink.proLogin(pc, email.text.trim(), secret.text.trim());
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('phones_owner_login', true);
-      if (!mounted) return;
-      setState(() => _ownerLoggedIn = true);
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    if (!Cloud.configured) {
+      await _cloudSetup();
+      if (!Cloud.configured) return;
     }
+    final email = await Cloud.signInInteractive();
+    if (!mounted) return;
+    if (email == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Google sign-in was cancelled or failed. Check the Cloud setup / client id.')));
+      return;
+    }
+    setState(() => _ownerLoggedIn = true);
+    await _load();
   }
 
   Widget _loginGate() => Center(
@@ -219,14 +229,19 @@ class _PhonesScreenState extends State<PhonesScreen> {
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             const Icon(Icons.lock_person, size: 48, color: Colors.indigo),
             const SizedBox(height: 14),
-            const Text('Phone tracking is private to your account',
+            const Text('Phone tracking is private to your Google account',
                 textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             const SizedBox(height: 8),
-            const Text('Sign in with your owner email to see your child\'s phone here. It is never shown in the '
-                'PC app or to anyone not signed in with your account.',
-                textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: Colors.black54)),
+            Text(
+                Cloud.configured
+                    ? 'Sign in with your Google account to see your child\'s phone. No PC, no secret.'
+                    : 'First set up the cloud (menu > Cloud setup), then sign in with Google. No PC, no secret.',
+                textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: Colors.black54)),
             const SizedBox(height: 16),
-            FilledButton.icon(onPressed: _doLogin, icon: const Icon(Icons.login), label: const Text('Sign in')),
+            FilledButton.icon(
+                onPressed: _doLogin,
+                icon: const Icon(Icons.login),
+                label: Text(Cloud.configured ? 'Sign in with Google' : 'Set up & sign in')),
           ]),
         ),
       );
@@ -586,13 +601,10 @@ class _PhonesScreenState extends State<PhonesScreen> {
   }
 
   Future<void> _cmd(Map<String, dynamic> phone, String cmd, {String arg = '', String ok = 'Sent'}) async {
-    final pc = _pc;
-    if (pc == null) return;
-    try {
-      await PcLink.sendPhoneCmd(pc, '${phone['id']}', cmd, arg: arg);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok)));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    final good = await Cloud.sendCmd('${phone['id']}', cmd, arg: arg);
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(good ? ok : 'Could not send - check your connection / sign-in.')));
     }
   }
 
@@ -623,16 +635,13 @@ class _PhonesScreenState extends State<PhonesScreen> {
   }
 
   Future<void> _viewShot(Map<String, dynamic> phone) async {
-    final pc = _pc;
-    if (pc == null) return;
     final dev = '${phone['id']}';
     showDialog(context: context, builder: (_) => const Center(child: CircularProgressIndicator()));
-    var list = await PcLink.fetchPhoneShotList(pc, dev);
+    var list = await Cloud.shotList(dev);
     if (!mounted) return;
     Navigator.of(context).pop(); // close spinner
     if (list.isEmpty) {
-      // fall back to the single latest (older PC that doesn't list)
-      final bytes = await PcLink.fetchPhoneShot(pc, dev);
+      final bytes = await Cloud.shotBytes(dev);
       if (!mounted) return;
       if (bytes == null) {
         showDialog(
@@ -652,12 +661,10 @@ class _PhonesScreenState extends State<PhonesScreen> {
     }
     if (!mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => _ShotGallery(pc: pc, dev: dev, title: '${phone['name'] ?? dev}', shots: list)));
+        builder: (_) => _ShotGallery(dev: dev, title: '${phone['name'] ?? dev}', shots: list)));
   }
 
   Future<void> _openControls(Map<String, dynamic> phone) async {
-    final pc = _pc;
-    if (pc == null) return;
     final pol = Map<String, dynamic>.from((phone['policy'] as Map?) ?? const {});
     bool enabled = pol['enabled'] == true;
     bool safe = pol['safe_content'] != false;
@@ -810,15 +817,12 @@ class _PhonesScreenState extends State<PhonesScreen> {
       'shot_every_min': shotEvery.round(),
       'lock_uninstall': lockUninstall,
     };
-    try {
-      await PcLink.setPhonePolicy(pc, '${phone['id']}', policy);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Controls saved')));
-      }
-      await _load();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    final good = await Cloud.setPolicy('${phone['id']}', policy);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(good ? 'Controls saved' : 'Could not save - check your connection / sign-in.')));
     }
+    if (good) await _load();
   }
 }
 
@@ -869,8 +873,7 @@ class _TrailPainter extends CustomPainter {
 /// Swipe through a phone's recent screen checks (newest first) to glance at what games/videos/photos/music the
 /// child has had on screen. Each frame is fetched on demand by name and cached; nothing is stored on this phone.
 class _ShotGallery extends StatefulWidget {
-  const _ShotGallery({required this.pc, required this.dev, required this.title, required this.shots});
-  final PairedPc pc;
+  const _ShotGallery({required this.dev, required this.title, required this.shots});
   final String dev;
   final String title;
   final List<Map<String, dynamic>> shots;
@@ -893,9 +896,7 @@ class _ShotGalleryState extends State<_ShotGallery> {
     if (i < 0 || i >= widget.shots.length || _cache.containsKey(i)) return;
     _cache[i] = null; // mark loading
     final name = '${widget.shots[i]['name'] ?? ''}';
-    final bytes = name.isEmpty
-        ? await PcLink.fetchPhoneShot(widget.pc, widget.dev)
-        : await PcLink.fetchPhoneShotNamed(widget.pc, widget.dev, name);
+    final bytes = await Cloud.shotBytes(widget.dev, name: name.isEmpty ? null : name);
     if (!mounted) return;
     setState(() => _cache[i] = bytes ?? const []);
   }
