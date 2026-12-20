@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.9.0';
+const agentVersion = '1.10.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -210,6 +210,8 @@ class Agent {
   Policy? _serverPolicy; // last policy pushed from the office PC (null on a home phone that never connects)
   Policy _localPolicy = const Policy(); // controls set ON THIS PHONE - used when there is no office PC at all
   String _parentPin = ''; // protects the on-phone controls + stopping the agent (home/child phone)
+  final Set<String> _knownNumbers = {}; // numbers seen before - a new one that starts contacting is flagged
+  bool _numbersSeeded = false; // skip flagging on the very first sync (everything looks "new" then)
   bool _safeDnsOn = false;
   bool get needsScreenConsent => _policy.enabled && _policy.screenshots && !_captureOn;
   bool _captureOn = false;
@@ -240,10 +242,45 @@ class Agent {
   Future<void> loadLocal() async {
     final p = await SharedPreferences.getInstance();
     _parentPin = p.getString('parent_pin') ?? '';
+    _numbersSeeded = p.getBool('numbers_seeded') ?? false;
+    _knownNumbers
+      ..clear()
+      ..addAll(p.getStringList('known_numbers') ?? const []);
     try {
       final s = p.getString('local_policy');
       if (s != null && s.isNotEmpty) _localPolicy = Policy.fromJson(jsonDecode(s) as Map<String, dynamic>);
     } catch (_) {}
+  }
+
+  static String _normNum(String n) => n.replaceAll(RegExp(r'[\s\-()]+'), '');
+
+  /// Flag calls/texts from a number this phone has never been in touch with before - the usual shape of a fraud
+  /// or grooming first contact. Metadata only (the number and how many times), never message content. The first
+  /// sync just seeds the known set so the history does not all look "new".
+  Future<void> _flagUnknownContacts(List<String> numbers) async {
+    final fresh = <String, int>{};
+    for (final raw in numbers) {
+      final n = _normNum(raw);
+      if (n.isEmpty) continue;
+      if (!_knownNumbers.contains(n)) fresh[n] = (fresh[n] ?? 0) + 1;
+    }
+    if (fresh.isNotEmpty) {
+      _knownNumbers.addAll(fresh.keys);
+      if (_knownNumbers.length > 3000) {
+        final trimmed = _knownNumbers.toList().sublist(_knownNumbers.length - 3000);
+        _knownNumbers
+          ..clear()
+          ..addAll(trimmed);
+      }
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList('known_numbers', _knownNumbers.toList());
+      if (_numbersSeeded) {
+        fresh.forEach((num, count) => _logEvent('unknown', '$num ($count new contact${count == 1 ? '' : 's'})'));
+      } else {
+        _numbersSeeded = true;
+        await p.setBool('numbers_seeded', true);
+      }
+    }
   }
 
   Future<void> setParentPin(String pin) async {
@@ -520,6 +557,8 @@ class Agent {
           reportFileName('conn', dev),
           jsonEncode(callsReport(deviceId: dev, calls: calls, sms: sms)),
         ));
+        // fraud-safety: flag first-ever contact from a new number (calls + texts), metadata only
+        await _flagUnknownContacts([...calls.map((c) => c.number), ...sms.map((s) => s.number)]);
       }
     } catch (_) {
       // a reader failing must never stop location reporting

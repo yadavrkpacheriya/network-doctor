@@ -279,11 +279,13 @@ class _PhonesScreenState extends State<PhonesScreen> {
         'blocked' => Icons.block,
         'arrive' => Icons.login,
         'leave' => Icons.logout,
+        'unknown' => Icons.warning_amber,
         _ => Icons.circle,
       };
 
   Color _eventColor(String k) => switch (k) {
         'blocked' => Colors.red,
+        'unknown' => Colors.deepOrange,
         'arrive' => Colors.green,
         'leave' => Colors.orange,
         _ => Colors.blueGrey,
@@ -296,6 +298,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
       'blocked' => 'Blocked $d',
       'arrive' => 'Arrived at $d',
       'leave' => 'Left $d',
+      'unknown' => 'New number: $d',
       _ => '$k $d',
     };
   }

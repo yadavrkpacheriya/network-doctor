@@ -1,4 +1,6 @@
-## Network Doctor 9.89 + mobile 1.103.0
+## Network Doctor 9.89 + mobile 1.104.0
+
+*Phone agent 1.10.0 - child fraud safety:* flags a call or text from a **number the phone has never contacted before** (the usual shape of a fraud/grooming first contact) in the Activity log - metadata only, never message text. **Scam/phishing/malware sites are already blocked** by the safe-content filter (CleanBrowsing Family blocks malicious + phishing domains alongside adult content), so no change was needed there.
 
 *Phone agent 1.9.0:* **self-updates automatically** - like the PC agent, it checks GitHub once a day, downloads and checksum-verifies the new APK and launches the installer (one Install tap; fully silent needs device-owner). A **Check now** button is on the agent screen.
 
