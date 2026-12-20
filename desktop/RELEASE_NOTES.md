@@ -1,4 +1,6 @@
-## Network Doctor 9.89 + mobile 1.104.0
+## Network Doctor 9.89 + mobile 1.105.0
+
+*Admin app 1.105.0 - People & numbers:* each phone card now lists who the child calls/texts by **saved contact name** (known friend, green) vs **a number not in contacts** (orange, floated to the top), with call/text counts - so you can tell a friend from a stranger at a glance and ask about the unknown ones. Metadata only.
 
 *Phone agent 1.10.0 - child fraud safety:* flags a call or text from a **number the phone has never contacted before** (the usual shape of a fraud/grooming first contact) in the Activity log - metadata only, never message text. **Scam/phishing/malware sites are already blocked** by the safe-content filter (CleanBrowsing Family blocks malicious + phishing domains alongside adult content), so no change was needed there.
 

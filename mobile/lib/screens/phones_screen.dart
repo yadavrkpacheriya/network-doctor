@@ -193,6 +193,43 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 style: const TextStyle(fontSize: 12)),
             const SizedBox(height: 8),
           ],
+          if (_people(p).isNotEmpty) ...[
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: const Text('People & numbers', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              subtitle: Text('${_people(p).where((e) => e['unknown'] == true).length} unknown · '
+                  '${_people(p).where((e) => e['unknown'] != true).length} saved contacts',
+                  style: const TextStyle(fontSize: 11, color: Colors.black45)),
+              children: [
+                for (final e in _people(p).take(40))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(children: [
+                      Icon(e['unknown'] == true ? Icons.help_outline : Icons.person,
+                          size: 16, color: e['unknown'] == true ? Colors.deepOrange : Colors.green),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                            e['unknown'] == true ? '${e['number']}  (not in contacts)' : '${e['name']}',
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: e['unknown'] == true ? Colors.deepOrange : null,
+                                fontWeight: e['unknown'] == true ? FontWeight.w600 : FontWeight.normal)),
+                      ),
+                      Text('${e['calls']}📞 ${e['texts']}✉',
+                          style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                    ]),
+                  ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text('Green = saved in the phone\'s contacts (known). Orange = a number not saved — '
+                      'ask your child who it is, or save/block it.',
+                      style: TextStyle(fontSize: 11, color: Colors.black45)),
+                ),
+              ],
+            ),
+          ],
           if (appList.isNotEmpty) ...[
             const Text('Apps used (time · data)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
             for (final a in appList.take(8))
@@ -266,6 +303,44 @@ class _PhonesScreenState extends State<PhonesScreen> {
       for (final x in t)
         if (x is Map && x['lat'] is num && x['lon'] is num) Map<String, dynamic>.from(x)
     ];
+  }
+
+  /// Merge the call + SMS detail rows into one list per number: saved contact name (a known friend) or
+  /// "unknown" (not in the phone's contacts), with how many calls/texts. Unknown numbers float to the top so a
+  /// stranger contacting the child is the first thing seen. Metadata only - no message text is ever here.
+  List<Map<String, dynamic>> _people(Map<String, dynamic> p) {
+    final by = <String, Map<String, dynamic>>{};
+    void add(dynamic row, bool isCall) {
+      if (row is! Map) return;
+      final num = '${row['number'] ?? ''}'.trim();
+      if (num.isEmpty) return;
+      final name = '${row['contact'] ?? ''}'.trim();
+      final e = by.putIfAbsent(num, () => {
+            'number': num,
+            'name': name,
+            'calls': 0,
+            'texts': 0,
+            'unknown': name.isEmpty,
+          });
+      if (name.isNotEmpty && '${e['name']}'.isEmpty) {
+        e['name'] = name;
+        e['unknown'] = false;
+      }
+      e[isCall ? 'calls' : 'texts'] = (e[isCall ? 'calls' : 'texts'] as int) + 1;
+    }
+
+    for (final r in (p['calls_detail'] as List?) ?? const []) {
+      add(r, true);
+    }
+    for (final r in (p['sms_detail'] as List?) ?? const []) {
+      add(r, false);
+    }
+    final list = by.values.toList();
+    list.sort((a, b) {
+      if (a['unknown'] != b['unknown']) return a['unknown'] == true ? -1 : 1; // unknowns first
+      return ((b['calls'] as int) + (b['texts'] as int)).compareTo((a['calls'] as int) + (a['texts'] as int));
+    });
+    return list;
   }
 
   List<Map<String, dynamic>> _events(Map<String, dynamic> p) {
