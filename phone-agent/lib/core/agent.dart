@@ -16,7 +16,7 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.6.0';
+const agentVersion = '1.7.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -352,6 +352,7 @@ class Agent {
     if (!(_policy.enabled && _policy.screenshots)) return;
     _captureOn = await PhoneData.captureOn();
     if (!_captureOn) return; // waiting for the one-time on-phone approval
+    if (!await PhoneData.inUse()) return; // idle/locked phone - skip, a lock-screen shot is useless
     final every = _policy.shotEveryMin < 1 ? 1 : _policy.shotEveryMin;
     if (DateTime.now().difference(_lastShot).inMinutes < every) return;
     await _shootNow();

@@ -1,8 +1,9 @@
 ## Network Doctor 9.88
 
-#### agent version 2.9.47   ·   mobile 1.102.0   ·   phone agent 1.6.0
+#### agent version 2.9.47   ·   mobile 1.102.0   ·   phone agent 1.7.0
 
 **Phone agent: much more advanced.**
+- **Idle phones are skipped**: automatic screen checks only fire while the phone is actually in use (screen on + unlocked); no useless lock-screen shots, less data and battery.
 - **Remote actions** from the admin app (Phones card): Locate now, Screenshot now, Lock now, Ring (find the phone), Stop ring, and push a full-screen Message. The agent picks these up within ~15s.
 - **Live location & geofences**: arrive/leave a saved place is logged; each phone card shows a recent trail plot and an "Open in Maps" button for the exact spot.
 - **Reliability (never stops)**: restart after reboot + a one-tap "keep running" battery-optimisation exemption. Honest limit: a deliberate force-stop in Settings still halts it until the next boot/open; only device-owner enrolment (factory reset) closes that fully.

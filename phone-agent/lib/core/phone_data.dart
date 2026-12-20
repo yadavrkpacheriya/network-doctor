@@ -110,6 +110,15 @@ class PhoneData {
     }
   }
 
+  /// Is the phone actually in use right now (screen on AND unlocked)? Used to skip screen checks while idle.
+  static Future<bool> inUse() async {
+    try {
+      return (await _ch.invokeMethod<bool>('inUse')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Grab one screenshot; returns the JPEG file path on the phone, or null.
   static Future<String?> captureScreenshot() async {
     try {

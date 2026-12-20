@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity() {
                     // --- one-approval screen capture ---
                     "captureConsent" -> { askCaptureConsent(); result.success(true) }
                     "captureOn" -> result.success(ScreenCaptureService.running)
+                    "inUse" -> result.success(inUse())
                     "captureScreenshot" -> result.success(ScreenCaptureService.instance?.grab())
                     "stopCapture" -> { stopCapture(); result.success(true) }
                     // --- uninstall lock (device admin) ---
@@ -212,6 +213,19 @@ class MainActivity : FlutterActivity() {
             i.data = android.net.Uri.parse("package:$packageName")
             startActivity(i)
         } catch (_: Throwable) {}
+    }
+
+    // "In use" = the screen is on AND unlocked. When the phone is idle (screen off) or sitting on the lock
+    // screen, automatic screen checks are skipped - a locked screenshot is useless and just wastes data/battery
+    // (Rakesh, 20 Dec). A deliberate remote "Screenshot now" still works regardless.
+    private fun inUse(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            pm.isInteractive && !km.isKeyguardLocked
+        } catch (_: Throwable) {
+            false // if we cannot tell, do not capture
+        }
     }
 
     private fun adminComponent() = android.content.ComponentName(this, NdAdminReceiver::class.java)
