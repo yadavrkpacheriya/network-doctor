@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.91"
+VERSION = "9.92"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -788,6 +788,7 @@ class App(tk.Tk):
         self.after(10, self._detect_network_bg)   # find the real gateway/IP off the first paint
         self.after(100, self._poll)
         self.after(2000, self._tick)
+        self.after(30000, self._auto_backup_check)  # 3-day auto-backup (checks shortly after start, then every 6h)
         threading.Thread(target=self._bg_load, daemon=True).start()
         self.last_scan_t = 0
         self.after(800, self.start_monitor)
@@ -7219,12 +7220,15 @@ class App(tk.Tk):
                           "it on from this console - only someone sitting at this PC can unlock it - but never "
                           "hides it; this page keeps showing it is on.", foreground="#667085", wraplength=1100,
                   justify="left").pack(anchor="w", padx=8, pady=(0, 6))
-        rs = nd_tabs.section_card(f, "Reset / change device - wipe this PC's Network Doctor setup", "#b91c1c")
-        ttk.Button(rs, text="Full reset (start over)", command=self._factory_reset).pack(side="left")
-        ttk.Label(rs, text="Clears everything this app saved on this PC: paired phones, report key, Pro sign-in, "
-                  "device tags and logins, phone controls and queued commands, and all stored screenshots, "
-                  "history and logs. Use it before moving Network Doctor to another PC, or to start clean. It "
-                  "does NOT touch your PCs, cameras or router, and it cannot be undone.",
+        rs = nd_tabs.section_card(f, "Backup & reset / change device", "#b91c1c")
+        ttk.Button(rs, text="Backup now", command=self._backup_now).pack(side="left")
+        ttk.Button(rs, text="Full reset (start over)", command=self._factory_reset).pack(side="left", padx=(8, 0))
+        ttk.Button(rs, text="Backup folder...", command=self._pick_backup_dir).pack(side="left", padx=(8, 0))
+        ttk.Label(rs, text="Backup now saves a full zip of everything this app stored to your "
+                  "NetworkDoctor-Backups folder. Full reset ALWAYS makes that backup first, then clears "
+                  "everything on this PC (paired phones, report key, Pro sign-in, tags and logins, phone controls, "
+                  "and all screenshots, history and logs) - so nothing is lost. Use reset before moving to another "
+                  "PC or leaving. It never touches your PCs, cameras or router.",
                   foreground="#667085", wraplength=1040, justify="left").pack(anchor="w", pady=(0, 6))
         dnsf = nd_tabs.section_card(f, "Website names & filtering", "#4338ca")
         self.var_dnsfilter = tk.BooleanVar(value=bool(st.get("dnsfilter_always_on")))
@@ -15744,6 +15748,97 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def _backup_dir(self):
+        import os as _os
+        d = (self._settings().get("backup_dir") or "").strip() \
+            or _os.path.join(_os.path.expanduser("~"), "NetworkDoctor-Backups")
+        try:
+            _os.makedirs(d, exist_ok=True)
+        except OSError:
+            d = _os.path.join(_os.path.expanduser("~"), "NetworkDoctor-Backups")
+            _os.makedirs(d, exist_ok=True)
+        return d
+
+    def _auto_backup_check(self):
+        """Auto-backup every 3 days so nothing can be lost (Rakesh, 20 Dec). Makes a fresh zip if the newest one
+        is older than 3 days (or none exists), keeps the last 10, and reschedules itself. Point the backup folder
+        at your Google-Drive-synced folder (Setup) and these land on your Drive automatically - no password needed."""
+        import os as _os, glob as _glob, time as _time
+        try:
+            d = self._backup_dir()
+            zips = sorted(_glob.glob(_os.path.join(d, "NetworkDoctor-backup-*.zip")), key=_os.path.getmtime)
+            newest = _os.path.getmtime(zips[-1]) if zips else 0
+            if _time.time() - newest >= 3 * 86400:
+                self._backup_everything()
+                zips = sorted(_glob.glob(_os.path.join(d, "NetworkDoctor-backup-*.zip")), key=_os.path.getmtime)
+                for old in zips[:-10]:  # keep the 10 most recent
+                    try:
+                        _os.remove(old)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        try:
+            self.after(6 * 3600 * 1000, self._auto_backup_check)  # check again in 6h
+        except Exception:
+            pass
+
+    def _backup_everything(self):
+        """Zip every file Network Doctor saved on this PC (its data folder + any custom reports/screenshots) into
+        ~/NetworkDoctor-Backups, OUTSIDE the data folder so a reset can't touch it. Returns the zip path, or ''.
+        This is what makes the reset safe (Rakesh, 20 Dec: back up before deleting, nothing lost permanently)."""
+        import os as _os, time as _time, zipfile as _zip
+        out = _os.path.join(self._backup_dir(), "NetworkDoctor-backup-%s.zip" % _time.strftime("%Y%m%d-%H%M%S"))
+        roots = [core.DATA_DIR]
+        try:
+            rep = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+            if rep and _os.path.isdir(rep) and _os.path.normcase(_os.path.abspath(rep)) \
+                    != _os.path.normcase(_os.path.abspath(core.DATA_DIR)):
+                roots.append(rep)
+        except Exception:
+            pass
+        bdir = _os.path.normcase(_os.path.abspath(self._backup_dir()))
+        with _zip.ZipFile(out, "w", _zip.ZIP_DEFLATED) as z:
+            for root in roots:
+                if not root or not _os.path.isdir(root):
+                    continue
+                label = _os.path.basename(root.rstrip("/\\")) or "data"
+                for dirpath, _dirs, files in _os.walk(root):
+                    if _os.path.normcase(_os.path.abspath(dirpath)).startswith(bdir):
+                        continue  # never recurse into the backups folder itself
+                    for fn in files:
+                        fp = _os.path.join(dirpath, fn)
+                        try:
+                            z.write(fp, _os.path.join(label, _os.path.relpath(fp, root)))
+                        except OSError:
+                            pass
+        return out if _os.path.isfile(out) else ""
+
+    def _pick_backup_dir(self):
+        """Choose where backups go. Point it at your Google-Drive-synced folder and the 3-day auto-backups land
+        on your Drive with no password/OAuth (Rakesh, 20 Dec: auto backup on his Drive)."""
+        from tkinter import filedialog, messagebox
+        d = filedialog.askdirectory(title="Backup folder (tip: pick a folder inside your Google Drive)")
+        if not d:
+            return
+        self._settings()["backup_dir"] = d
+        self._save_settings()
+        messagebox.showinfo(APP, "Backups will be saved to:\n%s\n\nPut this inside your Google Drive folder and "
+                            "every 3-day auto-backup is on your Drive automatically." % d)
+
+    def _backup_now(self):
+        """Manual 'Backup now' button - a complete, real backup zip (verified non-empty), saved on this PC."""
+        from tkinter import messagebox
+        import os as _os
+        try:
+            path = self._backup_everything()
+        except Exception as e:
+            return messagebox.showerror(APP, "Backup failed: %s" % e)
+        if path and _os.path.getsize(path) > 0:
+            messagebox.showinfo(APP, "Backup saved:\n%s\n\nSize: %.1f MB" % (path, _os.path.getsize(path) / 1e6))
+        else:
+            messagebox.showerror(APP, "Backup could not be created.")
+
     def _factory_reset(self):
         """Wipe this PC's Network Doctor state so it can be moved to another device or started clean (Rakesh,
         20 Dec). Removes settings, accounts, Pro/owner sign-in, the report key, device tags/logins, phone
@@ -15766,6 +15861,16 @@ class App(tk.Tk):
             reports = EP.reports_dir(self._settings().get("endpoint_dir") or "")
         except Exception:
             reports = ""
+        # back up EVERYTHING first - nothing is deleted until a real backup zip exists (Rakesh, 20 Dec). If the
+        # backup fails, stop and do not wipe, so a reset can never lose data.
+        backup_path = ""
+        try:
+            backup_path = self._backup_everything()
+        except Exception:
+            backup_path = ""
+        if not backup_path or not os.path.isfile(backup_path) or os.path.getsize(backup_path) <= 0:
+            return messagebox.showerror(APP, "Reset stopped: could not make a backup first, so nothing was "
+                                        "deleted. Try 'Backup now', then reset again.")
         # stop the phone link / server and background workers so nothing rewrites the files we are about to remove
         for attr, meth in (("share", "stop"), ("accounts", None), ("rd", "stop")):
             obj = getattr(self, attr, None)
@@ -15816,9 +15921,9 @@ class App(tk.Tk):
                     pass
         except Exception:
             pass
-        messagebox.showinfo(APP, "Network Doctor has been reset (%d item(s) removed).\n\nClose the app now and "
-                            "open it again to set it up fresh - a new report key will be made on first start."
-                            % removed)
+        messagebox.showinfo(APP, "Network Doctor has been reset (%d item(s) removed).\n\nA full backup was saved "
+                            "first at:\n%s\n\nClose the app now and open it again to set it up fresh - a new report "
+                            "key will be made on first start." % (removed, backup_path))
         try:
             self.destroy()
         except Exception:

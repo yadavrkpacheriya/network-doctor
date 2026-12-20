@@ -1,3 +1,11 @@
+## Network Doctor 9.92
+
+**Backup so nothing is ever lost.**
+- **Full reset now backs up first:** it makes a complete zip of everything the app stored and only deletes once that backup exists - if the backup fails, it stops and deletes nothing. The reset message shows the backup's path.
+- **Backup now** button (Setup) - a full, verified backup zip anytime.
+- **Auto-backup every 3 days** into your backup folder, keeping the last 10.
+- **Backup folder...** lets you point backups at a folder inside your **Google Drive** - then every auto-backup is on your Drive automatically, no password/OAuth. Default: ~/NetworkDoctor-Backups.
+
 ## Network Doctor 9.91 + mobile 1.108.0
 
 **Phone tracking is now private to your account + lockable.**
