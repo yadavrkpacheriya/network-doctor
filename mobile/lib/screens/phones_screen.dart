@@ -180,7 +180,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
             _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
             _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
             _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
-            _actionChip(Icons.message, 'Message', () => _message(p)),
+            _actionChip(Icons.message, 'Message', () => _sendMessage(p)),
           ]),
           const Divider(),
           if (calls.isNotEmpty) ...[
@@ -318,7 +318,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
     }
   }
 
-  Future<void> _message(Map<String, dynamic> phone) async {
+  Future<void> _sendMessage(Map<String, dynamic> phone) async {
     final ctl = TextEditingController();
     final text = await showDialog<String>(
       context: context,
