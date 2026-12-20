@@ -326,11 +326,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
     final by = <String, Map<String, dynamic>>{};
     void add(dynamic row, bool isCall) {
       if (row is! Map) return;
-      final num = '${row['number'] ?? ''}'.trim();
-      if (num.isEmpty) return;
+      final numStr = '${row['number'] ?? ''}'.trim();
+      if (numStr.isEmpty) return;
       final name = '${row['contact'] ?? ''}'.trim();
-      final e = by.putIfAbsent(num, () => {
-            'number': num,
+      final e = by.putIfAbsent(numStr, () => {
+            'number': numStr,
             'name': name,
             'calls': 0,
             'texts': 0,
