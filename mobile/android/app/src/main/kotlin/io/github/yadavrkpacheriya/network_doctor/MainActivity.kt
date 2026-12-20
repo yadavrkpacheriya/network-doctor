@@ -3,7 +3,7 @@ package io.github.yadavrkpacheriya.network_doctor
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -15,7 +15,7 @@ import io.flutter.plugin.common.MethodChannel
  * this channel at all. On an older Android this always answers null; the Dart side then shows the
  * check as "could not tell" rather than guessing.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private val channelName = "network_doctor/wifi_security"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

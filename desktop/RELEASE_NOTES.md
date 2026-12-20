@@ -1,3 +1,10 @@
+## Network Doctor 9.91 + mobile 1.108.0
+
+**Phone tracking is now private to your account + lockable.**
+- The **Phones** menu only opens after you **sign in with your owner email** in the admin app (a Sign-in gate; the top-right menu has Sign out). A non-signed-in admin app sees nothing, and the phone endpoints already refuse without your session.
+- New **"Require fingerprint / screen lock"** option (Phones menu, top-right) - the menu then opens only after your fingerprint or phone screen-lock.
+- **Off the PC entirely:** a child's phone screen checks are stored in a separate `phones` folder, so the PC app's own screenshot viewer never shows them; phone data lives only in your logged-in mobile app.
+
 ## Network Doctor 9.90 + mobile 1.107.0
 
 **Glance at recent screens (not a file copy).**

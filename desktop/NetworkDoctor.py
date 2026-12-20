@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.90"
+VERSION = "9.91"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13797,13 +13797,18 @@ class App(tk.Tk):
         s = _re.sub(r"[^A-Za-z0-9._-]+", "_", str(dev or "phone")).strip("_") or "phone"
         return s[:48]
 
-    def _phone_shot_save(self, dev, data):
-        """Store one phone screen check EXACTLY like a PC screenshot (Rakesh, 20 Dec: "naming should be just
-        like the PC app"): shot-<DEV>-YYYYMMDD-HHMMSS.jpg in the owner-only private folder. That way the phone's
-        shots flow through the same viewer, keep/expire, delivery-health and private lock as every PC shot."""
-        import os as _os, time as _time
-        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+    def _phone_shots_dir(self):
+        """Phone screen checks live in a 'phones' subfolder of the private dir - deliberately NOT alongside the
+        PC screenshots, so the PC's own screenshot viewer never shows a child's phone screens (Rakesh, 20 Dec:
+        phone functions belong only in his logged-in mobile app). The mobile API reads them from here."""
+        import os as _os
+        d = _os.path.join(EP.private_dir(self._settings().get("endpoint_dir") or ""), "phones")
         _os.makedirs(d, exist_ok=True)
+        return d
+
+    def _phone_shot_save(self, dev, data):
+        import os as _os, time as _time
+        d = self._phone_shots_dir()
         safe = self._safe_dev(dev)
         name = "shot-%s-%s.jpg" % (safe, _time.strftime("%Y%m%d-%H%M%S"))
         with open(_os.path.join(d, name), "wb") as f:
@@ -13812,7 +13817,7 @@ class App(tk.Tk):
 
     def _phone_shot_latest(self, dev):
         import os as _os, glob as _glob
-        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+        d = self._phone_shots_dir()
         safe = self._safe_dev(dev)
         shots = sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)))  # plaintext only; .enc stays locked
         return shots[-1] if shots else None
@@ -13821,7 +13826,7 @@ class App(tk.Tk):
         """Recent screen checks for a phone, newest first, so the admin app can glance back a few frames. Returns
         name + a readable time parsed from the PC-style filename (shot-<dev>-YYYYMMDD-HHMMSS.jpg)."""
         import os as _os, glob as _glob, re as _re
-        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+        d = self._phone_shots_dir()
         safe = self._safe_dev(dev)
         out = []
         for p in sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)), reverse=True)[:20]:
@@ -13843,8 +13848,7 @@ class App(tk.Tk):
         if not base.startswith("shot-%s-" % safe) or not base.endswith(".jpg") or "/" in (name or "") \
                 or "\\" in (name or "") or ".." in base:
             return None
-        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
-        p = _os.path.join(d, base)
+        p = _os.path.join(self._phone_shots_dir(), base)
         return p if _os.path.isfile(p) else None
 
     def _save_public_report(self):

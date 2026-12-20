@@ -1,7 +1,7 @@
 name: network_doctor
 description: "Network Doctor - scan your Wi-Fi network and view the Network Doctor PC monitor."
 publish_to: 'none'
-version: 1.107.0+124
+version: 1.108.0+125
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -19,6 +19,7 @@ dependencies:
   path_provider: ^2.1.5
   shared_preferences: ^2.5.6
   url_launcher: ^6.3.3
+  local_auth: ^2.3.0
   permission_handler: ^11.3.1
   # PINNED (not an open range): v19 fixes the dbus conflict with network_info_plus (which needs dbus ^0.8 via
   # nm), and 19.4.2's requirements are known and ALL satisfied here - compileSdk >=35 (we pin 37), AGP >=8.6

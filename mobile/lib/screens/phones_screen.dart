@@ -6,6 +6,8 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../net/pc_link.dart';
@@ -20,6 +22,9 @@ class _PhonesScreenState extends State<PhonesScreen> {
   List<Map<String, dynamic>> _phones = [];
   bool _loading = true;
   bool _pro = false;
+  bool _ownerLoggedIn = false; // signed in with the owner account in THIS app
+  bool _bioOn = false; // require fingerprint / screen lock to open the menu
+  bool _unlocked = false; // passed biometric this session
   String _err = '';
   String _pcName = '';
   PairedPc? _pc;
@@ -36,6 +41,9 @@ class _PhonesScreenState extends State<PhonesScreen> {
       _err = '';
     });
     try {
+      final prefs = await SharedPreferences.getInstance();
+      _bioOn = prefs.getBool('phones_biometric') ?? false;
+      _ownerLoggedIn = prefs.getBool('phones_owner_login') ?? false;
       final pcs = await PcLink.load();
       final pc = PcLink.current ?? (pcs.isNotEmpty ? pcs.first : null);
       if (pc == null) {
@@ -84,7 +92,19 @@ class _PhonesScreenState extends State<PhonesScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Phone details'),
-        actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
+        actions: [
+          IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+          PopupMenuButton<String>(
+            onSelected: _menu,
+            itemBuilder: (_) => [
+              CheckedPopupMenuItem(
+                  value: 'bio',
+                  checked: _bioOn,
+                  child: const Text('Require fingerprint / screen lock')),
+              if (_ownerLoggedIn) const PopupMenuItem(value: 'logout', child: Text('Sign out')),
+            ],
+          ),
+        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -94,7 +114,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
                   ? _message(Icons.workspace_premium,
                       'Phone details is a Pro feature.\n\nTurn on Pro in the PC app (Setup > Pro / Activate), '
                       'then phones that run the Network Doctor Agent show here.')
-                  : _phones.isEmpty
+                  : !_ownerLoggedIn
+                      ? _loginGate()
+                      : (_bioOn && !_unlocked)
+                          ? _lockGate()
+                          : _phones.isEmpty
                       ? _message(Icons.smartphone,
                           'No phones are reporting yet.\n\nInstall the Network Doctor Agent on a phone (a '
                           'company handset or a family phone), enter this office\'s address and report key, '
@@ -112,6 +136,121 @@ class _PhonesScreenState extends State<PhonesScreen> {
                         ),
     );
   }
+
+  Future<void> _menu(String v) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (v == 'bio') {
+      if (!_bioOn) {
+        // turning it on: prove the device can authenticate before locking yourself out
+        if (!await _authenticate()) {
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('No screen lock / fingerprint set on this phone.')));
+          }
+          return;
+        }
+        _unlocked = true;
+      }
+      _bioOn = !_bioOn;
+      await prefs.setBool('phones_biometric', _bioOn);
+      if (mounted) setState(() {});
+    } else if (v == 'logout') {
+      await prefs.setBool('phones_owner_login', false);
+      setState(() {
+        _ownerLoggedIn = false;
+        _unlocked = false;
+      });
+    }
+  }
+
+  Future<bool> _authenticate() async {
+    try {
+      final auth = LocalAuthentication();
+      if (!await auth.isDeviceSupported()) return false;
+      return await auth.authenticate(
+        localizedReason: 'Unlock to see your child\'s phone',
+        options: const AuthenticationOptions(biometricOnly: false, stickyAuth: true),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _doLogin() async {
+    final pc = _pc;
+    if (pc == null) return;
+    final email = TextEditingController();
+    final secret = TextEditingController();
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Sign in with your account'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Only your account can open phone tracking. Use the owner email and activation secret '
+              'from the PC app.', style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 10),
+          TextField(controller: email, autofocus: true, keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Owner email')),
+          TextField(controller: secret, obscureText: true,
+              decoration: const InputDecoration(labelText: 'Activation secret')),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Sign in')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    try {
+      await PcLink.proLogin(pc, email.text.trim(), secret.text.trim());
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('phones_owner_login', true);
+      if (!mounted) return;
+      setState(() => _ownerLoggedIn = true);
+      await _load();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  Widget _loginGate() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.lock_person, size: 48, color: Colors.indigo),
+            const SizedBox(height: 14),
+            const Text('Phone tracking is private to your account',
+                textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 8),
+            const Text('Sign in with your owner email to see your child\'s phone here. It is never shown in the '
+                'PC app or to anyone not signed in with your account.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: Colors.black54)),
+            const SizedBox(height: 16),
+            FilledButton.icon(onPressed: _doLogin, icon: const Icon(Icons.login), label: const Text('Sign in')),
+          ]),
+        ),
+      );
+
+  Widget _lockGate() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.fingerprint, size: 48, color: Colors.indigo),
+            const SizedBox(height: 14),
+            const Text('Locked', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 8),
+            const Text('Unlock with your fingerprint or screen lock to open phone tracking.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: Colors.black54)),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+                onPressed: () async {
+                  if (await _authenticate() && mounted) setState(() => _unlocked = true);
+                },
+                icon: const Icon(Icons.lock_open),
+                label: const Text('Unlock')),
+          ]),
+        ),
+      );
 
   Widget _message(IconData icon, String text) => Center(
         child: Padding(
