@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.88"
+VERSION = "9.89"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7219,6 +7219,13 @@ class App(tk.Tk):
                           "it on from this console - only someone sitting at this PC can unlock it - but never "
                           "hides it; this page keeps showing it is on.", foreground="#667085", wraplength=1100,
                   justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        rs = nd_tabs.section_card(f, "Reset / change device - wipe this PC's Network Doctor setup", "#b91c1c")
+        ttk.Button(rs, text="Full reset (start over)", command=self._factory_reset).pack(side="left")
+        ttk.Label(rs, text="Clears everything this app saved on this PC: paired phones, report key, Pro sign-in, "
+                  "device tags and logins, phone controls and queued commands, and all stored screenshots, "
+                  "history and logs. Use it before moving Network Doctor to another PC, or to start clean. It "
+                  "does NOT touch your PCs, cameras or router, and it cannot be undone.",
+                  foreground="#667085", wraplength=1040, justify="left").pack(anchor="w", pady=(0, 6))
         dnsf = nd_tabs.section_card(f, "Website names & filtering", "#4338ca")
         self.var_dnsfilter = tk.BooleanVar(value=bool(st.get("dnsfilter_always_on")))
         ttk.Checkbutton(dnsf, text="Always learn website names / filter sites (keeps running across restarts)",
@@ -15699,6 +15706,86 @@ class App(tk.Tk):
                 except Exception:
                     pass
             os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _factory_reset(self):
+        """Wipe this PC's Network Doctor state so it can be moved to another device or started clean (Rakesh,
+        20 Dec). Removes settings, accounts, Pro/owner sign-in, the report key, device tags/logins, phone
+        policies + queued commands, and every stored report/screenshot/log. Two confirmations; irreversible.
+        Does not touch PCs, cameras or the router - only files this app wrote."""
+        from tkinter import messagebox
+        import glob as _glob
+        import shutil as _shutil
+        if not messagebox.askyesno(APP, "Full reset?\n\nThis erases EVERYTHING Network Doctor saved on this PC: "
+                                   "paired phones, the report key, Pro sign-in, device tags and logins, phone "
+                                   "controls and queued commands, and all stored screenshots, history and logs.\n\n"
+                                   "Your PCs, cameras and router are NOT touched. This cannot be undone.\n\n"
+                                   "Continue?", icon="warning", default="no"):
+            return
+        if not messagebox.askyesno(APP, "Last check - really wipe this PC's Network Doctor setup and start over?",
+                                   icon="warning", default="no"):
+            return
+        # capture where the reports live before we blank the settings
+        try:
+            reports = EP.reports_dir(self._settings().get("endpoint_dir") or "")
+        except Exception:
+            reports = ""
+        # stop the phone link / server and background workers so nothing rewrites the files we are about to remove
+        for attr, meth in (("share", "stop"), ("accounts", None), ("rd", "stop")):
+            obj = getattr(self, attr, None)
+            if obj is not None and meth and hasattr(obj, meth):
+                try:
+                    getattr(obj, meth)()
+                except Exception:
+                    pass
+        # blank in-memory state first, so even if a file delete fails nothing useful is left loaded
+        self._set = {}
+        try:
+            self.db = {}
+        except Exception:
+            pass
+        removed = 0
+        # 1) the app's own data folder (settings.json, accounts, owner sign-in, default reports, tag mirror)
+        try:
+            for name in os.listdir(core.DATA_DIR):
+                p = os.path.join(core.DATA_DIR, name)
+                try:
+                    if os.path.isdir(p):
+                        _shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        os.remove(p)
+                    removed += 1
+                except OSError:
+                    pass
+        except Exception:
+            pass
+        # 2) a custom reports/share folder outside the data dir: remove only Network Doctor's own files there
+        try:
+            if reports and os.path.isdir(reports) and os.path.normcase(os.path.abspath(reports)) \
+                    != os.path.normcase(os.path.abspath(core.DATA_DIR)):
+                priv = EP.private_dir(self._settings().get("endpoint_dir") or "")
+                for pat in ("pc-*", "usage-*", "conn-*", "activity-*", "events-*", "shot-*", "screennames-*",
+                            "histlog-*", "leak-*", "auth-*", "key-*", "health-*", "heal-*", "report-*",
+                            "prog-*", "brain", "shot-keep.txt"):
+                    for p in _glob.glob(os.path.join(reports, pat)) + _glob.glob(os.path.join(priv, pat)):
+                        try:
+                            _shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+                            removed += 1
+                        except OSError:
+                            pass
+                try:
+                    if os.path.isdir(priv) and not os.listdir(priv):
+                        os.rmdir(priv)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+        messagebox.showinfo(APP, "Network Doctor has been reset (%d item(s) removed).\n\nClose the app now and "
+                            "open it again to set it up fresh - a new report key will be made on first start."
+                            % removed)
+        try:
+            self.destroy()
         except Exception:
             pass
 

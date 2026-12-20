@@ -1,3 +1,9 @@
+## Network Doctor 9.89 + mobile 1.103.0
+
+**Full reset / change device.**
+- **PC app:** Setup -> "Reset / change device" -> Full reset. Wipes everything this PC saved - paired phones, report key, Pro sign-in, device tags & logins, phone controls + queued commands, and all stored screenshots/history/logs - then asks you to reopen (a fresh report key is made on first start). Two confirmations; does not touch PCs, cameras or the router.
+- **Admin app:** About -> "Reset / change device" -> Full reset. Forgets every paired PC, sign-in, remembered address and setting, back to a fresh install. Two confirmations; the office PC and its data are untouched.
+
 ## Network Doctor 9.88
 
 #### agent version 2.9.47   ·   mobile 1.102.0   ·   phone agent 1.8.0

@@ -42,6 +42,8 @@ class AboutScreen extends StatelessWidget {
         // const ProCard(),
         // const SizedBox(height: 12),
         const TelemetryCard(),
+        const SizedBox(height: 12),
+        const ResetCard(),
         const SizedBox(height: 16),
         const Text('Finds the devices on your Wi-Fi, sorts them into categories, and lets you ping them and open '
             'them in the browser. Paired with the Network Doctor PC app it also shows loops, ports going down, '
@@ -368,6 +370,85 @@ class _ProCardState extends State<ProCard> {
             : 'Tap to activate with a licence key'),
         trailing: const Icon(Icons.chevron_right),
         onTap: _open,
+      ),
+    );
+  }
+}
+
+/// Full reset of the admin app: forget every paired PC, sign-ins, remembered addresses and settings, back to a
+/// fresh install. For moving to a new phone or starting clean (Rakesh, 20 Dec). Two confirmations; irreversible.
+/// It only clears THIS app's own storage - the office PC, its report key and its data are untouched.
+class ResetCard extends StatelessWidget {
+  const ResetCard({super.key});
+
+  Future<void> _reset(BuildContext context) async {
+    final ok1 = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Reset app?'),
+        content: const Text('This forgets every paired PC, your sign-in, remembered addresses and all settings '
+            'on THIS phone, back to a fresh install.\n\nThe office PC and its data are not touched. You can pair '
+            'again afterwards. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok1 != true) return;
+    if (!context.mounted) return;
+    final ok2 = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Last check'),
+        content: const Text('Really forget everything and start over on this phone?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Yes, reset')),
+        ],
+      ),
+    );
+    if (ok2 != true) return;
+    final p = await SharedPreferences.getInstance();
+    await p.clear();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => AlertDialog(
+        title: const Text('Done'),
+        content: const Text('The app has been reset. Close it fully and open it again to start fresh.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: const [
+            Icon(Icons.restart_alt, color: Colors.red),
+            SizedBox(width: 8),
+            Text('Reset / change device', style: TextStyle(fontWeight: FontWeight.bold)),
+          ]),
+          const SizedBox(height: 6),
+          const Text('Forget every paired PC, sign-in and setting on this phone — back to a fresh install. Use '
+              'it before switching to a new phone or to start clean. The office PC and its data are not touched.',
+              style: TextStyle(fontSize: 13, color: Colors.black54)),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+              onPressed: () => _reset(context),
+              icon: const Icon(Icons.restart_alt),
+              label: const Text('Full reset'),
+            ),
+          ),
+        ]),
       ),
     );
   }
