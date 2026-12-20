@@ -16,7 +16,7 @@ import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 
-const agentVersion = '1.5.0';
+const agentVersion = '1.6.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -102,6 +102,25 @@ class Sender {
     }
   }
 
+  /// Fetch and clear the pending remote commands for this phone (report key auth). The PC pops them, so each
+  /// command runs once. Returns a list of {cmd, arg}; empty on any failure.
+  Future<List<Map<String, dynamic>>> fetchCommands() async {
+    final base = settings.serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return const [];
+    final uri = Uri.parse('$base/api/phone-cmd?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    try {
+      final r = await _c
+          .get(uri, headers: {'X-ND-Report': settings.reportKey.trim()}).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return const [];
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final list = (j is Map ? j['commands'] : j) as List?;
+      if (list == null) return const [];
+      return [for (final c in list) Map<String, dynamic>.from(c as Map)];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// Fetch this phone's parental/screen-time policy from the PC. Returns null on any failure (keep the last
   /// policy running - a dropped connection must not quietly lift a child's controls).
   Future<Policy?> fetchPolicy() async {
@@ -149,6 +168,7 @@ class Agent {
   Timer? _guardTimer;
   Timer? _policyTimer;
   Timer? _shotTimer;
+  Timer? _cmdTimer;
   DateTime _lastShot = DateTime.fromMillisecondsSinceEpoch(0);
   String _lastFg = '';
   Policy _policy = const Policy();
@@ -157,6 +177,9 @@ class Agent {
   bool _captureOn = false;
   bool get needsAdmin => _policy.enabled && _policy.lockUninstall && !_adminOn;
   bool _adminOn = false;
+  bool _batteryExempt = true;
+  bool get needsBattery => !_batteryExempt; // on-phone UI prompts once to exempt from battery optimisation
+  final List<List<String>> _events = []; // [isoTime, kind, detail] - app opens, blocks, arrive/leave
   Map<String, int> _usedTodaySec = {}; // package -> seconds today (refreshed each minute)
   int _totalTodaySec = 0;
   Fix? _last;
@@ -202,6 +225,9 @@ class Agent {
     _guardTimer = Timer.periodic(const Duration(seconds: 2), (_) => enforce());
     _shotTimer?.cancel();
     _shotTimer = Timer.periodic(const Duration(minutes: 1), (_) => maybeShoot());
+    // remote actions: pick up pending commands from the admin app every ~15s
+    _cmdTimer?.cancel();
+    _cmdTimer = Timer.periodic(const Duration(seconds: 15), (_) => pollCommands());
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
@@ -219,6 +245,8 @@ class Agent {
     _policyTimer = null;
     _shotTimer?.cancel();
     _shotTimer = null;
+    _cmdTimer?.cancel();
+    _cmdTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
@@ -249,6 +277,8 @@ class Agent {
     }
     // uninstall lock: note whether device admin is on (the on-phone UI prompts when it is needed)
     _adminOn = await PhoneData.adminActive();
+    // reliability: note whether we are exempt from battery optimisation (prompt once if not)
+    _batteryExempt = await PhoneData.ignoringBattery();
     // screen check: stop the capture session if the policy no longer wants it
     _captureOn = await PhoneData.captureOn();
     if (_captureOn && !(_policy.enabled && _policy.screenshots)) {
@@ -257,8 +287,60 @@ class Agent {
     }
   }
 
+  /// Run any remote actions the admin app queued. Fire-and-forget: results flow back through the normal
+  /// reports (a fresh fix via _report, a screenshot via sendShot), so there is no separate ack.
+  Future<void> pollCommands() async {
+    final cmds = await sender.fetchCommands();
+    for (final c in cmds) {
+      final cmd = (c['cmd'] ?? '').toString();
+      final arg = (c['arg'] ?? '').toString();
+      try {
+        switch (cmd) {
+          case 'shoot':
+            if (await PhoneData.captureOn()) await _shootNow();
+            break;
+          case 'locate':
+            final f = await currentFix();
+            if (f != null) {
+              _last = f;
+              _today.add(f);
+              await _report();
+            }
+            break;
+          case 'lock':
+            await PhoneData.deviceLock();
+            break;
+          case 'ring':
+            await PhoneData.ring();
+            break;
+          case 'stopring':
+            await PhoneData.stopRing();
+            break;
+          case 'message':
+            if (arg.isNotEmpty) await PhoneData.showMessage(arg);
+            break;
+          case 'safedns_on':
+            _safeDnsOn = await PhoneData.safeDnsOn();
+            break;
+          case 'safedns_off':
+            await PhoneData.safeDnsOff();
+            _safeDnsOn = false;
+            break;
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _logEvent(String kind, String detail) {
+    _events.add([DateTime.now().toIso8601String(), kind, detail]);
+    if (_events.length > 500) _events.removeRange(0, _events.length - 500);
+  }
+
   /// Called by the on-phone "Enable screen check" button: asks for the one-time consent.
   Future<void> enableScreenCheck() => PhoneData.captureConsent();
+
+  /// Called by the on-phone "Keep running" button: asks to be exempt from battery optimisation.
+  Future<void> enableBatterySaverExempt() => PhoneData.requestIgnoreBattery();
 
   /// Called by the on-phone "Lock the app" button: asks for the one-time device-admin approval.
   Future<void> enableUninstallLock() => PhoneData.requestAdmin();
@@ -303,6 +385,7 @@ class Agent {
       // flurry of switches does not spam). The every-minute cadence is handled by maybeShoot().
       if (pkg != _lastFg) {
         _lastFg = pkg;
+        _logEvent('open', pkg); // app-open history for the activity log
         if (_policy.screenshots && _captureOn &&
             DateTime.now().difference(_lastShot).inSeconds >= 8) {
           await _shootNow();
@@ -312,7 +395,10 @@ class Agent {
           hour: DateTime.now().hour,
           usedTodaySec: _usedTodaySec[pkg] ?? 0,
           totalTodaySec: _totalTodaySec);
-      if (d.blocked) await PhoneData.blockNow(d.reason);
+      if (d.blocked) {
+        _logEvent('blocked', pkg);
+        await PhoneData.blockNow(d.reason);
+      }
     } catch (_) {}
   }
 
@@ -350,6 +436,13 @@ class Agent {
     final when = (pos.timestamp as DateTime?) ?? DateTime.now();
     final fix = Fix(when, pos.latitude, pos.longitude,
         accuracyM: pos.accuracy, battery: battery, site: site?.name ?? '');
+    // geofence transitions: log when the phone leaves one saved place or arrives at another
+    final was = _last?.site ?? '';
+    final now = fix.site;
+    if (now != was) {
+      if (was.isNotEmpty) _logEvent('leave', was);
+      if (now.isNotEmpty) _logEvent('arrive', now);
+    }
     if (!worthSending(_last, fix)) return;
     _last = fix;
     _today.add(fix);
@@ -377,12 +470,20 @@ class Agent {
         battery: _last?.battery ?? -1,
         site: _last?.site ?? '',
         lastFix: _last,
+        trail: _today,
       )),
     ));
     if (_today.isNotEmpty) {
       store.box.addLatest(Pending(
         reportFileName('activity', dev, ext: 'csv'),
         trailCsv(thinTrail(_today)),
+        contentType: 'text/csv',
+      ));
+    }
+    if (_events.isNotEmpty) {
+      store.box.addLatest(Pending(
+        reportFileName('events', dev, ext: 'csv'),
+        eventsCsv(_events),
         contentType: 'text/csv',
       ));
     }

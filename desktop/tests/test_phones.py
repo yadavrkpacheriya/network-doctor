@@ -27,7 +27,11 @@ class PhoneDetails(unittest.TestCase):
     def _folder(self, tmp):
         _write(tmp, "pc-RnD_Phone_1.json", {
             "pc": "RnD_Phone_1", "kind": "phone", "agent": "1.1.0", "owner": "Arun", "dept": "R&D",
-            "battery": 64, "site": "Office", "lat": 27.812, "lon": 76.435, "time": "2026-12-20T05:00:00Z"})
+            "battery": 64, "site": "Office", "lat": 27.812, "lon": 76.435, "time": "2026-12-20T05:00:00Z",
+            "trail": [{"lat": 27.811, "lon": 76.434, "at": "2026-12-20T04:58:00Z", "site": ""},
+                      {"lat": 27.812, "lon": 76.435, "at": "2026-12-20T05:00:00Z", "site": "Office"}]})
+        _write(tmp, "events-RnD_Phone_1.csv",
+               "time,kind,detail\n2026-12-20T04:59:00Z,arrive,Office\n2026-12-20T05:01:00Z,open,com.whatsapp\n")
         _write(tmp, "usage-RnD_Phone_1.json", {
             "pc": "RnD_Phone_1", "kind": "phone", "apps": [
                 {"package": "com.whatsapp", "name": "WhatsApp", "seconds": 5400, "rx_bytes": 800000000},
@@ -54,6 +58,13 @@ class PhoneDetails(unittest.TestCase):
             self.assertEqual(p["apps"][0]["name"], "WhatsApp")
             self.assertEqual(p["calls"]["calls_out"], 5)
             self.assertEqual(p["content"], "metadata-only")
+            # advanced agent: recent trail points + activity events surface to the admin app
+            self.assertEqual(len(p["trail"]), 2)
+            self.assertEqual(p["trail"][-1]["site"], "Office")
+            kinds = [e["kind"] for e in p["events"]]
+            self.assertIn("arrive", kinds)
+            self.assertIn("open", kinds)
+            self.assertEqual(p["events"][0]["kind"], "open")  # newest-first
             self.assertEqual(p["trail_points"], 1)
 
     def test_the_phone_never_shows_up_in_the_pc_list(self):

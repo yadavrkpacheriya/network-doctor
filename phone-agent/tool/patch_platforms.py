@@ -18,6 +18,7 @@ PERMS = [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_LOCATION",
     "android.permission.RECEIVE_BOOT_COMPLETED",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
     "android.permission.WAKE_LOCK",
     # metadata only: call log + sms headers + app-usage/data. No body, no audio (see MainActivity.kt).
     "android.permission.READ_CALL_LOG",
@@ -85,6 +86,15 @@ def main():
     if "ScreenCaptureService" not in text:
         extra.append('        <service android:name=".ScreenCaptureService" android:exported="false" '
                      'android:foregroundServiceType="mediaProjection"/>')
+    if "BootReceiver" not in text:
+        extra.append('        <receiver android:name=".BootReceiver" android:exported="true" '
+                     'android:enabled="true">\n'
+                     '            <intent-filter>\n'
+                     '                <action android:name="android.intent.action.BOOT_COMPLETED"/>\n'
+                     '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>\n'
+                     '                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>\n'
+                     '            </intent-filter>\n'
+                     '        </receiver>')
     if "NdAdminReceiver" not in text:
         extra.append('        <receiver android:name=".NdAdminReceiver" android:exported="true" '
                      'android:permission="android.permission.BIND_DEVICE_ADMIN">\n'

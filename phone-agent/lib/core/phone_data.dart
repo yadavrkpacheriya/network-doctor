@@ -141,6 +141,51 @@ class PhoneData {
     } catch (_) {}
   }
 
+  // --- remote actions (triggered by a command from the admin app) ---
+
+  /// Lock the screen now (needs device admin). Returns false if admin isn't on.
+  static Future<bool> deviceLock() async {
+    try {
+      return (await _ch.invokeMethod<bool>('deviceLock')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> ring() async {
+    try {
+      await _ch.invokeMethod('ring');
+    } catch (_) {}
+  }
+
+  static Future<void> stopRing() async {
+    try {
+      await _ch.invokeMethod('stopRing');
+    } catch (_) {}
+  }
+
+  static Future<void> showMessage(String text) async {
+    try {
+      await _ch.invokeMethod('showMessage', {'text': text});
+    } catch (_) {}
+  }
+
+  // --- reliability ---
+
+  static Future<bool> ignoringBattery() async {
+    try {
+      return (await _ch.invokeMethod<bool>('ignoringBattery')) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> requestIgnoreBattery() async {
+    try {
+      await _ch.invokeMethod('requestIgnoreBattery');
+    } catch (_) {}
+  }
+
   /// SMS metadata (number, direction, time). Never the message body.
   static Future<List<SmsRecord>> smsLog({int max = 200}) async {
     final out = <SmsRecord>[];

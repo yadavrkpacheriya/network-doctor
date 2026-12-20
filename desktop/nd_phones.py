@@ -71,7 +71,11 @@ def phones(folder):
         conn = _load(os.path.join(folder, "conn-%s.json" % dev)) or {}
         trail_path = os.path.join(folder, "activity-%s.csv" % dev)
         trail = _trail_tail(trail_path) if os.path.exists(trail_path) else []
+        events_path = os.path.join(folder, "events-%s.csv" % dev)
+        events = _trail_tail(events_path, rows=60) if os.path.exists(events_path) else []
         apps = usage.get("apps") if isinstance(usage.get("apps"), list) else []
+        # recent map points come from the pc report (compact, last ~20); fall back to the trail csv tail
+        pts = data.get("trail") if isinstance(data.get("trail"), list) else []
         out.append({
             "id": dev,
             "name": data.get("pc") or dev,
@@ -92,6 +96,8 @@ def phones(folder):
             "sms_detail": conn.get("sms", []) if isinstance(conn.get("sms"), list) else [],
             "content": conn.get("content", ""),       # "metadata-only" marker, shown in the app
             "trail_points": len(trail),
+            "trail": pts,                               # recent lat/lon points for the admin map
+            "events": list(reversed(events)),           # activity log newest-first: app opens, blocks, arrive/leave
             "mtime": os.path.getmtime(path) if os.path.exists(path) else 0,
         })
     out.sort(key=lambda p: p.get("mtime", 0), reverse=True)

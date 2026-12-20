@@ -6,6 +6,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../net/pc_link.dart';
 
@@ -154,8 +155,33 @@ class _PhonesScreenState extends State<PhonesScreen> {
           Text(site.isEmpty ? 'Away from every saved site' : 'At $site',
               style: TextStyle(color: site.isEmpty ? Colors.orange.shade800 : Colors.green.shade800)),
           if ((p['lat'] is num) && (p['lon'] is num))
-            Text('${(p['lat'] as num).toStringAsFixed(5)}, ${(p['lon'] as num).toStringAsFixed(5)}',
-                style: const TextStyle(fontSize: 12, color: Colors.black45)),
+            Row(children: [
+              Text('${(p['lat'] as num).toStringAsFixed(5)}, ${(p['lon'] as num).toStringAsFixed(5)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.black45)),
+              const Spacer(),
+              TextButton.icon(
+                  onPressed: () => _openMaps(p),
+                  icon: const Icon(Icons.map, size: 16),
+                  label: const Text('Open in Maps')),
+            ]),
+          if (_trailPoints(p).length >= 2)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: SizedBox(
+                height: 120,
+                width: double.infinity,
+                child: CustomPaint(painter: _TrailPainter(_trailPoints(p))),
+              ),
+            ),
+          // remote actions
+          Wrap(spacing: 6, children: [
+            _actionChip(Icons.my_location, 'Locate now', () => _cmd(p, 'locate', ok: 'Locating\u2026')),
+            _actionChip(Icons.screenshot_monitor, 'Screenshot', () => _cmd(p, 'shoot', ok: 'Screenshot requested')),
+            _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
+            _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
+            _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
+            _actionChip(Icons.message, 'Message', () => _message(p)),
+          ]),
           const Divider(),
           if (calls.isNotEmpty) ...[
             const Text('Calls & messages (count only)',
@@ -182,6 +208,29 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 ]),
               ),
           ],
+          if (_events(p).isNotEmpty) ...[
+            const SizedBox(height: 6),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: const Text('Activity log', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              subtitle: Text('${_events(p).length} recent event(s): app opens, blocks, arrive/leave',
+                  style: const TextStyle(fontSize: 11, color: Colors.black45)),
+              children: [
+                for (final e in _events(p).take(30))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 1),
+                    child: Row(children: [
+                      Icon(_eventIcon('${e['kind']}'), size: 14, color: _eventColor('${e['kind']}')),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(_eventText(e), style: const TextStyle(fontSize: 12))),
+                      Text(_eventTime('${e['time']}'),
+                          style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                    ]),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 6),
           Text('Metadata only — no message text, no WhatsApp/Instagram chats, no call recording is collected.',
               style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade400, fontStyle: FontStyle.italic)),
@@ -201,6 +250,98 @@ class _PhonesScreenState extends State<PhonesScreen> {
         ]),
       ),
     );
+  }
+
+  Widget _actionChip(IconData icon, String label, VoidCallback onTap) => ActionChip(
+        avatar: Icon(icon, size: 16),
+        label: Text(label, style: const TextStyle(fontSize: 12)),
+        onPressed: onTap,
+        visualDensity: VisualDensity.compact,
+      );
+
+  List<Map<String, dynamic>> _trailPoints(Map<String, dynamic> p) {
+    final t = p['trail'];
+    if (t is! List) return const [];
+    return [
+      for (final x in t)
+        if (x is Map && x['lat'] is num && x['lon'] is num) Map<String, dynamic>.from(x)
+    ];
+  }
+
+  List<Map<String, dynamic>> _events(Map<String, dynamic> p) {
+    final e = p['events'];
+    if (e is! List) return const [];
+    return [for (final x in e) if (x is Map) Map<String, dynamic>.from(x)];
+  }
+
+  IconData _eventIcon(String k) => switch (k) {
+        'open' => Icons.open_in_new,
+        'blocked' => Icons.block,
+        'arrive' => Icons.login,
+        'leave' => Icons.logout,
+        _ => Icons.circle,
+      };
+
+  Color _eventColor(String k) => switch (k) {
+        'blocked' => Colors.red,
+        'arrive' => Colors.green,
+        'leave' => Colors.orange,
+        _ => Colors.blueGrey,
+      };
+
+  String _eventText(Map<String, dynamic> e) {
+    final k = '${e['kind']}', d = '${e['detail']}';
+    return switch (k) {
+      'open' => 'Opened $d',
+      'blocked' => 'Blocked $d',
+      'arrive' => 'Arrived at $d',
+      'leave' => 'Left $d',
+      _ => '$k $d',
+    };
+  }
+
+  String _eventTime(String iso) {
+    final t = DateTime.tryParse(iso)?.toLocal();
+    if (t == null) return '';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(t.hour)}:${two(t.minute)}';
+  }
+
+  Future<void> _cmd(Map<String, dynamic> phone, String cmd, {String arg = '', String ok = 'Sent'}) async {
+    final pc = _pc;
+    if (pc == null) return;
+    try {
+      await PcLink.sendPhoneCmd(pc, '${phone['id']}', cmd, arg: arg);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(ok)));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  Future<void> _message(Map<String, dynamic> phone) async {
+    final ctl = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Message to phone'),
+        content: TextField(controller: ctl, autofocus: true, maxLines: 3,
+            decoration: const InputDecoration(hintText: 'Shows full-screen on the phone')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text.trim()), child: const Text('Send')),
+        ],
+      ),
+    );
+    if (text != null && text.isNotEmpty) await _cmd(phone, 'message', arg: text, ok: 'Message sent');
+  }
+
+  Future<void> _openMaps(Map<String, dynamic> phone) async {
+    final lat = phone['lat'], lon = phone['lon'];
+    if (lat is! num || lon is! num) return;
+    final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lon');
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open Maps')));
+    }
   }
 
   Future<void> _viewShot(Map<String, dynamic> phone) async {
@@ -402,4 +543,48 @@ class _PhonesScreenState extends State<PhonesScreen> {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }
   }
+}
+
+/// A tiny offline path plot of a phone's recent location points (no map tiles): newest point highlighted.
+/// It's a shape-of-movement view; the Open-in-Maps button is there for the exact spot on a real map.
+class _TrailPainter extends CustomPainter {
+  _TrailPainter(this.points);
+  final List<Map<String, dynamic>> points;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.length < 2) return;
+    final lats = [for (final p in points) (p['lat'] as num).toDouble()];
+    final lons = [for (final p in points) (p['lon'] as num).toDouble()];
+    final minLat = lats.reduce((a, b) => a < b ? a : b);
+    final maxLat = lats.reduce((a, b) => a > b ? a : b);
+    final minLon = lons.reduce((a, b) => a < b ? a : b);
+    final maxLon = lons.reduce((a, b) => a > b ? a : b);
+    final spanLat = (maxLat - minLat).abs() < 1e-9 ? 1e-9 : (maxLat - minLat);
+    final spanLon = (maxLon - minLon).abs() < 1e-9 ? 1e-9 : (maxLon - minLon);
+    const pad = 10.0;
+    Offset at(int i) {
+      final x = pad + (lons[i] - minLon) / spanLon * (size.width - 2 * pad);
+      final y = pad + (maxLat - lats[i]) / spanLat * (size.height - 2 * pad); // north up
+      return Offset(x, y);
+    }
+
+    final bg = Paint()..color = const Color(0xFFF1F5F9);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)), bg);
+    final line = Paint()
+      ..color = const Color(0xFF2563EB)
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    final path = Path()..moveTo(at(0).dx, at(0).dy);
+    for (var i = 1; i < points.length; i++) {
+      path.lineTo(at(i).dx, at(i).dy);
+    }
+    canvas.drawPath(path, line);
+    // start (grey) and newest (red) markers
+    canvas.drawCircle(at(0), 3, Paint()..color = Colors.blueGrey);
+    canvas.drawCircle(at(points.length - 1), 5, Paint()..color = Colors.red);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrailPainter old) => old.points != points;
 }

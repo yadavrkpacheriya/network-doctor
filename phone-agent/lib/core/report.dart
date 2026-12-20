@@ -42,9 +42,12 @@ Map<String, dynamic> deviceReport({
   int battery = -1,
   Fix? lastFix,
   String site = '',
+  List<Fix> trail = const [],
   DateTime? now,
 }) {
   final t = (now ?? DateTime.now()).toUtc();
+  // a short recent trail so the admin app can plot where the phone has been (last ~20 points)
+  final recent = trail.length > 20 ? trail.sublist(trail.length - 20) : trail;
   return {
     'pc': safeDeviceId(deviceId),
     'kind': 'phone',
@@ -62,7 +65,22 @@ Map<String, dynamic> deviceReport({
       'accuracy_m': lastFix.accuracyM,
       'fix_time': lastFix.at.toUtc().toIso8601String(),
     },
+    if (recent.isNotEmpty)
+      'trail': [
+        for (final f in recent)
+          {'lat': f.lat, 'lon': f.lon, 'at': f.at.toUtc().toIso8601String(), 'site': f.site}
+      ],
   };
+}
+
+/// Activity events as events-<device>.csv: app opens, blocked attempts, and geofence arrive/leave. One row
+/// each: time,kind,detail. Metadata only - an app package or a saved-place name, never message content.
+String eventsCsv(List<List<String>> rows) {
+  final b = StringBuffer('time,kind,detail\n');
+  for (final r in rows) {
+    b.writeln([for (final c in r) _csvCell(c)].join(','));
+  }
+  return b.toString();
 }
 
 String _csvCell(String v) {

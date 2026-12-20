@@ -294,6 +294,10 @@ class ShareServer:
                 return self._phone_shot_post(h, client)
             if path == "/api/phone-shot" and method == "GET":
                 return self._phone_shot_get(h)
+            if path == "/api/phone-cmd" and method == "GET":
+                return self._phone_cmd_get(h)
+            if path == "/api/phone-cmd" and method == "POST":
+                return self._phone_cmd_post(h, client)
             if path == "/api/agent-dist" and method == "GET":
                 return self._agent_dist(h, client)
             if path == "/api/agent-want" and method == "GET":
@@ -485,6 +489,53 @@ class ShareServer:
         self.store.setdefault("phone_policies", {})[dev] = pol
         self.save_fn()
         return self._send(h, 200, {"result": "saved"})
+
+    def _phone_cmd_get(self, h):
+        """The phone agent pops its pending remote actions here (report key). ?dev=<id>. Returns and CLEARS the
+        queue, so each command runs once. A dropped connection just means it retries next poll."""
+        key = h.headers.get("X-ND-Report", "")
+        if not key or not hmac.compare_digest(key, self.store.get("report_key", "")):
+            self._drain(h)
+            return self._send(h, 403, {"error": "not accepted"})
+        dev = ""
+        if "?" in h.path:
+            from urllib.parse import parse_qs, urlparse
+            dev = (parse_qs(urlparse(h.path).query).get("dev") or [""])[0]
+        q = self.store.get("phone_cmds") or {}
+        cmds = q.get(dev) or []
+        if cmds:
+            q[dev] = []
+            self.store["phone_cmds"] = q
+            self.save_fn()
+        return self._send(h, 200, {"commands": cmds})
+
+    def _phone_cmd_post(self, h, client):
+        """The admin app (signed-in user) queues a remote action for a phone. Needs the same signed-in session
+        every other change uses, so only the owner can drive a managed phone."""
+        ok, who = (self.auth.may(h.headers.get("X-ND-User", ""), "set") if self.auth else (False, "no auth"))
+        if not ok:
+            self._drain(h)
+            return self._send(h, 403, {"error": who if isinstance(who, str) else "sign in"})
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n > 65536:
+                self._drain(h)
+                return self._send(h, 413, {"error": "too large"})
+            data = json.loads(h.rfile.read(n).decode("utf-8-sig", "replace") or "{}")
+            dev = str(data.get("dev") or "").strip()
+            cmd = str(data.get("cmd") or "").strip()
+            arg = str(data.get("arg") or "")
+            if not dev or not cmd:
+                raise ValueError
+        except Exception:
+            return self._send(h, 400, {"error": "bad request"})
+        q = self.store.setdefault("phone_cmds", {})
+        lst = q.setdefault(dev, [])
+        lst.append({"cmd": cmd, "arg": arg, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+        if len(lst) > 20:  # never let a queue grow without bound (phone offline, commands piling up)
+            del lst[:-20]
+        self.save_fn()
+        return self._send(h, 200, {"result": "queued"})
 
     def _phone_shot_post(self, h, client):
         """The phone agent uploads one screen check (raw JPEG, report key). ?dev=<id>. Stored in the reports

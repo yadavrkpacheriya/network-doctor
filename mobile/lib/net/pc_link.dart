@@ -462,6 +462,22 @@ class PcLink {
     if (r.statusCode != 200) _raiseHttp(r, pc.name);
   }
 
+  /// Queue a remote action for a phone (needs a signed-in Pro user). cmd: shoot | locate | lock | ring |
+  /// stopring | message | safedns_on | safedns_off. [arg] is the text for a 'message'.
+  static Future<void> sendPhoneCmd(PairedPc pc, String dev, String cmd, {String arg = ''}) async {
+    final r = await _withFallback(
+        (base) => http.post(base,
+            headers: {..._h(pc), 'Content-Type': 'application/json'},
+            body: jsonEncode({'dev': dev, 'cmd': cmd, 'arg': arg})),
+        pc,
+        '/api/phone-cmd',
+        'send the command');
+    if (r.statusCode == 403) {
+      throw PcError('Sign in as a Pro user on the PC first to control a phone.');
+    }
+    if (r.statusCode != 200) _raiseHttp(r, pc.name);
+  }
+
   /// Fetch the newest phone screen check (JPEG bytes), or null if there is none / not allowed.
   static Future<List<int>?> fetchPhoneShot(PairedPc pc, String dev) async {
     try {

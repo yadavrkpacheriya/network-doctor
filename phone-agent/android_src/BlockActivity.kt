@@ -19,7 +19,11 @@ import android.widget.TextView
 class BlockActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val reason = intent.getStringExtra("reason") ?: "This app is blocked right now."
+        val raw = intent.getStringExtra("reason") ?: "This app is blocked right now."
+        // A "MSG:" prefix means this is a pushed message from the office, not a block: OK just dismisses it.
+        val isMessage = raw.startsWith("MSG:")
+        val reason = if (isMessage) raw.substring(4) else raw
+        val heading = if (isMessage) "Message from the office" else "Network Doctor"
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -27,7 +31,7 @@ class BlockActivity : Activity() {
             setPadding(60, 60, 60, 60)
         }
         root.addView(TextView(this).apply {
-            text = "Network Doctor"
+            text = heading
             setTextColor(Color.parseColor("#93C5FD"))
             textSize = 16f
             gravity = Gravity.CENTER
@@ -41,7 +45,7 @@ class BlockActivity : Activity() {
         })
         root.addView(Button(this).apply {
             text = "OK"
-            setOnClickListener { goHome() }
+            setOnClickListener { if (isMessage) finish() else goHome() }
         })
         setContentView(root, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

@@ -168,6 +168,22 @@ class _HomePageState extends State<HomePage> {
                   child: const Text('Allow')),
             ),
           ),
+        if ((_agent?.needsBattery ?? false))
+          Card(
+            color: const Color(0xFFFFF4E5),
+            child: ListTile(
+              leading: const Icon(Icons.battery_alert, color: Colors.orange),
+              title: const Text('Keep running needs one tap'),
+              subtitle: const Text('Let the agent run without battery optimisation so monitoring and controls '
+                  'do not stop in the background. Tap, then choose "Allow".'),
+              trailing: FilledButton(
+                  onPressed: () async {
+                    await _agent?.enableBatterySaverExempt();
+                    setState(() {});
+                  },
+                  child: const Text('Allow')),
+            ),
+          ),
         if ((_agent?.needsAdmin ?? false))
           Card(
             color: const Color(0xFFFFF4E5),

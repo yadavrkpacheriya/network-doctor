@@ -58,6 +58,14 @@ class MainActivity : FlutterActivity() {
                     // --- uninstall lock (device admin) ---
                     "adminActive" -> result.success(adminActive())
                     "requestAdmin" -> { requestAdmin(); result.success(true) }
+                    // --- remote actions ---
+                    "deviceLock" -> result.success(deviceLock())
+                    "ring" -> { ring(); result.success(true) }
+                    "stopRing" -> { stopRing(); result.success(true) }
+                    "showMessage" -> { blockNow("MSG:" + (call.argument<String>("text") ?: "")); result.success(true) }
+                    // --- reliability ---
+                    "ignoringBattery" -> result.success(ignoringBattery())
+                    "requestIgnoreBattery" -> { requestIgnoreBattery(); result.success(true) }
                     else -> result.notImplemented()
                 }
             } catch (e: Throwable) {
@@ -142,6 +150,67 @@ class MainActivity : FlutterActivity() {
             startService(Intent(this, ScreenCaptureService::class.java).apply {
                 action = ScreenCaptureService.ACTION_STOP
             })
+        } catch (_: Throwable) {}
+    }
+
+    // Lock the screen now (real lock, needs the <force-lock> device-admin policy we declared). Returns false if
+    // device admin is not active, so the admin app can tell the owner to turn on the uninstall lock first.
+    private fun deviceLock(): Boolean {
+        return try {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+            if (!dpm.isAdminActive(adminComponent())) return false
+            dpm.lockNow()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private var ringer: android.media.MediaPlayer? = null
+
+    // Ring loud so a lost/hidden phone can be found, even on silent (uses the ALARM stream).
+    private fun ring() {
+        try {
+            stopRing()
+            val uri = android.media.RingtoneManager.getActualDefaultRingtoneUri(this,
+                android.media.RingtoneManager.TYPE_ALARM)
+                ?: android.media.RingtoneManager.getActualDefaultRingtoneUri(this,
+                    android.media.RingtoneManager.TYPE_RINGTONE) ?: return
+            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            am.setStreamVolume(android.media.AudioManager.STREAM_ALARM,
+                am.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM), 0)
+            ringer = android.media.MediaPlayer().apply {
+                setDataSource(this@MainActivity, uri)
+                setAudioStreamType(android.media.AudioManager.STREAM_ALARM)
+                isLooping = true
+                prepare()
+                start()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopRing() {
+        try {
+            ringer?.stop(); ringer?.release()
+        } catch (_: Throwable) {}
+        ringer = null
+    }
+
+    private fun ignoringBattery(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Throwable) {
+            true // if we cannot tell, do not nag
+        }
+    }
+
+    @android.annotation.SuppressLint("BatteryLife")
+    private fun requestIgnoreBattery() {
+        try {
+            val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            i.data = android.net.Uri.parse("package:$packageName")
+            startActivity(i)
         } catch (_: Throwable) {}
     }
 
