@@ -170,6 +170,24 @@ Future<void> cleanupDownloadedApk() async {
 /// Downloads the APK for [update] into the app's own cache (overwriting any earlier download) and
 /// verifies it against the published checksum when the release has one. [onProgress] reports bytes
 /// received and the total (-1 when the server didn't send a length). Throws [UpdateError] on failure.
+/// Fully automatic update (Rakesh, 20 Dec: "auto update without asking again and again"): once a day, if a
+/// newer release exists, download + checksum-verify it and hand it straight to Android's installer. The only
+/// thing left is the single OS "Install" tap, which no app can remove without device-owner enrolment. Returns
+/// the version being installed, or null (already current / offline / turned off). Never throws.
+Future<String?> autoApply(String current) async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    if (p.getBool('auto_update') == false) return null; // owner can switch it off
+    final u = await dailyCheck(current); // self-throttled to once a day
+    if (u == null) return null;
+    final f = await downloadApk(u);
+    await installApk(f);
+    return u.version;
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<File> downloadApk(AppUpdate update, {void Function(int received, int total)? onProgress}) async {
   final client = http.Client();
   List<int> bytes;

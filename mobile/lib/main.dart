@@ -105,6 +105,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   void _check() {
+    // auto-apply (download + verify + launch installer) once a day; also surface the card as a fallback if the
+    // single OS install tap is dismissed.
+    autoApply(appVersion);
     dailyCheck(appVersion).then((u) {
       if (mounted && u != null) setState(() => _update = u);
     });

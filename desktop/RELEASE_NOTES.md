@@ -1,4 +1,8 @@
-## Network Doctor 9.92
+## Network Doctor 9.92 + mobile 1.109.0
+
+**All three apps auto-update, no repeated permission.**
+- The **admin app** now auto-downloads, checksum-verifies and launches each new version itself (it used to only show a banner). The **phone agent** (since 1.9.0) and the **PC app** already self-update. New features ship the same way - the updater just pulls the latest release, whatever was added.
+- Honest OS limits that no app can remove: Android shows one **Install** tap per update (only device-owner/factory-reset enrolment removes it), and Windows shows the **UAC** prompt when the PC installer runs elevated.
 
 **Backup so nothing is ever lost.**
 - **Full reset now backs up first:** it makes a complete zip of everything the app stored and only deletes once that backup exists - if the backup fails, it stops and deletes nothing. The reset message shows the backup's path.
