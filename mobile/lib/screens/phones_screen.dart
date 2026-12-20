@@ -198,33 +198,47 @@ class _PhonesScreenState extends State<PhonesScreen> {
               tilePadding: EdgeInsets.zero,
               childrenPadding: EdgeInsets.zero,
               title: const Text('People & numbers', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              subtitle: Text('${_people(p).where((e) => e['unknown'] == true).length} unknown · '
-                  '${_people(p).where((e) => e['unknown'] != true).length} saved contacts',
+              subtitle: Text('Who calls/texts most — tap a name for all their calls. '
+                  '${_people(p).where((e) => e['unknown'] == true).length} unknown, '
+                  '${_people(p).where((e) => e['unknown'] != true).length} saved',
                   style: const TextStyle(fontSize: 11, color: Colors.black45)),
               children: [
-                for (final e in _people(p).take(40))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(children: [
-                      Icon(e['unknown'] == true ? Icons.help_outline : Icons.person,
-                          size: 16, color: e['unknown'] == true ? Colors.deepOrange : Colors.green),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                            e['unknown'] == true ? '${e['number']}  (not in contacts)' : '${e['name']}',
-                            style: TextStyle(
-                                fontSize: 13,
-                                color: e['unknown'] == true ? Colors.deepOrange : null,
-                                fontWeight: e['unknown'] == true ? FontWeight.w600 : FontWeight.normal)),
-                      ),
-                      Text('${e['calls']}📞 ${e['texts']}✉',
-                          style: const TextStyle(fontSize: 11, color: Colors.black54)),
-                    ]),
+                for (final e in _people(p).take(60))
+                  InkWell(
+                    onTap: () => _personDetail(e),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(children: [
+                        Icon(e['unknown'] == true ? Icons.help_outline : Icons.person,
+                            size: 16, color: e['unknown'] == true ? Colors.deepOrange : Colors.green),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                              e['unknown'] == true ? '${e['number']}  (not in contacts)' : '${e['name']}',
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color: e['unknown'] == true ? Colors.deepOrange : null,
+                                  fontWeight: ((e['calls'] as int) + (e['texts'] as int)) >= 10 || e['unknown'] == true
+                                      ? FontWeight.w600
+                                      : FontWeight.normal)),
+                        ),
+                        if (((e['calls'] as int) + (e['texts'] as int)) >= 10)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                                color: Colors.amber.shade200, borderRadius: BorderRadius.circular(8)),
+                            child: const Text('a lot', style: TextStyle(fontSize: 10)),
+                          ),
+                        Text('${e['calls']}📞 ${e['texts']}✉',
+                            style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                      ]),
+                    ),
                   ),
                 const Padding(
                   padding: EdgeInsets.only(top: 4),
-                  child: Text('Green = saved in the phone\'s contacts (known). Orange = a number not saved — '
-                      'ask your child who it is, or save/block it.',
+                  child: Text('Sorted by who contacts most. Green = saved contact, orange = not saved. '
+                      '"a lot" = 10+ calls/texts in the window. Tap a row for every call with its time and length.',
                       style: TextStyle(fontSize: 11, color: Colors.black45)),
                 ),
               ],
@@ -320,13 +334,21 @@ class _PhonesScreenState extends State<PhonesScreen> {
             'name': name,
             'calls': 0,
             'texts': 0,
+            'secs': 0,
+            'last': '',
             'unknown': name.isEmpty,
+            'rows': <Map<String, dynamic>>[],
           });
       if (name.isNotEmpty && '${e['name']}'.isEmpty) {
         e['name'] = name;
         e['unknown'] = false;
       }
       e[isCall ? 'calls' : 'texts'] = (e[isCall ? 'calls' : 'texts'] as int) + 1;
+      e['secs'] = (e['secs'] as int) + (((row['seconds'] ?? 0) as num).toInt());
+      final at = '${row['at'] ?? ''}';
+      if (at.compareTo('${e['last']}') > 0) e['last'] = at;
+      (e['rows'] as List).add({'call': isCall, 'dir': '${row['dir'] ?? row['direction'] ?? ''}', 'at': at,
+        'seconds': ((row['seconds'] ?? 0) as num).toInt()});
     }
 
     for (final r in (p['calls_detail'] as List?) ?? const []) {
@@ -336,11 +358,50 @@ class _PhonesScreenState extends State<PhonesScreen> {
       add(r, false);
     }
     final list = by.values.toList();
-    list.sort((a, b) {
-      if (a['unknown'] != b['unknown']) return a['unknown'] == true ? -1 : 1; // unknowns first
-      return ((b['calls'] as int) + (b['texts'] as int)).compareTo((a['calls'] as int) + (a['texts'] as int));
-    });
+    // heaviest first - a saved number calling too much lands at the top, same as an unknown one
+    list.sort((a, b) =>
+        ((b['calls'] as int) + (b['texts'] as int)).compareTo((a['calls'] as int) + (a['texts'] as int)));
     return list;
+  }
+
+  void _personDetail(Map<String, dynamic> e) {
+    final rows = List<Map<String, dynamic>>.from(e['rows'] as List)
+      ..sort((a, b) => '${b['at']}'.compareTo('${a['at']}'));
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(e['unknown'] == true ? '${e['number']} (not in contacts)' : '${e['name']}'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(shrinkWrap: true, children: [
+            Text('${e['calls']} calls · ${e['texts']} texts · ${_time(e['secs'] as int)} talk',
+                style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            const Divider(),
+            for (final r in rows.take(100))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(children: [
+                  Icon(r['call'] == true ? Icons.call : Icons.message, size: 14, color: Colors.blueGrey),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('${r['dir']}', style: const TextStyle(fontSize: 12))),
+                  if (r['call'] == true && (r['seconds'] as int) > 0)
+                    Text('${_time(r['seconds'] as int)}  ',
+                        style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                  Text(_when('${r['at']}'), style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                ]),
+              ),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+      ),
+    );
+  }
+
+  String _when(String iso) {
+    final t = DateTime.tryParse(iso)?.toLocal();
+    if (t == null) return '';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(t.day)}/${two(t.month)} ${two(t.hour)}:${two(t.minute)}';
   }
 
   List<Map<String, dynamic>> _events(Map<String, dynamic> p) {
