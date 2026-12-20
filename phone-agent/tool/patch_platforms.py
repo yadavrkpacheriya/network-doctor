@@ -19,6 +19,7 @@ PERMS = [
     "android.permission.FOREGROUND_SERVICE_LOCATION",
     "android.permission.RECEIVE_BOOT_COMPLETED",
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.WAKE_LOCK",
     # metadata only: call log + sms headers + app-usage/data. No body, no audio (see MainActivity.kt).
     "android.permission.READ_CALL_LOG",
@@ -48,6 +49,14 @@ def main():
         text = re.sub(r"(<manifest[^>]*>)", r"\1\n" + add, text, count=1)
     # the label staff see in Settings > Apps
     text = text.replace('android:label="nd_agent"', 'android:label="Network Doctor Agent"')
+    # Android 11+ package visibility: open_filex needs a <queries> VIEW intent to resolve the system package
+    # installer for the self-update APK, otherwise the install intent fails silently.
+    if "<queries>" not in text:
+        q = ('    <queries>\n'
+             '        <intent><action android:name="android.intent.action.VIEW"/>'
+             '<data android:mimeType="*/*"/></intent>\n'
+             '    </queries>')
+        text = re.sub(r"(<manifest[^>]*>)", r"\1\n" + q, text, count=1)
     MANIFEST.write_text(text, encoding="utf-8")
     print("manifest patched")
 

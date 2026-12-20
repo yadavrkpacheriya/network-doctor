@@ -15,8 +15,9 @@ import 'geo.dart';
 import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
+import 'update.dart' as upd;
 
-const agentVersion = '1.8.0';
+const agentVersion = '1.9.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -303,6 +304,7 @@ class Agent {
     // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
     _beatTimer?.cancel();
     _beatTimer = Timer.periodic(const Duration(seconds: 45), (_) => heartbeat());
+    unawaited(upd.autoUpdate(agentVersion)); // self-update like the PC agent (checks once/day, verifies, installs)
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
@@ -417,6 +419,7 @@ class Agent {
   /// runs on its own timer, so even a stationary phone stays "live" and a queued backlog clears as soon as any
   /// endpoint is reachable again.
   Future<void> heartbeat() async {
+    unawaited(upd.autoUpdate(agentVersion)); // daily self-update check (no-ops until the next day's window)
     if (_last != null) await _report(); // refreshes pc-<dev>.json time + flushes
     else await flush();
     onStatus?.call(sender.online

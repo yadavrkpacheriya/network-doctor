@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'core/agent.dart';
 import 'core/geo.dart';
 import 'core/parental.dart';
+import 'core/update.dart' as upd;
 
 void main() => runApp(const AgentApp());
 
@@ -107,6 +108,18 @@ class _HomePageState extends State<HomePage> {
       _status = f == null ? 'No location yet - is permission set to "Allow all the time"?' : 'Location updated.';
     });
     if (f != null) await _agent?.flush();
+  }
+
+  Future<void> _checkUpdate() async {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Checking for update...')));
+    final r = await upd.manualUpdate(agentVersion);
+    if (!mounted) return;
+    final msg = r == 'none'
+        ? 'You are on the latest version.'
+        : r == 'fail'
+            ? "Couldn't reach GitHub - try again on a better connection."
+            : 'Installing update $r...';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   // PIN-gate, then open the on-phone controls. These work with NO office network at all - for a home or
@@ -364,6 +377,14 @@ class _HomePageState extends State<HomePage> {
           icon: const Icon(Icons.shield_moon),
           label: const Text('Controls on this phone (works offline)'),
         ),
+        const SizedBox(height: 4),
+        Row(children: [
+          const Expanded(
+            child: Text('Updates itself automatically (checks daily).',
+                style: TextStyle(fontSize: 12, color: Colors.black54)),
+          ),
+          TextButton(onPressed: _checkUpdate, child: const Text('Check now')),
+        ]),
         const SizedBox(height: 16),
         const Card(
           child: Padding(

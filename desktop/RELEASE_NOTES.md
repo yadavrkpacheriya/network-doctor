@@ -1,5 +1,7 @@
 ## Network Doctor 9.89 + mobile 1.103.0
 
+*Phone agent 1.9.0:* **self-updates automatically** - like the PC agent, it checks GitHub once a day, downloads and checksum-verifies the new APK and launches the installer (one Install tap; fully silent needs device-owner). A **Check now** button is on the agent screen.
+
 **Full reset / change device.**
 - **PC app:** Setup -> "Reset / change device" -> Full reset. Wipes everything this PC saved - paired phones, report key, Pro sign-in, device tags & logins, phone controls + queued commands, and all stored screenshots/history/logs - then asks you to reopen (a fresh report key is made on first start). Two confirmations; does not touch PCs, cameras or the router.
 - **Admin app:** About -> "Reset / change device" -> Full reset. Forgets every paired PC, sign-in, remembered address and setting, back to a fresh install. Two confirmations; the office PC and its data are untouched.
