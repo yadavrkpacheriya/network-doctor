@@ -491,6 +491,36 @@ class PcLink {
     return null;
   }
 
+  /// List recent screen checks for a phone (newest first): [{name, at}].
+  static Future<List<Map<String, dynamic>>> fetchPhoneShotList(PairedPc pc, String dev) async {
+    try {
+      final r = await _withFallback(
+          (base) => http.get(base, headers: _h(pc)),
+          pc,
+          '/api/phone-shot?list=1&dev=${Uri.encodeQueryComponent(dev)}',
+          'list screen checks');
+      if (r.statusCode == 200) {
+        final j = jsonDecode(r.body);
+        final list = (j is Map ? j['shots'] : j) as List?;
+        if (list != null) return [for (final s in list) Map<String, dynamic>.from(s as Map)];
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// Fetch one recent screen check by name (JPEG bytes), or null.
+  static Future<List<int>?> fetchPhoneShotNamed(PairedPc pc, String dev, String name) async {
+    try {
+      final r = await _withFallback(
+          (base) => http.get(base, headers: _h(pc)),
+          pc,
+          '/api/phone-shot?dev=${Uri.encodeQueryComponent(dev)}&name=${Uri.encodeQueryComponent(name)}',
+          'load the screen check');
+      if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) return r.bodyBytes;
+    } catch (_) {}
+    return null;
+  }
+
   /// Sign in a user on the PC (Pro). Fills pc.user / userToken / role on success.
   static Future<void> login(PairedPc pc, String user, String password) async {
     final r = await _send(

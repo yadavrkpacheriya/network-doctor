@@ -75,11 +75,14 @@ class ShareServer:
     """snapshot_fn() -> dict (built on demand); command_fn(name) -> str; store = dict persisted by save_fn()."""
 
     def __init__(self, app_name, version, snapshot_fn, command_fn, store, save_fn, report_fn=None, auth=None,
-                 agent_fn=None, want_fn=None, rd=None, shot_fn=None, shot_latest_fn=None):
+                 agent_fn=None, want_fn=None, rd=None, shot_fn=None, shot_latest_fn=None,
+                 shot_list_fn=None, shot_byname_fn=None):
         self.agent_fn = agent_fn        # (name, offset, replace, body) -> (status, answer); None = not offered
         self.want_fn = want_fn          # (pc, what) -> token-or-None; queued agent jobs over the LAN port
         self.shot_fn = shot_fn          # (dev, jpeg_bytes) -> None; saves a phone screen check into the reports folder
         self.shot_latest_fn = shot_latest_fn  # (dev) -> absolute path of the newest shot, or None
+        self.shot_list_fn = shot_list_fn      # (dev) -> [{name, at}] recent shots, newest first
+        self.shot_byname_fn = shot_byname_fn  # (dev, name) -> absolute path of that shot, or None (traversal-safe)
         self.rd = rd                    # nd_remotedesktop.RemoteDesktop; None = remote desktop not offered
         self.app_name, self.version = app_name, version
         self.snapshot_fn, self.command_fn = snapshot_fn, command_fn
@@ -570,11 +573,21 @@ class ShareServer:
         if not ok:
             self._drain(h)
             return self._send(h, 403, {"error": who if isinstance(who, str) else "sign in"})
-        dev = ""
+        dev = want_list = name = ""
         if "?" in h.path:
             from urllib.parse import parse_qs, urlparse
-            dev = (parse_qs(urlparse(h.path).query).get("dev") or [""])[0]
-        path = self.shot_latest_fn(dev) if self.shot_latest_fn else None
+            q = parse_qs(urlparse(h.path).query)
+            dev = (q.get("dev") or [""])[0]
+            want_list = (q.get("list") or [""])[0]
+            name = (q.get("name") or [""])[0]
+        # list recent screens so the admin can glance back over the last few (not an archive - these are the
+        # transparent screen checks already taken, newest first)
+        if want_list and self.shot_list_fn:
+            return self._send(h, 200, {"shots": self.shot_list_fn(dev)})
+        if name and self.shot_byname_fn:
+            path = self.shot_byname_fn(dev, name)  # validated against path traversal inside the app
+        else:
+            path = self.shot_latest_fn(dev) if self.shot_latest_fn else None
         if not path:
             return self._send(h, 404, {"error": "no shot"})
         try:

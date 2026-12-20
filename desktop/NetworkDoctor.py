@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.89"
+VERSION = "9.90"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13817,6 +13817,36 @@ class App(tk.Tk):
         shots = sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)))  # plaintext only; .enc stays locked
         return shots[-1] if shots else None
 
+    def _phone_shot_list(self, dev):
+        """Recent screen checks for a phone, newest first, so the admin app can glance back a few frames. Returns
+        name + a readable time parsed from the PC-style filename (shot-<dev>-YYYYMMDD-HHMMSS.jpg)."""
+        import os as _os, glob as _glob, re as _re
+        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+        safe = self._safe_dev(dev)
+        out = []
+        for p in sorted(_glob.glob(_os.path.join(d, "shot-%s-*.jpg" % safe)), reverse=True)[:20]:
+            name = _os.path.basename(p)
+            m = _re.search(r"-(\d{8})-(\d{6})\.jpg$", name)
+            at = ""
+            if m:
+                dt, tm = m.group(1), m.group(2)
+                at = "%s-%s-%s %s:%s" % (dt[0:4], dt[4:6], dt[6:8], tm[0:2], tm[2:4])
+            out.append({"name": name, "at": at})
+        return out
+
+    def _phone_shot_by_name(self, dev, name):
+        """Serve one recent screen check by name, with the name validated so nothing outside this phone's own
+        shots in the private folder can be read (no path traversal)."""
+        import os as _os
+        safe = self._safe_dev(dev)
+        base = _os.path.basename(name or "")  # strip any path
+        if not base.startswith("shot-%s-" % safe) or not base.endswith(".jpg") or "/" in (name or "") \
+                or "\\" in (name or "") or ".." in base:
+            return None
+        d = EP.private_dir(self._settings().get("endpoint_dir") or "")
+        p = _os.path.join(d, base)
+        return p if _os.path.isfile(p) else None
+
     def _save_public_report(self):
         """Save the public HTTPS reporting address for remote laptops. Rejects anything that isn't a valid
         https:// (or http:// for a test) URL, so a bad value can never reach the agent's report.txt."""
@@ -13931,7 +13961,8 @@ class App(tk.Tk):
                                         report_fn=lambda client, data: self.q.put(("pc_report", client, data)),
                                         auth=getattr(self, "accounts", None), agent_fn=self._agent_drop,
                                         want_fn=self._agent_want_token, rd=self.rd,
-                                        shot_fn=self._phone_shot_save, shot_latest_fn=self._phone_shot_latest)
+                                        shot_fn=self._phone_shot_save, shot_latest_fn=self._phone_shot_latest,
+                                        shot_list_fn=self._phone_shot_list, shot_byname_fn=self._phone_shot_by_name)
             self.share.remote_enabled = bool(core.IS_PRO and self._settings().get("remote_enabled", False))
             self.share.remote_addr = (self._settings().get("remote_addr") or "").strip()   # phone refreshes this on LAN
             self._save_settings()

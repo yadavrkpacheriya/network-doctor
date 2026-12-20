@@ -486,35 +486,34 @@ class _PhonesScreenState extends State<PhonesScreen> {
   Future<void> _viewShot(Map<String, dynamic> phone) async {
     final pc = _pc;
     if (pc == null) return;
-    showDialog(
-        context: context,
-        builder: (_) => const Center(child: CircularProgressIndicator()));
-    final bytes = await PcLink.fetchPhoneShot(pc, '${phone['id']}');
+    final dev = '${phone['id']}';
+    showDialog(context: context, builder: (_) => const Center(child: CircularProgressIndicator()));
+    var list = await PcLink.fetchPhoneShotList(pc, dev);
     if (!mounted) return;
-    Navigator.of(context).pop(); // close the spinner
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('${phone['name'] ?? phone['id']} — latest screen',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            if (bytes == null)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('No screen check yet. Turn on "Screen check" in Parental controls, then allow it '
-                    'once on the phone.'),
-              )
-            else
-              Flexible(child: InteractiveViewer(child: Image.memory(Uint8List.fromList(bytes)))),
-            const SizedBox(height: 8),
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
-          ]),
-        ),
-      ),
-    );
+    Navigator.of(context).pop(); // close spinner
+    if (list.isEmpty) {
+      // fall back to the single latest (older PC that doesn't list)
+      final bytes = await PcLink.fetchPhoneShot(pc, dev);
+      if (!mounted) return;
+      if (bytes == null) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('${phone['name'] ?? dev}'),
+            content: const Text('No screen check yet. Turn on "Screen check" in Parental controls, then allow '
+                'it once on the phone.'),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+          ),
+        );
+        return;
+      }
+      list = [
+        {'name': '', 'at': 'latest'}
+      ];
+    }
+    if (!mounted) return;
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => _ShotGallery(pc: pc, dev: dev, title: '${phone['name'] ?? dev}', shots: list)));
   }
 
   Future<void> _openControls(Map<String, dynamic> phone) async {
@@ -726,4 +725,78 @@ class _TrailPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _TrailPainter old) => old.points != points;
+}
+
+/// Swipe through a phone's recent screen checks (newest first) to glance at what games/videos/photos/music the
+/// child has had on screen. Each frame is fetched on demand by name and cached; nothing is stored on this phone.
+class _ShotGallery extends StatefulWidget {
+  const _ShotGallery({required this.pc, required this.dev, required this.title, required this.shots});
+  final PairedPc pc;
+  final String dev;
+  final String title;
+  final List<Map<String, dynamic>> shots;
+
+  @override
+  State<_ShotGallery> createState() => _ShotGalleryState();
+}
+
+class _ShotGalleryState extends State<_ShotGallery> {
+  final _cache = <int, List<int>?>{};
+  int _page = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(0);
+  }
+
+  Future<void> _load(int i) async {
+    if (i < 0 || i >= widget.shots.length || _cache.containsKey(i)) return;
+    _cache[i] = null; // mark loading
+    final name = '${widget.shots[i]['name'] ?? ''}';
+    final bytes = name.isEmpty
+        ? await PcLink.fetchPhoneShot(widget.pc, widget.dev)
+        : await PcLink.fetchPhoneShotNamed(widget.pc, widget.dev, name);
+    if (!mounted) return;
+    setState(() => _cache[i] = bytes ?? const []);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shots = widget.shots;
+    final at = '${shots[_page]['at'] ?? ''}';
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(22),
+          child: Text('${_page + 1} of ${shots.length}${at.isEmpty ? '' : '  ·  $at'}',
+              style: const TextStyle(fontSize: 12)),
+        ),
+      ),
+      body: PageView.builder(
+        itemCount: shots.length,
+        onPageChanged: (i) {
+          setState(() => _page = i);
+          _load(i);
+          _load(i + 1); // prefetch next
+        },
+        itemBuilder: (_, i) {
+          final b = _cache[i];
+          if (b == null) {
+            _load(i);
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (b.isEmpty) return const Center(child: Text('Could not load this screen.'));
+          return InteractiveViewer(child: Center(child: Image.memory(Uint8List.fromList(b))));
+        },
+      ),
+      bottomNavigationBar: const Padding(
+        padding: EdgeInsets.all(10),
+        child: Text('Swipe for older screens. These are the screen checks the agent took (with the recording '
+            'indicator shown), newest first — not files copied from the phone.',
+            textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.black54)),
+      ),
+    );
+  }
 }

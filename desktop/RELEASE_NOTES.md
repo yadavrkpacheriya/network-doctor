@@ -1,3 +1,9 @@
+## Network Doctor 9.90 + mobile 1.107.0
+
+**Glance at recent screens (not a file copy).**
+- The **Screen check** button on a phone card now opens a **swipeable gallery of the recent screens** (newest first, with times) - so you can randomly check what game he's playing, what video/photo he's viewing or what music is on, across the last several checks, not just the latest one.
+- These are the transparent screen checks the agent already takes (recording indicator shown) - still screenshots of the moment, never files pulled from his gallery. Combine with **app usage** (which games/apps, how long) and **Screenshot now** (peek this instant).
+
 ## Network Doctor 9.89 + mobile 1.106.0
 
 *Admin app 1.106.0 - People & numbers:* every number the child calls/texts, **sorted by who contacts most** (saved contacts included, so a friend calling too much rises to the top), each with call/text counts, total talk time and an "a lot" badge at 10+. **Tap any name for the full call list** - every call in/out/missed with its time and length. Saved = green, not-in-contacts = orange. Metadata only.
