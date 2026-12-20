@@ -170,6 +170,41 @@ Future<void> cleanupDownloadedApk() async {
 /// Downloads the APK for [update] into the app's own cache (overwriting any earlier download) and
 /// verifies it against the published checksum when the release has one. [onProgress] reports bytes
 /// received and the total (-1 when the server didn't send a length). Throws [UpdateError] on failure.
+/// Resolve the newest release asset download URL for a tag prefix (e.g. 'agent-v' for the phone agent,
+/// 'v9' for the PC installer) and an asset name. Used by the in-app "Install agents" card so the latest agent
+/// is always fetched from the app itself (Rakesh, 20 Dec) - no files passed by hand. Null on any failure.
+Future<String?> latestAssetUrl(String tagPrefix, String assetName) async {
+  try {
+    final r = await http.get(Uri.parse(releasesApi),
+        headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'NetworkDoctor'}).timeout(
+        const Duration(seconds: 15));
+    if (r.statusCode != 200) return null;
+    final rels = (jsonDecode(r.body) as List).cast<dynamic>();
+    String? best;
+    List<int>? bestVer;
+    for (final rel in rels) {
+      if (rel is! Map) continue;
+      final tag = '${rel['tag_name'] ?? ''}';
+      if (!tag.startsWith(tagPrefix) || rel['draft'] == true) continue;
+      final assets = ((rel['assets'] as List?) ?? const []).cast<Map>();
+      final a = assets.where((x) => x['name'] == assetName).toList();
+      if (a.isEmpty) continue;
+      final m = RegExp(r'(\d+)(?:\.(\d+))?(?:\.(\d+))?').firstMatch(tag);
+      final v = m == null ? [0, 0, 0] : [for (var i = 1; i <= 3; i++) int.tryParse(m.group(i) ?? '0') ?? 0];
+      if (bestVer == null ||
+          v[0] > bestVer[0] ||
+          (v[0] == bestVer[0] && v[1] > bestVer[1]) ||
+          (v[0] == bestVer[0] && v[1] == bestVer[1] && v[2] > bestVer[2])) {
+        bestVer = v;
+        best = '${a.first['browser_download_url']}';
+      }
+    }
+    return best;
+  } catch (_) {
+    return null;
+  }
+}
+
 /// Fully automatic update (Rakesh, 20 Dec: "auto update without asking again and again"): once a day, if a
 /// newer release exists, download + checksum-verify it and hand it straight to Android's installer. The only
 /// thing left is the single OS "Install" tap, which no app can remove without device-owner enrolment. Returns

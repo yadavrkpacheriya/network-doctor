@@ -1,3 +1,10 @@
+## Network Doctor 9.93 + mobile 1.110.0
+
+**Get agents from inside the apps - no files passed by hand.**
+- **Admin app -> About -> Install agents:** the **phone agent** downloads from here (open the link on the child's/family phone, or Copy link to send it there), and the **PC agent/app** too (download on any PC). Both always fetch the newest build from GitHub.
+- **PC app -> Setup -> "Get PC agent (download)":** opens the latest PC installer in the browser; push-install is still the hands-off way for office PCs.
+- With auto-update already on, you install once and the apps keep themselves current.
+
 ## Network Doctor 9.92 + mobile 1.109.0
 
 **All three apps auto-update, no repeated permission.**

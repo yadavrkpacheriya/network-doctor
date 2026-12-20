@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -42,6 +43,8 @@ class AboutScreen extends StatelessWidget {
         // const ProCard(),
         // const SizedBox(height: 12),
         const TelemetryCard(),
+        const SizedBox(height: 12),
+        const InstallAgentsCard(),
         const SizedBox(height: 12),
         const ResetCard(),
         const SizedBox(height: 16),
@@ -448,6 +451,107 @@ class ResetCard extends StatelessWidget {
               label: const Text('Full reset'),
             ),
           ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Get the latest agents straight from the app (Rakesh, 20 Dec: no more APK/EXE by hand). The PHONE agent is
+/// downloaded here (open the link on the child's phone, or copy it to send there); the PC agent/app is offered
+/// too (download on any PC). Both resolve the newest build from GitHub, so they are always current.
+class InstallAgentsCard extends StatefulWidget {
+  const InstallAgentsCard({super.key});
+  @override
+  State<InstallAgentsCard> createState() => _InstallAgentsCardState();
+}
+
+class _InstallAgentsCardState extends State<InstallAgentsCard> {
+  String? _phoneUrl;
+  String? _pcUrl;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  Future<void> _resolve() async {
+    final phone = await latestAssetUrl('agent-v', 'NetworkDoctor-Agent.apk');
+    final pc = await latestAssetUrl('v', 'NetworkDoctor-Setup.exe');
+    if (!mounted) return;
+    setState(() {
+      _phoneUrl = phone;
+      _pcUrl = pc;
+      _loading = false;
+    });
+  }
+
+  Future<void> _open(String? url) async {
+    if (url == null) return;
+    if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {
+      await _copy(url);
+    }
+  }
+
+  Future<void> _copy(String? url) async {
+    if (url == null) return;
+    await Clipboard.setData(ClipboardData(text: url));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link copied')));
+    }
+  }
+
+  Widget _row(String title, String sub, String? url) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(sub, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+          const SizedBox(height: 6),
+          Row(children: [
+            FilledButton.icon(
+                onPressed: url == null ? null : () => _open(url),
+                icon: const Icon(Icons.download, size: 18),
+                label: const Text('Download')),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+                onPressed: url == null ? null : () => _copy(url),
+                icon: const Icon(Icons.link, size: 18),
+                label: const Text('Copy link')),
+          ]),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: const [
+            Icon(Icons.download_for_offline, color: Colors.indigo),
+            SizedBox(width: 8),
+            Text('Install agents', style: TextStyle(fontWeight: FontWeight.bold)),
+          ]),
+          const SizedBox(height: 6),
+          const Text('Always the latest version, straight from here. The apps also update themselves, so you '
+              'only install once.', style: TextStyle(fontSize: 13, color: Colors.black54)),
+          const SizedBox(height: 8),
+          if (_loading)
+            const Padding(padding: EdgeInsets.all(8), child: Center(child: CircularProgressIndicator()))
+          else ...[
+            _row('Phone agent', 'Open this on the child\'s / family phone to install it (or Copy link and send '
+                'it there).', _phoneUrl),
+            const Divider(),
+            _row('PC agent / app', 'Download on any office PC to monitor and fix it.', _pcUrl),
+            if (_phoneUrl == null && _pcUrl == null)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text('Couldn\'t reach the download server — check the connection and reopen this screen.',
+                    style: TextStyle(fontSize: 12, color: Colors.redAccent)),
+              ),
+          ],
         ]),
       ),
     );

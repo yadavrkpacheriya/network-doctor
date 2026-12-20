@@ -84,7 +84,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.92"
+VERSION = "9.93"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7224,6 +7224,7 @@ class App(tk.Tk):
         ttk.Button(rs, text="Backup now", command=self._backup_now).pack(side="left")
         ttk.Button(rs, text="Full reset (start over)", command=self._factory_reset).pack(side="left", padx=(8, 0))
         ttk.Button(rs, text="Backup folder...", command=self._pick_backup_dir).pack(side="left", padx=(8, 0))
+        ttk.Button(rs, text="Get PC agent (download)", command=self._get_pc_agent).pack(side="left", padx=(8, 0))
         ttk.Label(rs, text="Backup now saves a full zip of everything this app stored to your "
                   "NetworkDoctor-Backups folder. Full reset ALWAYS makes that backup first, then clears "
                   "everything on this PC (paired phones, report key, Pro sign-in, tags and logins, phone controls, "
@@ -15813,6 +15814,25 @@ class App(tk.Tk):
                         except OSError:
                             pass
         return out if _os.path.isfile(out) else ""
+
+    def _get_pc_agent(self):
+        """Open the latest PC agent/app installer download in the browser, straight from the app (Rakesh, 20 Dec:
+        the agent should be downloaded from the app, not passed by hand). For office PCs, 'Push-install to a PC'
+        is still the hands-off way; this is the manual download for a PC you set up directly."""
+        import webbrowser
+        from tkinter import messagebox
+        url = None
+        try:
+            url = U.latest_setup_url()
+        except Exception:
+            url = None
+        target = url or U.RELEASES_PAGE
+        try:
+            webbrowser.open(target)
+            messagebox.showinfo(APP, "Opening the latest PC agent download in your browser:\n\n%s\n\nRun it on the "
+                                "PC you want to monitor. (For office PCs you can also use Push-install.)" % target)
+        except Exception as e:
+            messagebox.showerror(APP, "Could not open the browser (%s). Download it here:\n%s" % (e, target))
 
     def _pick_backup_dir(self):
         """Choose where backups go. Point it at your Google-Drive-synced folder and the 3-day auto-backups land
