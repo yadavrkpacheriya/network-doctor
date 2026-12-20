@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.11.0';
+const agentVersion = '1.12.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {

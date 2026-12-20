@@ -1,4 +1,6 @@
-## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.11.0
+## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.12.0
+
+*Phone agent 1.12.0 - FIX: safe-content VPN no longer breaks internet.* The safe-DNS VPN now actually forwards DNS queries to the filter (it used to route them with nothing relaying them, which killed all name resolution). Only DNS enters the tunnel; everything else is untouched; if forwarding ever fails it tears itself down so the phone always keeps internet.
 
 *Phone agent 1.11.0 - whole-app PIN lock:* once the parent sets a PIN, the agent itself is locked - the child can't open it to change the office address, stop reporting or touch the controls. It re-locks when the app leaves the screen. Monitoring keeps running while locked.
 
