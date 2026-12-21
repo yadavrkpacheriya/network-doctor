@@ -20,3 +20,8 @@ database_id = "152858ba-0f92-4fc0-aaaa-309ef08eb46a"
 #   wrangler secret put REPORT_KEY        # the agent's report key (any long random string; set the same in the agent)
 #   wrangler secret put OWNER_EMAIL       # yadavrkpacheriya@gmail.com  (only this Google account may read)
 #   wrangler secret put GOOGLE_CLIENT_ID  # the OAuth client id(s) from Google Cloud (comma-separated if more than one)
+
+# Public config (safe to commit; not secret). REPORT_KEY stays a Worker secret (set in dashboard / `wrangler secret put`).
+[vars]
+OWNER_EMAIL = "yadavrkpacheriya@gmail.com"
+GOOGLE_CLIENT_ID = "7220622647-gr6lf5s7l7p2g8n5q8te1kr2l45e499h.apps.googleusercontent.com,7220622647-vs05ljvel2auaqvighan9r72r5gddu7a.apps.googleusercontent.com"
