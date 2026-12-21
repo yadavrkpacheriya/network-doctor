@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.12.0';
+const agentVersion = '1.13.0';
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -393,12 +393,15 @@ class Agent {
   /// Turn the current policy into device state that must hold even with no network: safe-content DNS on/off,
   /// and stopping the screen-capture session if screenshots were switched off. All of this runs locally.
   Future<void> _applyPolicySideEffects() async {
-    if (_policy.enabled && _policy.safeContent && !_safeDnsOn) {
-      _safeDnsOn = await PhoneData.safeDnsOn();
-    } else if ((!_policy.enabled || !_policy.safeContent) && _safeDnsOn) {
+    // MONITOR-ONLY (Rakesh, 21 Dec): the safe-content VPN is never started - it was breaking YouTube, Play
+    // Store and UPI apps. Always make sure any previously-started one is torn down so all apps work normally.
+    if (_safeDnsOn) {
       await PhoneData.safeDnsOff();
       _safeDnsOn = false;
     }
+    try {
+      await PhoneData.safeDnsOff(); // belt-and-braces: stop the VPN even if a stale one is running
+    } catch (_) {}
     _adminOn = await PhoneData.adminActive();
     _batteryExempt = await PhoneData.ignoringBattery();
     _captureOn = await PhoneData.captureOn();
@@ -441,9 +444,9 @@ class Agent {
             if (arg.isNotEmpty) await PhoneData.showMessage(arg);
             break;
           case 'safedns_on':
-            _safeDnsOn = await PhoneData.safeDnsOn();
-            break;
           case 'safedns_off':
+            // Monitor-only build (Rakesh, 21 Dec): content filtering is disabled. Always ensure the VPN is OFF
+            // so no app is ever filtered or broken, whatever the command says.
             await PhoneData.safeDnsOff();
             _safeDnsOn = false;
             break;
@@ -526,14 +529,9 @@ class Agent {
           await _shootNow();
         }
       }
-      final d = decide(_policy, pkg,
-          hour: DateTime.now().hour,
-          usedTodaySec: _usedTodaySec[pkg] ?? 0,
-          totalTodaySec: _totalTodaySec);
-      if (d.blocked) {
-        _logEvent('blocked', pkg);
-        await PhoneData.blockNow(d.reason);
-      }
+      // MONITOR-ONLY (Rakesh, 21 Dec): track & trace usage, never block or lock any app. No app is ever
+      // force-stopped or covered by a block screen - YouTube, Play Store, UPI and everything else stay fully
+      // usable. We only record which app is open (above); nothing is enforced here.
     } catch (_) {}
   }
 

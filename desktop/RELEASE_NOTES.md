@@ -1,4 +1,7 @@
-## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.12.0
+## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.13.0
+
+*Phone agent 1.13.0 - MONITOR-ONLY: never blocks or filters any app.* Track & trace only (location, app usage time+data, call/SMS metadata, screen checks). All app-blocking, bedtime/time limits, adult-app blocking and the safe-content DNS VPN are turned OFF - YouTube, Play Store, UPI and every other app stay fully working. Any previously-running safe-content VPN is torn down automatically.
+
 
 *Phone agent 1.12.0 - FIX: safe-content VPN no longer breaks internet.* The safe-DNS VPN now actually forwards DNS queries to the filter (it used to route them with nothing relaying them, which killed all name resolution). Only DNS enters the tunnel; everything else is untouched; if forwarding ever fails it tears itself down so the phone always keeps internet.
 
