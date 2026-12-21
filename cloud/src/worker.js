@@ -103,6 +103,7 @@ async function putReport(req, env, url) {
 }
 
 async function putShot(req, env, url) {
+  if (!env.SHOTS) return json({ error: "screenshot storage (R2) not enabled" }, 503);
   const dev = devParam(url);
   if (!dev) return json({ error: "no dev" }, 400);
   const buf = await req.arrayBuffer();
@@ -120,6 +121,7 @@ async function putShot(req, env, url) {
 }
 
 async function getShot(env, url) {
+  if (!env.SHOTS) return json({ error: "screenshot storage (R2) not enabled", shots: [] }, 503);
   const dev = devParam(url);
   if (!dev) return json({ error: "no dev" }, 400);
   if (url.searchParams.get("list")) {

@@ -9,9 +9,10 @@ binding = "DB"
 database_name = "nd-cloud"
 database_id = "152858ba-0f92-4fc0-aaaa-309ef08eb46a"
 
-[[r2_buckets]]
-binding = "SHOTS"
-bucket_name = "nd-shots"
+# R2 disabled until activated (needs billing). Re-enable for screenshots:
+#[[r2_buckets]]
+#binding = "SHOTS"
+#bucket_name = "nd-shots"
 
 # After deploy, map your domain in the Cloudflare dashboard (Workers > nd-cloud > Settings > Domains & Routes):
 #   add custom domain  nd.pacheriya.com
