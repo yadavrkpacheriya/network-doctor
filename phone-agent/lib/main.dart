@@ -62,11 +62,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       if (mounted && _appUnlocked) setState(() => _appUnlocked = false);
     }
-    // On return from a system settings screen, re-check the one-tap permissions so granted cards clear.
+    // On return to the app, re-check the one-tap permissions so granted cards clear, and send a fresh report
+    // so simply opening the app always reports at least once (Rakesh, 22 Dec).
     if (state == AppLifecycleState.resumed) {
       _agent?.refreshPermissionStates().then((_) {
         if (mounted) setState(() {});
       });
+      if (_s?.paired ?? false) unawaited(_agent?.currentFix() ?? Future.value());
     }
   }
 
@@ -94,6 +96,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!s.paired) return;
     await a.start(); // requests "Allow all the time" location + starts the foreground service
     if (a.needsBattery) await a.enableBatterySaverExempt(); // then the battery-optimisation exemption
+    unawaited(a.currentFix()); // force a report on open, so opening the app always sends at least once
     if (mounted) setState(() {});
   }
 
