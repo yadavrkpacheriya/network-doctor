@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.2';
+const agentVersion = '1.14.3';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -500,6 +500,14 @@ class Agent {
 
   /// Called by the on-phone "Keep running" button: asks to be exempt from battery optimisation.
   Future<void> enableBatterySaverExempt() => PhoneData.requestIgnoreBattery();
+
+  /// Re-read the one-tap permission states (battery / device-admin / screen capture) after the user
+  /// returns from a system settings screen, so the "needs a tap" cards clear once it is granted.
+  Future<void> refreshPermissionStates() async {
+    _adminOn = await PhoneData.adminActive();
+    _batteryExempt = await PhoneData.ignoringBattery();
+    _captureOn = await PhoneData.captureOn();
+  }
 
   /// Called by the on-phone "Lock the app" button: asks for the one-time device-admin approval.
   Future<void> enableUninstallLock() => PhoneData.requestAdmin();

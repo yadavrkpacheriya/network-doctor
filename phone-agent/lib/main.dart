@@ -62,6 +62,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       if (mounted && _appUnlocked) setState(() => _appUnlocked = false);
     }
+    // On return from a system settings screen, re-check the one-tap permissions so granted cards clear.
+    if (state == AppLifecycleState.resumed) {
+      _agent?.refreshPermissionStates().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   Future<void> _load() async {
