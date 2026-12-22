@@ -14,8 +14,15 @@ class Cloud {
   static const _cidKey = 'cloud_client_id';
   static const _onKey = 'cloud_mode';
 
-  static String url = '';
-  static String webClientId = '';
+  // Verified project config, hardcoded so a typo in the Cloud-setup fields can never
+  // break Google sign-in again. The Web client id is this app's serverClientId (the
+  // ID token's aud); it is the single correct value for this Google Cloud project.
+  static const String _fixedWebClientId =
+      '7220622647-gr6lf5s7l7p2g8n5q8te1kr2l45e499h.apps.googleusercontent.com';
+  static const String _fixedUrl = 'https://ndcloud.pacheriya.com';
+
+  static String url = _fixedUrl;
+  static String webClientId = _fixedWebClientId;
   static bool enabled = false;
   static String _idToken = '';
   static String lastError = ''; // surfaced in the UI so sign-in failures are diagnosable
@@ -23,8 +30,10 @@ class Cloud {
 
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    url = (p.getString(_urlKey) ?? 'https://nd.pacheriya.com').trim();
-    webClientId = (p.getString(_cidKey) ?? '').trim();
+    final savedUrl = (p.getString(_urlKey) ?? '').trim();
+    // Ignore a blank or the old PC-tunnel URL; always force the correct web client id.
+    url = (savedUrl.isEmpty || !savedUrl.contains('ndcloud.')) ? _fixedUrl : savedUrl;
+    webClientId = _fixedWebClientId;
     enabled = p.getBool(_onKey) ?? false;
   }
 
@@ -50,7 +59,7 @@ class Cloud {
   // google_sign_in 7.x (Credential Manager) - initialize once per process with the Web client id.
   static Future<void> _ensureInit() async {
     if (_gsiInit) return;
-    await GoogleSignIn.instance.initialize(serverClientId: webClientId);
+    await GoogleSignIn.instance.initialize(serverClientId: _fixedWebClientId);
     _gsiInit = true;
   }
 
