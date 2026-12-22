@@ -34,6 +34,11 @@ jobs:
     defaults:
       run:
         working-directory: phone-agent
+    env:
+      KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -78,6 +83,17 @@ jobs:
             grep -A22 "EXCEPTION CAUGHT" test.log | grep -v "^\s*$" | head -30 |
               while IFS= read -r l; do echo "::error::$l"; done
             exit 1; }
+
+      - name: Release keystore (stable signer so the agent can auto-update in place forever)
+        if: env.KS_B64 != ''
+        run: |
+          echo "$KS_B64" | base64 -d > android/app/upload-keystore.jks
+          {
+            echo "storePassword=$KS_PASS"
+            echo "keyPassword=$KEY_PASS"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storeFile=upload-keystore.jks"
+          } > android/key.properties
 
       - name: Build the APK
         run: flutter build apk --release --dart-define=ND_REPORT_KEY=${{ secrets.ND_REPORT_KEY }}
