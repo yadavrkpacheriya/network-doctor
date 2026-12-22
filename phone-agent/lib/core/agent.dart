@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.8';
+const agentVersion = '1.14.9';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -501,11 +501,15 @@ class Agent {
   /// endpoint is reachable again.
   Future<void> heartbeat() async {
     unawaited(upd.autoUpdate(agentVersion)); // daily self-update check (no-ops until the next day's window)
-    if (_last != null) await _report(); // refreshes pc-<dev>.json time + flushes
-    else await flush();
+    // ALWAYS refresh pc-<dev>.json (online / battery / time) even with no location fix. Before, a phone whose
+    // location was off kept _last == null forever, so the heartbeat only drained an empty outbox and the phone
+    // never appeared in the admin app at all (Rakesh, 22 Dec). Now it is always present, location or not.
+    await _report();
+    final t = sender.lastOkAt;
+    final hhmm = t == null ? '' : '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
     onStatus?.call(sender.online
-        ? 'Connected.'
-        : 'Working offline - controls active, ${store.box.items.length} report(s) queued.');
+        ? (t != null ? 'Reporting - last sent $hhmm' : 'Reporting')
+        : 'Not reaching the office: ${sender.lastDetail}');
   }
 
   void _logEvent(String kind, String detail) {

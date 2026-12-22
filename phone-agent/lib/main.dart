@@ -67,7 +67,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _agent?.refreshPermissionStates().then((_) {
         if (mounted) setState(() {});
       });
-      if (_s?.paired ?? false) unawaited(_agent?.currentFix() ?? Future.value());
+      unawaited(_agent?.currentFix() ?? Future.value()); // always send on resume, so opening always reports
     }
   }
 
@@ -92,7 +92,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final s = _s;
     if (a == null || s == null) return;
     unawaited(upd.autoUpdate(agentVersion)); // self-update regardless of permission state
-    if (!s.paired) return;
+    // Always start - even if "paired" looks incomplete. The office address is baked in, so the agent can report;
+    // if the key is wrong/empty the send now shows a clear reason on screen instead of the app sitting silent
+    // (Rakesh, 22 Dec: "still no data... even after 10 updates" - it must never be invisible).
     await a.start(); // requests "Allow all the time" location + starts the foreground service
     if (a.needsBattery) await a.enableBatterySaverExempt(); // then the battery-optimisation exemption
     unawaited(a.currentFix()); // force a report on open, so opening the app always sends at least once
