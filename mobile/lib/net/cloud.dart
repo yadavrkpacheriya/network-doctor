@@ -19,7 +19,7 @@ class Cloud {
   static bool enabled = false;
   static String _idToken = '';
   static String lastError = ''; // surfaced in the UI so sign-in failures are diagnosable
-  static GoogleSignIn? _gsi;
+  static bool _gsiInit = false;
 
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -47,27 +47,35 @@ class Cloud {
   static bool get configured => url.isNotEmpty && webClientId.isNotEmpty;
   static bool get signedIn => _idToken.isNotEmpty;
 
-  static GoogleSignIn _signIn() =>
-      _gsi ??= GoogleSignIn(serverClientId: webClientId, scopes: const ['email']);
+  // google_sign_in 7.x (Credential Manager) - initialize once per process with the Web client id.
+  static Future<void> _ensureInit() async {
+    if (_gsiInit) return;
+    await GoogleSignIn.instance.initialize(serverClientId: webClientId);
+    _gsiInit = true;
+  }
 
-  /// Interactive Google sign-in (opens the browser/account picker). Returns the signed-in email, or null.
+  /// Interactive Google sign-in (Credential Manager sheet). Returns the signed-in email, or null.
   static Future<String?> signInInteractive() async {
     lastError = '';
     try {
-      final acct = await _signIn().signIn();
-      if (acct == null) {
-        lastError = 'Account picker dismissed (or no account chosen).';
+      await _ensureInit();
+      if (!GoogleSignIn.instance.supportsAuthenticate()) {
+        lastError = 'This device does not support Google sign-in.';
         return null;
       }
-      final auth = await acct.authentication;
-      _idToken = auth.idToken ?? '';
-      if (_idToken.isEmpty) {
-        lastError = 'Signed in as ${acct.email} but Google returned no ID token - check the Web client id and that this account is allowed on the consent screen.';
+      final acct = await GoogleSignIn.instance.authenticate(scopeHint: const ['email']);
+      final idt = acct.authentication.idToken ?? '';
+      if (idt.isEmpty) {
+        lastError = 'Signed in as ${acct.email} but Google returned no ID token - check the Web client id / consent screen.';
         return null;
       }
+      _idToken = idt;
       return acct.email;
+    } on GoogleSignInException catch (e) {
+      lastError = 'GoogleSignInException ${e.code.name}: ${e.description ?? ''}';
+      return null;
     } catch (e) {
-      lastError = e.toString(); // e.g. ApiException: 10 (DEVELOPER_ERROR = SHA-1/package), 12500, access_denied
+      lastError = e.toString();
       return null;
     }
   }
@@ -75,10 +83,11 @@ class Cloud {
   /// Quiet refresh of the token (it expires ~1h). Called before/after a 403. Returns true if we have a token.
   static Future<bool> refresh() async {
     try {
-      final acct = await _signIn().signInSilently();
-      if (acct == null) return _idToken.isNotEmpty;
-      final auth = await acct.authentication;
-      if ((auth.idToken ?? '').isNotEmpty) _idToken = auth.idToken!;
+      await _ensureInit();
+      final fut = GoogleSignIn.instance.attemptLightweightAuthentication();
+      final acct = fut == null ? null : await fut;
+      final idt = acct?.authentication.idToken ?? '';
+      if (idt.isNotEmpty) _idToken = idt;
       return _idToken.isNotEmpty;
     } catch (_) {
       return _idToken.isNotEmpty;
@@ -88,7 +97,8 @@ class Cloud {
   static Future<void> signOut() async {
     _idToken = '';
     try {
-      await _signIn().signOut();
+      await _ensureInit();
+      await GoogleSignIn.instance.signOut();
     } catch (_) {}
   }
 
