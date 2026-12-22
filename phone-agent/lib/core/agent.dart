@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.6';
+const agentVersion = '1.14.7';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -101,6 +101,11 @@ class Sender {
   final http.Client _c;
   bool online = false; // last attempt reached a PC (any endpoint) - drives the "working offline" status
   String _lastGood = ''; // the endpoint that worked last time; tried first so a slow link isn't re-probed
+  // Diagnostics surfaced on the agent screen so a silent failure is finally visible (Rakesh, 22 Dec: phone
+  // "still no data in admin app" - we could never see WHY because every send error was swallowed here).
+  String lastDetail = '';
+  DateTime? lastOkAt;
+  static String _host(String u) { try { return Uri.parse(u).host; } catch (_) { return u; } }
 
   /// All the ways to reach the PC, best-first: the one that worked last time, then the internet/tunnel
   /// address, then the office-LAN address. The LAN address is what lets the phone keep reporting on the
@@ -121,8 +126,9 @@ class Sender {
   /// the small, latency-sensitive reports, so a stuck screenshot never holds up a location update.
   Future<bool> _post(String path, Object body, String contentType, {bool slow = false}) async {
     final bases = _bases();
-    if (bases.isEmpty) return false;
+    if (bases.isEmpty) { lastDetail = 'not set up (no office address or key)'; online = false; return false; }
     final timeout = Duration(seconds: slow ? 45 : 12);
+    String why = '';
     for (final base in bases) {
       try {
         final r = await _c
@@ -132,13 +138,18 @@ class Sender {
         if (r.statusCode >= 200 && r.statusCode < 300) {
           _lastGood = base;
           online = true;
+          lastOkAt = DateTime.now();
+          lastDetail = 'sent to ${_host(base)}';
           return true;
         }
-      } catch (_) {
-        // try the next endpoint (slow internet on one path, LAN still up on another)
+        why = '${_host(base)} replied ${r.statusCode}${r.statusCode == 403 ? " (wrong key)" : ""}';
+      } catch (e) {
+        // keep the reason instead of swallowing it, so the screen can show why nothing is arriving
+        why = "can't reach ${_host(base)} (${e.runtimeType})";
       }
     }
     online = false;
+    lastDetail = why.isEmpty ? 'send failed' : why;
     return false;
   }
 
@@ -667,29 +678,32 @@ class Agent {
       ..clear()
       ..addAll(left);
     await store.save();
+    final t = sender.lastOkAt;
+    final hhmm = t == null ? '' : '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
     onStatus?.call(left.isEmpty
-        ? 'All reports delivered.'
-        : '${left.length} report(s) waiting for a connection.');
+        ? (t != null ? 'Reporting - last sent $hhmm' : 'Reporting')
+        : 'Not reaching the office: ${sender.lastDetail}');
   }
 
   /// "Where is this phone right now" - used by the Check now button.
   Future<Fix?> currentFix() async {
-    if (!await hasPermission()) return null;
-    try {
-      final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
-      final site = siteFor(settings.sites, pos.latitude, pos.longitude);
-      final when = (pos.timestamp as DateTime?) ?? DateTime.now();
-      final fix = Fix(when, pos.latitude, pos.longitude,
-          accuracyM: pos.accuracy, battery: await _safeBattery(), site: site?.name ?? '');
-      // Actually SEND a report for this fix (not just return it). Before, "Check now" / opening the app got a
-      // location but never created or posted a report, so nothing ever reached the office/cloud (Rakesh, 22 Dec).
-      _last = fix;
-      _today.add(fix);
-      await _report();
-      return fix;
-    } catch (_) {
-      return null;
+    Fix? fix;
+    if (await hasPermission()) {
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
+        final site = siteFor(settings.sites, pos.latitude, pos.longitude);
+        final when = (pos.timestamp as DateTime?) ?? DateTime.now();
+        fix = Fix(when, pos.latitude, pos.longitude,
+            accuracyM: pos.accuracy, battery: await _safeBattery(), site: site?.name ?? '');
+        _last = fix;
+        _today.add(fix);
+      } catch (_) {}
     }
+    // ALWAYS attempt a report on open / "Check now", even with no fresh location fix. Before, a missing
+    // location made this return early and send nothing, so the cloud stayed empty and the failure was invisible
+    // (Rakesh, 22 Dec). Now a send is always attempted and the real result shows on screen.
+    await _report();
+    return fix;
   }
 }
