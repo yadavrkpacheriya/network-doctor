@@ -18,6 +18,7 @@ class Cloud {
   static String webClientId = '';
   static bool enabled = false;
   static String _idToken = '';
+  static String lastError = ''; // surfaced in the UI so sign-in failures are diagnosable
   static GoogleSignIn? _gsi;
 
   static Future<void> load() async {
@@ -51,13 +52,22 @@ class Cloud {
 
   /// Interactive Google sign-in (opens the browser/account picker). Returns the signed-in email, or null.
   static Future<String?> signInInteractive() async {
+    lastError = '';
     try {
       final acct = await _signIn().signIn();
-      if (acct == null) return null;
+      if (acct == null) {
+        lastError = 'Account picker dismissed (or no account chosen).';
+        return null;
+      }
       final auth = await acct.authentication;
       _idToken = auth.idToken ?? '';
-      return _idToken.isEmpty ? null : acct.email;
-    } catch (_) {
+      if (_idToken.isEmpty) {
+        lastError = 'Signed in as ${acct.email} but Google returned no ID token - check the Web client id and that this account is allowed on the consent screen.';
+        return null;
+      }
+      return acct.email;
+    } catch (e) {
+      lastError = e.toString(); // e.g. ApiException: 10 (DEVELOPER_ERROR = SHA-1/package), 12500, access_denied
       return null;
     }
   }

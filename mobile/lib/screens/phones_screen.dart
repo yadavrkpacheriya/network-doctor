@@ -215,8 +215,9 @@ class _PhonesScreenState extends State<PhonesScreen> {
     final email = await Cloud.signInInteractive();
     if (!mounted) return;
     if (email == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Google sign-in was cancelled or failed. Check the Cloud setup / client id.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          duration: const Duration(seconds: 12),
+          content: Text('Google sign-in failed: ${Cloud.lastError.isEmpty ? "unknown" : Cloud.lastError}')));
       return;
     }
     setState(() => _ownerLoggedIn = true);
