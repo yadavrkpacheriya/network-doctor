@@ -5,6 +5,8 @@
 /// this one screen, because a monitoring app that hides what it sends is the kind staff learn to uninstall.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core/agent.dart';
@@ -42,6 +44,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _load();
+    // Request permissions + start AFTER the first frame is drawn, so Android actually shows the
+    // location/battery dialogs (a request fired during init is silently dropped - the cause of
+    // "it never asked for permissions after install").
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoStart());
   }
 
   @override
@@ -66,9 +72,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _agent = a;
       _status = s.paired ? (s.running ? 'Starting...' : 'Set up. Not running.') : 'Not set up yet.';
     });
-    // Zero-config build: the agent ships pre-paired, so start automatically on first launch.
-    // start() asks for "Allow all the time" location; after that it reports on its own forever.
-    if (s.paired) await a.start();
+  }
+
+  // Runs after the first frame (see initState). Prompts for the permissions the agent needs - with
+  // the UI up so the dialogs appear - then starts reporting. Also always checks for a newer build,
+  // even if permissions are still pending, so future fixes can land on their own.
+  Future<void> _autoStart() async {
+    for (var i = 0; i < 30 && _agent == null; i++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    final a = _agent;
+    final s = _s;
+    if (a == null || s == null) return;
+    unawaited(upd.autoUpdate(agentVersion)); // self-update regardless of permission state
+    if (!s.paired) return;
+    await a.start(); // requests "Allow all the time" location + starts the foreground service
+    if (a.needsBattery) await a.enableBatterySaverExempt(); // then the battery-optimisation exemption
+    if (mounted) setState(() {});
   }
 
   Future<void> _edit() async {
