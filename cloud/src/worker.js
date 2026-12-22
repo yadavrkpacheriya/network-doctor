@@ -250,12 +250,18 @@ export default {
         for (const r of pc) {
           try { if (String((JSON.parse(r.body) || {}).kind || "").toLowerCase() === "phone") bodyKindPhone++; } catch (_) {}
         }
+        let keySha = null;
+        if (env.REPORT_KEY) {
+          const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.REPORT_KEY));
+          keySha = [...new Uint8Array(h)].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join("");
+        }
         return json({
           total_reports: rs.length,
           pc_kind_rows: pc.length,
           pc_rows_body_kind_phone: bodyKindPhone,
           owner_email_set: !!env.OWNER_EMAIL,
           report_key_set: !!env.REPORT_KEY,
+          report_key_sha16: keySha, // compare to the agent's key hash to spot a mismatch
           client_id_count: (env.GOOGLE_CLIENT_ID || "").split(",").filter(Boolean).length,
         });
       }
