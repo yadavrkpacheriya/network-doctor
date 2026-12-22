@@ -1,8 +1,9 @@
-/// Network Doctor Agent - the app a company phone runs.
+/// Network Doctor - the app a company/child phone runs.
 ///
-/// Deliberately plain: a staff member opens it once, the IT PC's address and key go in (or are scanned from
-/// the office app), permission is granted, and it is never touched again. Everything it reports is listed on
-/// this one screen, because a monitoring app that hides what it sends is the kind staff learn to uninstall.
+/// Zero-config: it installs with the office address and key already baked in, grants permission once, and is
+/// never touched again. The home screen is deliberately compact - it shows only whether the agent is Live and
+/// an update control; office details and on-phone controls sit behind the menu, and permission prompts appear
+/// only while a permission is still needed.
 library;
 
 import 'dart:async';
@@ -10,7 +11,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'core/agent.dart';
-import 'core/geo.dart';
 import 'core/parental.dart';
 import 'core/update.dart' as upd;
 
@@ -20,7 +20,7 @@ class AgentApp extends StatelessWidget {
   const AgentApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Network Doctor Agent',
+        title: 'Network Doctor',
         theme: ThemeData(colorSchemeSeed: const Color(0xFF1D4ED8), useMaterial3: true),
         home: const HomePage(),
       );
@@ -36,7 +36,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   AgentSettings? _s;
   Agent? _agent;
   String _status = 'Loading...';
-  Fix? _where;
   bool _appUnlocked = false; // the parent has entered the PIN this session (whole-app lock)
 
   @override
@@ -151,7 +150,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() => _status = 'Looking for a fix...');
     final f = await _agent?.currentFix();
     setState(() {
-      _where = f;
       _status = f == null ? 'No location yet - is permission set to "Allow all the time"?' : 'Location updated.';
     });
     if (f != null) await _agent?.flush();
@@ -213,7 +211,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             const Icon(Icons.lock, size: 56, color: Colors.indigo),
             const SizedBox(height: 16),
-            const Text('Network Doctor Agent', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            const Text('Network Doctor', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
             const SizedBox(height: 6),
             const Text('Locked. Enter the parent PIN to open settings.',
                 textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
@@ -350,157 +348,105 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // address, stop reporting, or touch the controls (Rakesh, 20 Dec). Monitoring keeps running in the
     // background regardless - this only locks the screen.
     if ((_agent?.hasPin ?? false) && !_appUnlocked) return _appLockGate();
-    final w = _where;
+    final live = s.running;
     return Scaffold(
-      appBar: AppBar(title: const Text('Network Doctor Agent')),
+      appBar: AppBar(
+        title: const Text('Network Doctor'),
+        actions: [
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'details') _edit();
+              if (v == 'controls') _openLocalControls();
+              if (v == 'check') _checkNow();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'check', child: Text('Check location now')),
+              PopupMenuItem(value: 'controls', child: Text('Controls on this phone')),
+              PopupMenuItem(value: 'details', child: Text('Office details')),
+            ],
+          ),
+        ],
+      ),
       body: ListView(padding: const EdgeInsets.all(16), children: [
+        // 1) Live or not - the one thing that matters at a glance.
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 18),
+            child: Row(children: [
+              Icon(live ? Icons.check_circle : Icons.pause_circle_filled,
+                  size: 46, color: live ? Colors.green : Colors.grey),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(live ? 'Live' : 'Not live',
+                      style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: live ? Colors.green.shade700 : Colors.grey.shade700)),
+                  const SizedBox(height: 2),
+                  Text(_status, style: const TextStyle(color: Colors.black54)),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 14),
+        // One-tap permission prompts: shown ONLY when something is actually needed, hidden otherwise.
+        ..._permissionCards(),
+        // 2) Start / Stop.
+        FilledButton.icon(
+          onPressed: !s.paired
+              ? null
+              : () async {
+                  if (live) {
+                    await _agent?.stop();
+                  } else {
+                    await _agent?.start();
+                  }
+                  setState(() {});
+                },
+          icon: Icon(live ? Icons.stop : Icons.play_arrow),
+          label: Text(live ? 'Stop' : 'Start'),
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+        ),
+        const SizedBox(height: 18),
+        // 3) Update.
         Card(
           child: ListTile(
-            leading: Icon(s.running ? Icons.location_on : Icons.location_off,
-                color: s.running ? Colors.green : Colors.grey),
-            title: Text(s.running ? 'Reporting to the office' : 'Not reporting'),
-            subtitle: Text(_status),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          child: Column(children: [
-            ListTile(
-                title: const Text('Office address'),
-                subtitle: Text(s.serverUrl.isEmpty ? 'not set' : s.serverUrl)),
-            ListTile(title: const Text('This phone'), subtitle: Text(s.deviceId.isEmpty ? 'not set' : s.deviceId)),
-            ListTile(
-                title: const Text('Used by'),
-                subtitle: Text([s.owner, s.dept].where((x) => x.isNotEmpty).join(' - '))),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: TextButton.icon(
-                    onPressed: _edit, icon: const Icon(Icons.edit), label: const Text('Change')),
-              ),
-            ),
-          ]),
-        ),
-        const SizedBox(height: 8),
-        if (w != null)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.place),
-              title: Text(w.site.isEmpty ? 'Away from every office site' : 'At ${w.site}'),
-              subtitle: Text('${w.lat.toStringAsFixed(5)}, ${w.lon.toStringAsFixed(5)}  '
-                  '(±${w.accuracyM.round()} m)   battery ${w.battery}%'),
-            ),
-          ),
-        const SizedBox(height: 8),
-        if ((_agent?.needsScreenConsent ?? false))
-          Card(
-            color: const Color(0xFFFFF4E5),
-            child: ListTile(
-              leading: const Icon(Icons.screenshot_monitor, color: Colors.orange),
-              title: const Text('Screen check needs one tap'),
-              subtitle: const Text('The office asked for periodic screen checks on this phone. Tap to allow '
-                  'it once - you will not be asked again (until the phone restarts).'),
-              trailing: FilledButton(
-                  onPressed: () async {
-                    await _agent?.enableScreenCheck();
-                    setState(() {});
-                  },
-                  child: const Text('Allow')),
-            ),
-          ),
-        if ((_agent?.needsBattery ?? false))
-          Card(
-            color: const Color(0xFFFFF4E5),
-            child: ListTile(
-              leading: const Icon(Icons.battery_alert, color: Colors.orange),
-              title: const Text('Keep running needs one tap'),
-              subtitle: const Text('Let the agent run without battery optimisation so monitoring and controls '
-                  'do not stop in the background. Tap, then choose "Allow".'),
-              trailing: FilledButton(
-                  onPressed: () async {
-                    await _agent?.enableBatterySaverExempt();
-                    setState(() {});
-                  },
-                  child: const Text('Allow')),
-            ),
-          ),
-        if ((_agent?.needsAdmin ?? false))
-          Card(
-            color: const Color(0xFFFFF4E5),
-            child: ListTile(
-              leading: const Icon(Icons.lock_outline, color: Colors.orange),
-              title: const Text('Uninstall lock needs one tap'),
-              subtitle: const Text('The office asked that this app not be removable from this phone. Tap to turn '
-                  'on device admin once - after that, uninstalling is blocked until it is turned off again.'),
-              trailing: FilledButton(
-                  onPressed: () async {
-                    await _agent?.enableUninstallLock();
-                    setState(() {});
-                  },
-                  child: const Text('Allow')),
-            ),
-          ),
-        Row(children: [
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: !s.paired
-                  ? null
-                  : () async {
-                      if (s.running) {
-                        await _agent?.stop();
-                      } else {
-                        await _agent?.start();
-                      }
-                      setState(() {});
-                    },
-              icon: Icon(s.running ? Icons.stop : Icons.play_arrow),
-              label: Text(s.running ? 'Stop' : 'Start'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: OutlinedButton.icon(
-                onPressed: s.paired ? _checkNow : null,
-                icon: const Icon(Icons.my_location),
-                label: const Text('Check now')),
-          ),
-        ]),
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: _openLocalControls,
-          icon: const Icon(Icons.shield_moon),
-          label: const Text('Controls on this phone (works offline)'),
-        ),
-        const SizedBox(height: 4),
-        Row(children: [
-          const Expanded(
-            child: Text('Updates itself automatically (checks daily).',
-                style: TextStyle(fontSize: 12, color: Colors.black54)),
-          ),
-          TextButton(onPressed: _checkUpdate, child: const Text('Check now')),
-        ]),
-        const SizedBox(height: 16),
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(14),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('What this phone sends', style: TextStyle(fontWeight: FontWeight.bold)),
-              SizedBox(height: 6),
-              Text('• Where the phone is, when it moves - and which office / branch / client site that is.\n'
-                  '• Battery level, so a phone about to die is not mistaken for one switched off.\n'
-                  '• How long each app is used and how much data it uses (time on WhatsApp, Instagram, '
-                  'YouTube and the rest).\n'
-                  '• Call and SMS records: the number, in or out, the time and how long - a log that a call '
-                  'or text happened.\n'
-                  '• The phone name, the person and the department it was given to.\n\n'
-                  'It does NOT read the words of your messages or WhatsApp/Instagram chats, does NOT record '
-                  'calls, and does NOT see your photos or your screen. Nothing is sent while it is stopped, '
-                  'and everything waits on the phone until it can reach the office.'),
-            ]),
+            leading: const Icon(Icons.system_update),
+            title: const Text('App updates'),
+            subtitle: const Text('Updates itself automatically every day'),
+            trailing: TextButton(onPressed: _checkUpdate, child: const Text('Check')),
           ),
         ),
       ]),
     );
+  }
+
+  // The one-tap permission prompts, each shown only while that permission is still pending.
+  List<Widget> _permissionCards() {
+    Widget tap(IconData ic, String title, VoidCallback on) => Card(
+          color: const Color(0xFFFFF4E5),
+          child: ListTile(
+            leading: Icon(ic, color: Colors.orange),
+            title: Text(title),
+            trailing: FilledButton(onPressed: on, child: const Text('Allow')),
+          ),
+        );
+    final cards = <Widget>[];
+    if (_agent?.needsScreenConsent ?? false) {
+      cards.add(tap(Icons.screenshot_monitor, 'Allow screen check',
+          () async { await _agent?.enableScreenCheck(); setState(() {}); }));
+    }
+    if (_agent?.needsBattery ?? false) {
+      cards.add(tap(Icons.battery_alert, 'Allow it to keep running',
+          () async { await _agent?.enableBatterySaverExempt(); setState(() {}); }));
+    }
+    if (_agent?.needsAdmin ?? false) {
+      cards.add(tap(Icons.lock_outline, 'Allow uninstall lock',
+          () async { await _agent?.enableUninstallLock(); setState(() {}); }));
+    }
+    if (cards.isNotEmpty) cards.add(const SizedBox(height: 14));
+    return cards;
   }
 }
