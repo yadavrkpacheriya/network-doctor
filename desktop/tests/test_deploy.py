@@ -56,7 +56,8 @@ class Commands(unittest.TestCase):
 
     def test_plan_registers_both_tasks_then_runs(self):
         steps = [lbl for lbl, _ in D.deploy_plan("ip", "u", "p")]
-        self.assertEqual(steps, ["register background task", "register fix task", "start the agent now"])
+        self.assertEqual(steps, ["register background task (logon)", "register background task (startup)",
+                                 "register fix task", "start the agent now"])
 
 
 class Sweep(unittest.TestCase):
