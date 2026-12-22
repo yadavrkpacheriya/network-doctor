@@ -243,8 +243,13 @@ export default {
 
       // ---- temporary diagnostic: COUNTS ONLY (no device names, no locations, no bodies). ----
       if (p === "/api/debug" && m === "GET") {
-        const all = await env.DB.prepare("SELECT kind, body FROM reports").all();
+        const all = await env.DB.prepare("SELECT kind, body FROM reports WHERE device != '_meta'").all();
         const rs = all.results || [];
+        let agentLastPost = null;
+        try {
+          const mr = await env.DB.prepare("SELECT body FROM reports WHERE device='_meta' AND name='agent_last_post'").first();
+          if (mr) agentLastPost = JSON.parse(mr.body);
+        } catch (e) {}
         const pc = rs.filter((r) => r.kind === "pc");
         let bodyKindPhone = 0;
         for (const r of pc) {
@@ -263,12 +268,21 @@ export default {
           report_key_set: !!env.REPORT_KEY,
           report_key_sha16: keySha, // compare to the agent's key hash to spot a mismatch
           client_id_count: (env.GOOGLE_CLIENT_ID || "").split(",").filter(Boolean).length,
+          agent_last_post: agentLastPost, // null = no agent report ever reached /api/agent
         });
       }
 
       // ---- agent endpoints (report key) ----
       if (p === "/api/agent" && m === "POST") {
-        if (!agentOk(req, env)) return json({ error: "not accepted" }, 403);
+        const ok = agentOk(req, env);
+        // diagnostic: record that an agent report reached this endpoint at all (even if auth failed)
+        try {
+          await env.DB.prepare(
+            "INSERT INTO reports (device,name,kind,body,updated) VALUES ('_meta','agent_last_post','meta',?,?) " +
+            "ON CONFLICT(device,name) DO UPDATE SET body=excluded.body, updated=excluded.updated")
+            .bind(JSON.stringify({ at: Date.now(), name: url.searchParams.get("name") || "", authOk: ok }), Date.now()).run();
+        } catch (e) {}
+        if (!ok) return json({ error: "not accepted" }, 403);
         return putReport(req, env, url);
       }
       if (p === "/api/phone-shot" && m === "POST") {

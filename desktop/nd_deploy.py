@@ -368,8 +368,14 @@ def deploy_plan(ip, user, pw, qualify=True):
     what we unit-test. Credentials appear only here, on the target you chose. qualify=False when the caller has
     already chosen the working user form (so it isn't host-qualified twice)."""
     return [
-        ("register background task",
+        ("register background task (logon)",
          schtasks_create_argv(ip, user, pw, TASK_BG, agent_run_cmd("background"), ("ONLOGON",), qualify=qualify)),
+        # Run the agent as SYSTEM at every power-on too, so a PC that is on but logged off / sitting at the lock
+        # screen / rebooted-not-logged-in keeps reporting. Without this, remotely-pushed PCs only ran the agent
+        # while a user was logged in, so they went stale the moment the user logged off (Rakesh, 22 Dec). The
+        # local one-file installer already had this "Boot" task; the remote deploy was missing it.
+        ("register background task (startup)",
+         schtasks_create_argv(ip, user, pw, TASK_BG + " Boot", agent_run_cmd("background"), ("ONSTART",), qualify=qualify)),
         ("register fix task",
          schtasks_create_argv(ip, user, pw, TASK_FIX, agent_run_cmd("fix"), ("ONCE", "00:00"), qualify=qualify)),
         ("start the agent now",
