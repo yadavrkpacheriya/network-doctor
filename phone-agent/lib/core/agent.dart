@@ -17,7 +17,20 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.13.0';
+const agentVersion = '1.14.0';
+
+// Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
+// The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
+// committed to source). The cloud URL is not secret. Both fall back if a define is not passed.
+const String _bakedReportKey = String.fromEnvironment('ND_REPORT_KEY');
+const String _bakedServerUrl =
+    String.fromEnvironment('ND_CLOUD_URL', defaultValue: 'https://ndcloud.pacheriya.com');
+
+// A stable-per-phone id so the admin app can tell devices apart, with nothing to type.
+String _genDeviceId() {
+  final t = DateTime.now().microsecondsSinceEpoch.toRadixString(36).toUpperCase();
+  return 'Phone-${t.substring(t.length - 5)}';
+}
 
 /// What the phone was told once, at setup.
 class AgentSettings {
@@ -41,11 +54,21 @@ class AgentSettings {
           Site.fromJson(Map<String, dynamic>.from(s as Map))
       ];
     } catch (_) {}
+    // Fill anything blank from the baked-in config so a fresh install is already paired.
+    var server = (p.getString('server') ?? '').trim();
+    if (server.isEmpty) server = _bakedServerUrl;
+    var key = (p.getString('key') ?? '').trim();
+    if (key.isEmpty) key = _bakedReportKey;
+    var device = (p.getString('device') ?? '').trim();
+    if (device.isEmpty) {
+      device = _genDeviceId();
+      await p.setString('device', device); // keep it stable across launches
+    }
     return AgentSettings(
-      serverUrl: p.getString('server') ?? '',
+      serverUrl: server,
       lanUrl: p.getString('lan') ?? '',
-      reportKey: p.getString('key') ?? '',
-      deviceId: p.getString('device') ?? '',
+      reportKey: key,
+      deviceId: device,
       owner: p.getString('owner') ?? '',
       dept: p.getString('dept') ?? '',
       sites: sites,

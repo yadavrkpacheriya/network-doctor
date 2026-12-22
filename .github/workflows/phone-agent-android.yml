@@ -80,7 +80,7 @@ jobs:
             exit 1; }
 
       - name: Build the APK
-        run: flutter build apk --release
+        run: flutter build apk --release --dart-define=ND_REPORT_KEY=${{ secrets.ND_REPORT_KEY }}
 
       - name: Read version
         id: ver

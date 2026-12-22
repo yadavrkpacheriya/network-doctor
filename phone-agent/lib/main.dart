@@ -66,7 +66,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _agent = a;
       _status = s.paired ? (s.running ? 'Starting...' : 'Set up. Not running.') : 'Not set up yet.';
     });
-    if (s.paired && s.running) await a.start();
+    // Zero-config build: the agent ships pre-paired, so start automatically on first launch.
+    // start() asks for "Allow all the time" location; after that it reports on its own forever.
+    if (s.paired) await a.start();
   }
 
   Future<void> _edit() async {
