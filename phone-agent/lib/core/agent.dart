@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.7';
+const agentVersion = '1.14.8';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -238,6 +238,7 @@ class Agent {
   Timer? _shotTimer;
   Timer? _cmdTimer;
   Timer? _beatTimer;
+  bool _started = false; // guards double-start independently of _sub (the position stream only runs with permission)
   DateTime _lastShot = DateTime.fromMillisecondsSinceEpoch(0);
   String _lastFg = '';
   Policy _policy = const Policy();
@@ -335,28 +336,33 @@ class Agent {
   }
 
   Future<void> start() async {
-    if (_sub != null) return;
+    if (_started) return;
+    _started = true;
     await store.load();
     await loadLocal();
     _policy = _serverPolicy ?? _localPolicy; // enforce from the phone's own controls until/unless the PC pushes one
-    if (!await hasPermission()) {
-      onStatus?.call('Location permission is needed - choose "Allow all the time".');
-      return;
-    }
     settings.running = true;
     await settings.save();
-    // distanceFilter does the first, cheapest filter in the OS itself; worthSending() does the rest.
-    final opts = AndroidSettings(
-      accuracy: LocationAccuracy.medium,
-      distanceFilter: 100,
-      intervalDuration: const Duration(minutes: 2),
-      foregroundNotificationConfig: const ForegroundNotificationConfig(
-        notificationTitle: 'Network Doctor Agent',
-        notificationText: 'Reporting this company phone to the office',
-        enableWakeLock: true,
-      ),
-    );
-    _sub = Geolocator.getPositionStream(locationSettings: opts).listen(_onPosition);
+    // Start location tracking ONLY if permission is granted - but NEVER bail out when it isn't. Before, a phone
+    // without location permission returned here and sent nothing at all, so it never appeared in the admin app and
+    // the failure was invisible (Rakesh, 22 Dec). Now the agent always reports (online, battery, usage) and keeps
+    // retrying + prompting; location simply fills in once permission is allowed.
+    if (await hasPermission()) {
+      // distanceFilter does the first, cheapest filter in the OS itself; worthSending() does the rest.
+      final opts = AndroidSettings(
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 100,
+        intervalDuration: const Duration(minutes: 2),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'Network Doctor Agent',
+          notificationText: 'Reporting this company phone to the office',
+          enableWakeLock: true,
+        ),
+      );
+      _sub = Geolocator.getPositionStream(locationSettings: opts).listen(_onPosition);
+    } else {
+      onStatus?.call('Reporting, but location is OFF - open the app and choose "Allow all the time" to track location.');
+    }
     // app usage + call/SMS metadata are collected on a slow timer (not per-GPS-fix): once at start, then hourly.
     _usageTimer?.cancel();
     _usageTimer = Timer.periodic(const Duration(hours: 1), (_) => collectUsage());
@@ -383,6 +389,7 @@ class Agent {
   }
 
   Future<void> stop() async {
+    _started = false;
     await _sub?.cancel();
     _sub = null;
     _usageTimer?.cancel();
