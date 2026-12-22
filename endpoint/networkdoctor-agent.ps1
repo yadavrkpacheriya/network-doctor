@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.47"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.48"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4445,6 +4445,22 @@ if ($Mode -eq "fix") {
     # lowest I/O, so the user's own apps always win the disk.
     try { Lower-Priority } catch {}
     Write-Host "`n  Fixing and cleaning this PC... please wait.`n" -ForegroundColor Cyan
+    # Keep the window + app visibly MOVING during the long steps. DISM/SFC can run 15-30 min; the old code launched
+    # them with /wait and printed nothing until they finished, so "Fix my PC" looked frozen the whole time with no
+    # countdown (Rakesh, 22 Dec: "can't see any progress... is it running... how much time left"). Run-Low starts the
+    # heavy job at Idle CPU + low I/O (same effect as 'start /low', never pins the disk) and re-stamps the progress
+    # every few seconds, so the step's "about X min left" keeps ticking down on the PC and in the app.
+    function Run-Low($exe, $argList, $label) {
+        $p = $null
+        try { $p = Start-Process -FilePath $exe -ArgumentList $argList -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue } catch {}
+        if (-not $p) { return }
+        try { $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::Idle } catch {}   # low CPU + low I/O
+        while (-not $p.HasExited) {
+            try { Set-Status "RUNNING|$label" } catch {}   # re-stamp step N/M + 'about X min left' so it never looks frozen
+            Start-Sleep -Seconds 8
+        }
+        try { $p.WaitForExit() } catch {}
+    }
     function Purge($path, $label) {
         if (-not (Test-Path $path)) { return }
         Write-Host "   - $label"; Set-Status "RUNNING|$label"
@@ -4470,15 +4486,15 @@ if ($Mode -eq "fix") {
         Remove-Item "$env:WINDIR\Prefetch\*" -Force -ErrorAction SilentlyContinue
         Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue | Out-Null
         Write-Host "   - Windows disk cleanup (old updates, logs)"; Set-Status "RUNNING|Windows disk cleanup"
-        cmd /c 'start "" /low /b /wait Dism.exe /Online /Cleanup-Image /StartComponentCleanup /Quiet' | Out-Null  # low I/O: never freeze the foreground
+        Run-Low "Dism.exe" @("/Online","/Cleanup-Image","/StartComponentCleanup","/Quiet") "Windows disk cleanup"  # low I/O + live ticking countdown
         Write-Host "   - Checking Windows health"; Set-Status "RUNNING|Checking Windows health"
         if ("$(Dism.exe /Online /Cleanup-Image /CheckHealth)" -match 'repairable') {
             Write-Host "     Repairable damage found - repairing Windows (several minutes)..." -ForegroundColor Yellow
             Set-Status "RUNNING|Repairing Windows (this can take 15-30 min)"
             # run DISM + SFC at LOW CPU AND background I/O (start /low), so even this heavy repair can't pin the disk
             # and freeze the foreground (Rakesh, 11 Dec). /wait so the steps still finish in order.
-            cmd /c 'start "" /low /b /wait Dism.exe /Online /Cleanup-Image /RestoreHealth /Quiet' | Out-Null
-            cmd /c 'start "" /low /b /wait sfc /scannow' | Out-Null
+            Run-Low "Dism.exe" @("/Online","/Cleanup-Image","/RestoreHealth","/Quiet") "Repairing Windows (this can take 15-30 min)"
+            Run-Low "sfc" @("/scannow") "Repairing Windows (this can take 15-30 min)"
             Write-Host "     Windows repair done."
         } else { Write-Host "     Windows is healthy." }
         # DISK recovery + bad-partition repair (Rakesh, 11 Dec: Fix my PC did everything EXCEPT disk recovery). Same
