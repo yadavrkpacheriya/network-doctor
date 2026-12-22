@@ -241,6 +241,25 @@ export default {
     try {
       if (p === "/api/hello" || p === "/" ) return json({ ok: true, service: "nd-cloud" });
 
+      // ---- temporary diagnostic: COUNTS ONLY (no device names, no locations, no bodies). ----
+      if (p === "/api/debug" && m === "GET") {
+        const all = await env.DB.prepare("SELECT kind, body FROM reports").all();
+        const rs = all.results || [];
+        const pc = rs.filter((r) => r.kind === "pc");
+        let bodyKindPhone = 0;
+        for (const r of pc) {
+          try { if (String((JSON.parse(r.body) || {}).kind || "").toLowerCase() === "phone") bodyKindPhone++; } catch (_) {}
+        }
+        return json({
+          total_reports: rs.length,
+          pc_kind_rows: pc.length,
+          pc_rows_body_kind_phone: bodyKindPhone,
+          owner_email_set: !!env.OWNER_EMAIL,
+          report_key_set: !!env.REPORT_KEY,
+          client_id_count: (env.GOOGLE_CLIENT_ID || "").split(",").filter(Boolean).length,
+        });
+      }
+
       // ---- agent endpoints (report key) ----
       if (p === "/api/agent" && m === "POST") {
         if (!agentOk(req, env)) return json({ error: "not accepted" }, 403);
