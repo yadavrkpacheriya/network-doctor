@@ -1,7 +1,7 @@
 name: nd_agent
 description: Network Doctor Agent - the app a company phone runs so the office knows where it is.
 publish_to: "none"
-version: 1.14.3+18
+version: 1.14.4+19
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
