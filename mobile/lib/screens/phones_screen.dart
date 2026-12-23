@@ -306,6 +306,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${p['name'] ?? p['id']}', style: const TextStyle(fontWeight: FontWeight.bold)),
                 if (owner.isNotEmpty) Text(owner, style: const TextStyle(color: Colors.black54, fontSize: 12)),
+                _agentLine(p), // agent version + last-seen age + "update available" hint
               ]),
             ),
             if (battery >= 0)
@@ -452,6 +453,72 @@ class _PhonesScreenState extends State<PhonesScreen> {
         onPressed: onTap,
         visualDensity: VisualDensity.compact,
       );
+
+  // Cache of the latest agent version from GitHub Releases (so we can show "update available" on stale phones).
+  // Fetched lazily, once per app launch; a stale cache entry just means we show no hint, never a wrong hint.
+  String _latestAgent = '';
+  bool _latestFetched = false;
+  Future<void> _ensureLatestAgent() async {
+    if (_latestFetched) return; _latestFetched = true;
+    try {
+      final r = await http.get(Uri.parse('https://api.github.com/repos/yadavrkpacheriya/network-doctor/releases'),
+          headers: {'Accept': 'application/vnd.github+json'}).timeout(const Duration(seconds: 8));
+      if (r.statusCode != 200) return;
+      final list = jsonDecode(r.body) as List;
+      String best = '';
+      for (final rel in list) {
+        final tag = '${(rel as Map)['tag_name'] ?? ''}';
+        if (!tag.startsWith('agent-v')) continue;
+        final v = tag.substring('agent-v'.length);
+        if (_cmpVer(v, best) > 0) best = v;
+      }
+      if (mounted && best.isNotEmpty) setState(() => _latestAgent = best);
+    } catch (_) {}
+  }
+  int _cmpVer(String a, String b) {
+    List<int> p(String s) => [for (final x in s.split('.')) int.tryParse(x) ?? 0];
+    final xa = p(a), xb = p(b);
+    for (var i = 0; i < 3; i++) { final va = i < xa.length ? xa[i] : 0; final vb = i < xb.length ? xb[i] : 0; if (va != vb) return va - vb; }
+    return 0;
+  }
+
+  /// Compact "Agent 1.14.17 · 2 min ago" line under the phone name, with an orange "update available" hint
+  /// if GitHub has a newer release. This is the diagnostic Rakesh asked for - no more guessing which phones
+  /// are on which build.
+  Widget _agentLine(Map<String, dynamic> p) {
+    _ensureLatestAgent();
+    final agent = '${p['agent'] ?? ''}'.trim();
+    final lastSeen = '${p['last_seen'] ?? ''}'.trim();
+    String age = '';
+    try {
+      final t = DateTime.tryParse(lastSeen);
+      if (t != null) {
+        final mins = DateTime.now().difference(t.toLocal()).inMinutes;
+        if (mins < 1) age = 'now';
+        else if (mins < 60) age = '$mins min ago';
+        else if (mins < 60 * 24) age = '${(mins / 60).round()} h ago';
+        else age = '${(mins / 1440).round()} d ago';
+      }
+    } catch (_) {}
+    final needsUpdate = agent.isNotEmpty && _latestAgent.isNotEmpty && _cmpVer(_latestAgent, agent) > 0;
+    final parts = <Widget>[
+      if (agent.isNotEmpty) Text('Agent $agent', style: const TextStyle(color: Colors.black54, fontSize: 11)),
+      if (age.isNotEmpty) ...[
+        if (agent.isNotEmpty) const Text(' · ', style: TextStyle(color: Colors.black38, fontSize: 11)),
+        Text(age, style: TextStyle(color: age.contains('d ') || age.contains('h ') ? Colors.orange.shade800 : Colors.black54, fontSize: 11)),
+      ],
+      if (needsUpdate) ...[
+        const Text('  ', style: TextStyle(fontSize: 11)),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(4)),
+          child: Text('→ $_latestAgent', style: TextStyle(color: Colors.orange.shade900, fontSize: 10, fontWeight: FontWeight.w600)),
+        ),
+      ],
+    ];
+    if (parts.isEmpty) return const SizedBox.shrink();
+    return Row(children: parts);
+  }
 
   List<Map<String, dynamic>> _trailPoints(Map<String, dynamic> p) {
     final t = p['trail'];
