@@ -35,7 +35,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Device admin: enables remote lock / wipe and uninstall protection (user approves once). -->
+        <!-- Device admin + Device Owner receiver. The Device Owner intent filters below are what let the agent
+             be enrolled via `adb shell dpm set-device-owner com.pacheriya.nd_agent/.NdAdminReceiver` or by a
+             Managed Google Play / QR provisioning flow. Once enrolled, every future update installs silently,
+             all runtime permissions self-grant, and the app can never be removed. -->
         <receiver
             android:name=".NdAdminReceiver"
             android:exported="true"
@@ -45,8 +48,14 @@
                 android:resource="@xml/device_admin" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
             </intent-filter>
         </receiver>
+
+        <!-- Silent-install result receiver (PackageInstaller commit target). Required so the OS accepts the commit. -->
+        <receiver
+            android:name=".SilentInstallResult"
+            android:exported="false" />
 
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

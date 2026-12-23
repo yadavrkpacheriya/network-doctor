@@ -1,13 +1,16 @@
 package com.pacheriya.nd_agent
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -19,6 +22,7 @@ import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 // Native side of the agent's control channel (nd_agent/phone). Before this existed the whole channel was the
 // default empty template, so every remote action (lock, wipe, siren, message, device-admin) silently did
@@ -74,6 +78,29 @@ class MainActivity : FlutterActivity() {
                         val mode = ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
                         result.success(mode == AppOpsManager.MODE_ALLOWED)
                     }
+                    "isDeviceOwner" -> result.success(dpm().isDeviceOwnerApp(packageName))
+                    "silentInstallApk" -> {
+                        // Silent in-place update: only works when the agent is Device Owner. Returns true if the
+                        // install was handed to the OS (not whether it finished). Falls back to notImplemented
+                        // on a non-DO phone so Dart can use the one-tap installer instead.
+                        val path = call.argument<String>("path") ?: ""
+                        val f = File(path)
+                        if (!f.exists() || f.length() == 0L) { result.success(false); return@setMethodCallHandler }
+                        if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
+                        val ok = silentInstall(f)
+                        result.success(ok)
+                    }
+                    "autoGrantAllPermissions" -> {
+                        // When Device Owner, the agent silently grants itself every runtime permission in its
+                        // manifest - so the phone's user never sees a single permission dialog.
+                        if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
+                        result.success(autoGrantPermissions())
+                    }
+                    "blockUninstall" -> {
+                        // Device-owner-only: hard-blocks uninstall at the OS level. Not just device-admin style.
+                        if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
+                        try { dpm().setUninstallBlocked(admin(), packageName, true); result.success(true) } catch (e: Exception) { result.success(false) }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -105,6 +132,46 @@ class MainActivity : FlutterActivity() {
     private fun stopRing() {
         try { player?.stop(); player?.release() } catch (e: Exception) {}
         player = null
+    }
+
+    // Silent in-place update via PackageInstaller. ONLY works when the agent is Device Owner (otherwise Android
+    // refuses and the user would have to tap Install). Streams the APK into a session and commits; the OS does
+    // the swap in the background and the agent process is restarted on the new version automatically.
+    private fun silentInstall(apk: File): Boolean {
+        return try {
+            val pi = packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(packageName)
+            val sessionId = pi.createSession(params)
+            val session = pi.openSession(sessionId)
+            session.openWrite("nd_agent", 0, apk.length()).use { out ->
+                apk.inputStream().use { input -> input.copyTo(out); session.fsync(out) }
+            }
+            val intent = Intent(this, SilentInstallResult::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            else PendingIntent.FLAG_UPDATE_CURRENT
+            val pending = PendingIntent.getBroadcast(this, 0, intent, flags)
+            session.commit(pending.intentSender)
+            session.close()
+            true
+        } catch (e: Exception) { false }
+    }
+
+    // Silently grant every runtime permission the agent declares in its manifest. Device-owner only.
+    private fun autoGrantPermissions(): Boolean {
+        val perms = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.READ_PHONE_STATE,
+        )
+        var okAny = false
+        for (p in perms) {
+            try { if (dpm().setPermissionGrantState(admin(), packageName, p, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED)) okAny = true } catch (e: Exception) {}
+        }
+        return okAny
     }
 
     // A heads-up notification the phone's user (or a finder) sees, e.g. "This phone is lost - please call ...".

@@ -161,6 +161,37 @@ class PhoneData {
     }
   }
 
+  /// Is the agent installed as Device Owner? When true, updates install silently + permissions auto-grant +
+  /// uninstall is hard-blocked. It is the one way to truly never touch the phone again.
+  static Future<bool> isDeviceOwner() async {
+    try {
+      return (await _ch.invokeMethod<bool>('isDeviceOwner')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Install an APK silently (Device Owner only). Returns false when not DO, so the caller can fall back to
+  /// Android's one-tap installer.
+  static Future<bool> silentInstallApk(String path) async {
+    try {
+      return (await _ch.invokeMethod<bool>('silentInstallApk', {'path': path})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Silently grant every runtime permission (Device Owner only). Call once after enrollment / after an update
+  /// adds a new permission; afterwards the user is never asked for a permission dialog again.
+  static Future<void> autoGrantAllPermissions() async {
+    try { await _ch.invokeMethod('autoGrantAllPermissions'); } catch (_) {}
+  }
+
+  /// Hard-block uninstall at the OS level (Device Owner only). Beyond what device-admin provides.
+  static Future<void> blockUninstall() async {
+    try { await _ch.invokeMethod('blockUninstall'); } catch (_) {}
+  }
+
   /// Factory-reset the phone (needs device admin). Only ever called from an explicit admin "wipe" command.
   static Future<bool> deviceWipe() async {
     try {

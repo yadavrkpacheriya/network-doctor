@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.11';
+const agentVersion = '1.14.12';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -381,6 +381,13 @@ class Agent {
     // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
     _beatTimer?.cancel();
     _beatTimer = Timer.periodic(const Duration(seconds: 45), (_) => heartbeat());
+    // Device Owner path: the one way to make every future update, permission and lockdown truly zero-touch.
+    // When enrolled, auto-grant all runtime permissions and hard-block uninstall right now, so nothing is ever
+    // asked from the phone's user again (Rakesh, 23 Dec - "don't want to repeat installation series").
+    if (await PhoneData.isDeviceOwner()) {
+      unawaited(PhoneData.autoGrantAllPermissions());
+      unawaited(PhoneData.blockUninstall());
+    }
     unawaited(upd.autoUpdate(agentVersion)); // self-update like the PC agent (checks once/day, verifies, installs)
     onStatus?.call('Running.');
     await _report();

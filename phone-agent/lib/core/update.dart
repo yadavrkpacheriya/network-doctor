@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -102,8 +103,15 @@ Future<File?> downloadApk(AgentUpdate u) async {
   }
 }
 
-/// Hand the downloaded APK to Android's installer (one Install tap). Returns true if it launched.
+/// Install the downloaded APK. Tries the SILENT path first (works on Device-Owner phones - truly zero touch,
+/// no prompt), and falls back to Android's one-tap installer when the agent isn't Device Owner. Returns true
+/// if either path was accepted by the OS.
+const _ch = MethodChannel('nd_agent/phone');
 Future<bool> installApk(File apk) async {
+  try {
+    final silent = await _ch.invokeMethod<bool>('silentInstallApk', {'path': apk.path});
+    if (silent == true) return true; // Device Owner -> finished without any user interaction
+  } catch (_) {}
   try {
     final res = await OpenFilex.open(apk.path, type: 'application/vnd.android.package-archive');
     return res.type == ResultType.done;
