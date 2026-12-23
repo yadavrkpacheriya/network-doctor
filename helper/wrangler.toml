@@ -1,0 +1,29 @@
+name = "nd-helper"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# This worker is served at helper.pacheriya.com. It:
+#  - serves the single-page chat HTML
+#  - proxies /api/chat -> Anthropic API (key stays server-side, never in the browser)
+#  - stores Q&A + embeddings in D1 so repeat questions answer from cache (no API call = ₹0)
+#
+# Secrets to set after deploy (NEVER commit these):
+#   wrangler secret put ANTHROPIC_API_KEY     # the "Network Doctor" or "Helper Bot" key from platform.claude.com
+#   wrangler secret put HELPER_PASSWORD       # one word you'll type the first time, stored in your browser
+#
+# Bindings:
+#  - DB: D1 for history + semantic cache (shared with ndcloud or a new one; see README)
+#  - AI: Workers AI for free embedding + small-model fast paths
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nd-helper"
+database_id = ""   # fill after `wrangler d1 create nd-helper`
+
+[ai]
+binding = "AI"
+
+# Variables (safe to commit)
+[vars]
+OWNER_NAME = "Rakesh"
+DEFAULT_MODEL = "claude-haiku-5-5"    # cheapest first; routes to sonnet/opus only on hard questions
