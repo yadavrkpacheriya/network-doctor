@@ -284,6 +284,16 @@ async function getState(env) {
       fix_time: data.fix_time || "",
       agent: data.agent || "",
       perms: (data.perms && typeof data.perms === "object") ? data.perms : {},
+      // Last 5 cmd outcomes the agent on this device acknowledged, newest first. Lets the admin show
+      // "Lock sent → ok (2 min ago)" or "Ring sent → failed: Device Admin not granted" instead of leaving
+      // the user guessing whether a tap actually did anything (Rakesh, 23 Dec audit).
+      recent_cmd_results: await (async () => {
+        try {
+          const r = await env.DB.prepare(
+            "SELECT cmd,result,reason,at FROM cmd_results WHERE device=? ORDER BY id DESC LIMIT 5").bind(dev).all();
+          return r.results || [];
+        } catch (_) { return []; }
+      })(),
       apps: Array.isArray(usage.apps) ? usage.apps : [],
       calls: (conn.summary && typeof conn.summary === "object") ? conn.summary : {},
       calls_detail: Array.isArray(conn.calls) ? conn.calls : [],

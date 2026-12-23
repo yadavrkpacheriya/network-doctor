@@ -21,6 +21,16 @@ class PhoneData {
   }
 
   /// Has the user granted "usage access" in Settings? App-usage time needs it; without it the list is empty.
+  /// True when SYSTEM_ALERT_WINDOW ("Display over other apps") is granted. Used by the admin's missing-perms
+  /// panel and by the permissions wizard. Fails closed (false) so a flaky native read never reports a false grant.
+  static Future<bool> hasOverlay() async {
+    try {
+      return (await _ch.invokeMethod<bool>('hasOverlay')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> hasUsageAccess() async {
     try {
       return (await _ch.invokeMethod<bool>('hasUsageAccess')) ?? false;

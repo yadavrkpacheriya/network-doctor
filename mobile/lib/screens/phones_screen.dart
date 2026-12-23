@@ -358,6 +358,40 @@ class _PhonesScreenState extends State<PhonesScreen> {
               ]),
             ),
           ],
+          // Last few remote-command outcomes - the loop closed from the agent, not the queue ack. So "Lock
+          // sent" actually says afterwards "Lock → failed: Device Admin not granted" or "Lock → ok (12s)",
+          // instead of the admin never finding out whether the tap did anything (Rakesh, 23 Dec audit).
+          () {
+            final rc = (p['recent_cmd_results'] as List?) ?? const [];
+            if (rc.isEmpty) return const SizedBox.shrink();
+            String ago(num at) {
+              final m = ((DateTime.now().millisecondsSinceEpoch - at.toInt()) / 60000).round();
+              if (m < 1) return 'now';
+              if (m < 60) return '${m}m ago';
+              if (m < 60 * 24) return '${(m / 60).round()}h ago';
+              return '${(m / 1440).round()}d ago';
+            }
+            return Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(spacing: 4, runSpacing: 4, children: [
+                for (final r in rc.take(5))
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: (r is Map && r['result'] == 'ok') ? Colors.green.shade50 : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '${(r as Map)['cmd']} → ${r['result']}${r['reason']?.toString().isNotEmpty == true ? ": ${r['reason']}" : ''} · ${ago((r['at'] as num?) ?? 0)}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: r['result'] == 'ok' ? Colors.green.shade800 : Colors.red.shade800,
+                      ),
+                    ),
+                  ),
+              ]),
+            );
+          }(),
           if ((p['lat'] is num) && (p['lon'] is num)) _mapForPhone(p),
           // remote actions
           Wrap(spacing: 6, children: [
