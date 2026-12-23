@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.9';
+const agentVersion = '1.14.10';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -675,6 +675,10 @@ class Agent {
         contentType: 'text/csv',
       ));
     }
+    // Persist the just-added reports BEFORE flushing. flush() begins with store.load(), which reloads the outbox
+    // from disk - so without this save the reports added above were wiped out before a single one was ever sent.
+    // This is why the cloud always showed zero across every version (Rakesh, 22-23 Dec). (THE core bug.)
+    await store.save();
     await flush();
   }
 
