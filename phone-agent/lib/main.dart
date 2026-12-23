@@ -12,7 +12,9 @@ import 'package:flutter/material.dart';
 
 import 'core/agent.dart';
 import 'core/parental.dart';
+import 'core/phone_data.dart';
 import 'core/update.dart' as upd;
+import 'screens/permissions.dart';
 
 void main() => runApp(const AgentApp());
 
@@ -36,7 +38,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   AgentSettings? _s;
   Agent? _agent;
   String _status = 'Loading...';
-  bool _appUnlocked = false; // the parent has entered the PIN this session (whole-app lock)
+  bool _appUnlocked = false;
+  bool _showPerms = false; // first-launch wizard; also shown whenever a critical permission is missing // the parent has entered the PIN this session (whole-app lock)
 
   @override
   void initState() {
@@ -92,9 +95,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final s = _s;
     if (a == null || s == null) return;
     unawaited(upd.autoUpdate(agentVersion)); // self-update regardless of permission state
-    // Always start - even if "paired" looks incomplete. The office address is baked in, so the agent can report;
-    // if the key is wrong/empty the send now shows a clear reason on screen instead of the app sitting silent
-    // (Rakesh, 22 Dec: "still no data... even after 10 updates" - it must never be invisible).
+    // First-launch gate: if any critical permission is missing (location/battery/notifications/admin, plus
+    // OEM auto-start on Realme/Oppo/Xiaomi/Vivo), show the Permissions wizard before anything else, so the
+    // user grants everything from one page instead of hunting through Settings (Rakesh, 23 Dec).
+    if (await _needsPermissions()) {
+      if (mounted) setState(() => _showPerms = true);
+      return; // agent waits until the user finishes the wizard
+    }
     await a.start(); // requests "Allow all the time" location + starts the foreground service
     if (a.needsBattery) await a.enableBatterySaverExempt(); // then the battery-optimisation exemption
     unawaited(a.currentFix()); // force a report on open, so opening the app always sends at least once
@@ -342,10 +349,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  // A critical permission is missing → show the one-page wizard.
+  Future<bool> _needsPermissions() async {
+    try {
+      // Battery: any Realme/Oppo/Xiaomi needs this + OEM toggles
+      if (!(await PhoneData.ignoringBattery())) return true;
+    } catch (_) {}
+    try {
+      // Device admin: needed for Lock/Wipe
+      if (!(await PhoneData.adminActive())) return true;
+    } catch (_) {}
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = _s;
     if (s == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_showPerms) {
+      return PermissionsPage(onDone: () async {
+        setState(() => _showPerms = false);
+        // Resume the normal start path once the wizard says Done.
+        if (_agent != null) {
+          await _agent!.start();
+          if (_agent!.needsBattery) await _agent!.enableBatterySaverExempt();
+          unawaited(_agent!.currentFix());
+        }
+      });
+    }
     // Whole-app PIN lock: once the parent sets a PIN, the child cannot open the agent to change the office
     // address, stop reporting, or touch the controls (Rakesh, 20 Dec). Monitoring keeps running in the
     // background regardless - this only locks the screen.
@@ -360,10 +391,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (v == 'details') _edit();
               if (v == 'controls') _openLocalControls();
               if (v == 'check') _checkNow();
+              if (v == 'perms') setState(() => _showPerms = true);
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'check', child: Text('Check location now')),
               PopupMenuItem(value: 'controls', child: Text('Controls on this phone')),
+              PopupMenuItem(value: 'perms', child: Text('Set up permissions')),
               PopupMenuItem(value: 'details', child: Text('Office details')),
             ],
           ),

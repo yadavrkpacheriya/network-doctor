@@ -1,7 +1,7 @@
 name: nd_agent
 description: Network Doctor Agent - the app a company phone runs so the office knows where it is.
 publish_to: "none"
-version: 1.14.13+28
+version: 1.14.14+29
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -19,6 +19,9 @@ dependencies:
   crypto: ^3.0.3
   open_filex: ^5.0.0
   path_provider: ^2.1.5
+  # Standard runtime permissions (location, notifications, call-log, SMS, phone-state) all in one package.
+  # Special OS-wide permissions (usage access, battery, overlay, OEM auto-start) are deep-linked natively.
+  permission_handler: ^11.3.1
 
 dev_dependencies:
   flutter_test:

@@ -125,6 +125,27 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         result.success(true)
                     }
+                    "openOverlaySettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (e: Exception) { openAppSettings() }
+                        result.success(true)
+                    }
+                    "hasOverlay" -> result.success(Settings.canDrawOverlays(this))
+                    "openAppSettings" -> { openAppSettings(); result.success(true) }
+                    "openOemAutoStart" -> result.success(openOemAutoStart())
+                    "openOemBattery" -> result.success(openOemBattery())
+                    "openNotificationSettings" -> {
+                        try {
+                            val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(i)
+                        } catch (e: Exception) { openAppSettings() }
+                        result.success(true)
+                    }
+                    "oem" -> result.success(oem())
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -293,6 +314,88 @@ class MainActivity : FlutterActivity() {
             }
         } catch (e: Exception) {}
         return out
+    }
+
+    // OEM brand - decides which of the kill-switch shortcuts below we can try to deep-link to. Returns a short
+    // lowercase token Dart can switch on.
+    private fun oem(): String {
+        val m = (Build.MANUFACTURER ?: "").lowercase()
+        return when {
+            m.contains("realme") -> "realme"
+            m.contains("oppo") -> "oppo"
+            m.contains("xiaomi") || m.contains("redmi") || m.contains("poco") -> "xiaomi"
+            m.contains("vivo") -> "vivo"
+            m.contains("oneplus") -> "oneplus"
+            m.contains("samsung") -> "samsung"
+            m.contains("huawei") || m.contains("honor") -> "huawei"
+            else -> "other"
+        }
+    }
+
+    // Open the app's system Settings page as a universal fallback (every Android has this).
+    private fun openAppSettings() {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    // Try to open the OEM's "auto-start / startup manager" screen directly. These intents are UNDOCUMENTED and
+    // change across OEM versions - every try is wrapped and we fall back to the app's standard Settings page
+    // so the user can still find the toggle themselves.
+    private fun openOemAutoStart(): Boolean {
+        val candidates = when (oem()) {
+            "realme", "oppo" -> listOf(
+                ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+                ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")
+            )
+            "xiaomi" -> listOf(
+                ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+            )
+            "vivo" -> listOf(
+                ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+                ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
+            )
+            "huawei" -> listOf(
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity")
+            )
+            "oneplus" -> listOf(
+                ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")
+            )
+            else -> emptyList()
+        }
+        for (c in candidates) {
+            try {
+                startActivity(Intent().setComponent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (e: Exception) {}
+        }
+        openAppSettings(); return false
+    }
+
+    // Open OEM battery-manager screens directly. Same best-effort logic as openOemAutoStart.
+    private fun openOemBattery(): Boolean {
+        val candidates = when (oem()) {
+            "realme", "oppo" -> listOf(
+                ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity"),
+                ComponentName("com.coloros.safecenter", "com.coloros.privacypermissionsentry.PermissionTopActivity")
+            )
+            "xiaomi" -> listOf(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
+            else -> emptyList()
+        }
+        for (c in candidates) {
+            try {
+                startActivity(Intent().setComponent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return true
+            } catch (e: Exception) {}
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return true
+        } catch (e: Exception) { openAppSettings(); return false }
     }
 
     // A heads-up notification the phone's user (or a finder) sees, e.g. "This phone is lost - please call ...".
