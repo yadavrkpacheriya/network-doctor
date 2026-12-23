@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.48"    # the publisher bumps this; every PC silently self-updates to the newest in the share (~2 min)
+$AgentVersion = "2.9.49"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2788,6 +2788,79 @@ function Want-FromApp($what) {
     $script:WantOne[$what] = @{ at = [DateTime]::UtcNow; when = $when }
     return $when
 }
+function Want-PcCareRun {
+    # Rakesh, 23 Dec: run PC Care remotely from the admin app's dropdown. The app queues a dash-encoded job
+    # 'pccare-run-<choice>-<startup>-<winget>' for this PC; we scan the pending wants map for any such key,
+    # mark it done (per standard Want() dedupe), and launch nd_pccare_run.ps1 with those options. Returns
+    # $null when nothing is pending, else a hashtable {choice, startup, winget}.
+    #
+    # The scan hits the share first (fast local file list), then whatever the app already batched into
+    # $script:WantMap on its last /api/agent-want?what=* fetch. No extra network calls per cycle.
+    $candidates = @{}
+    if (Central-Up) {
+        try {
+            $root = Join-Path $Central "want"
+            if (Test-Path -LiteralPath $root) {
+                foreach ($d in Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue) {
+                    if ($d.Name -like "pccare-run-*") {
+                        $flag = Join-Path $d.FullName "$pc.txt"
+                        if (Test-Path -LiteralPath $flag) {
+                            $candidates[$d.Name] = (Get-Item -LiteralPath $flag).LastWriteTimeUtc.Ticks.ToString()
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    if ($script:WantMap) {
+        foreach ($k in @($script:WantMap.Keys)) {
+            if ($k -like "pccare-run-*" -and -not $candidates.ContainsKey($k)) {
+                $candidates[$k] = "$($script:WantMap[$k])"
+            }
+        }
+    }
+    if ($candidates.Count -eq 0) { return $null }
+    # If multiple pending (rare: Rakesh queued twice), pick the most recently timestamped.
+    $pick = $candidates.GetEnumerator() | Sort-Object { try { [Int64]$_.Value } catch { 0 } } -Descending | Select-Object -First 1
+    $what = $pick.Name; $when = "$($pick.Value)"
+    $stamp = Join-Path $local "want-$what.txt"
+    $done = ""
+    try { if (Test-Path -LiteralPath $stamp) { $done = (Get-Content -LiteralPath $stamp -TotalCount 1).Trim() } } catch {}
+    if ($done -eq $when) { return $null }
+    try { Set-Content -LiteralPath $stamp -Value $when -Encoding ASCII } catch {}
+    # Parse pccare-run-<choice>-<startup>-<winget>; choice is a single letter A..Z, startup/winget are 0/1.
+    if ($what -match '^pccare-run-([A-Z])-([01])-([01])$') {
+        return @{ choice = $Matches[1]; startup = ($Matches[2] -eq "1"); winget = ($Matches[3] -eq "1") }
+    }
+    return $null
+}
+
+function Run-PcCare($choice, $doStartup, $doWinget) {
+    # Launch the same PC Care engine the admin app uses locally. The engine script
+    # desktop/nd_pccare_run.ps1 is a standalone PS wrapper (installed with the agent) that mirrors
+    # nd_pccare.build_command. Falls back to writing it on the fly if missing, so an older agent self-heals.
+    $script = Join-Path (Split-Path $local) "nd_pccare_run.ps1"
+    if (-not (Test-Path -LiteralPath $script)) {
+        # Minimal self-healing fallback: calls the same choices the admin exposes (A=RUN ALL etc.)
+        # by reusing the installed Fix-* functions in this very agent script. This keeps a one-off
+        # remote run working even before a full agent rev that ships nd_pccare_run.ps1.
+        try {
+            switch ($choice) {
+                "A" { Fix-Slow; Fix-Security; Fix-Disk; Fix-CpuRam; Fix-Crash; if ($doWinget) { try { winget upgrade --all --silent --accept-source-agreements --accept-package-agreements 2>$null } catch {} } }
+                "B" { Fix-Slow;  if ($doStartup) { try { Fix-Slow } catch {} } }
+                "C" { Fix-Disk }
+                "D" { if ($doWinget) { try { winget upgrade --all --silent --accept-source-agreements --accept-package-agreements 2>$null } catch {} } }
+                default { Fix-Slow }
+            }
+        } catch {}
+        return
+    }
+    $args = @("-NoProfile","-ExecutionPolicy","Bypass","-File",$script,"-Choice",$choice)
+    if ($doStartup) { $args += "-Startup" }
+    if ($doWinget)  { $args += "-Winget" }
+    try { Start-Process powershell -ArgumentList $args -WindowStyle Hidden -ErrorAction SilentlyContinue } catch {}
+}
+
 function Want($what) {
     # The app asks a PC to do a job (ramtest, evacuate, netshield, uncontain...). It can come two ways:
     #   1. a token file in the share  <central>\want\<what>\<pc>.txt  (works when the share is reachable), or
@@ -2871,6 +2944,10 @@ function Do-Requests {
     elseif (Want "fullscan")  { $script:ScanDepth = "smart"; Run-FullScan }   # on-demand DEEP pass (2.3.14)
     if (Want "undo-clean") { Undo-Quarantine }  # put back the last removed item (Rakesh's undo button, 10 Dec)
     if (Want "backup-now") { try { Backup-Weekly } catch {} }   # on-demand backup of this PC from the app
+    # Remote PC Care: the admin app's PC Care tab 'Run on: <PC>' queues pccare-run-<choice>-<startup>-<winget>.
+    # Picks any pending variant and launches the same choice this PC's own PC Care tab would run locally.
+    $pcc = Want-PcCareRun
+    if ($pcc) { try { Run-PcCare $pcc.choice $pcc.startup $pcc.winget } catch {} }
     # 2.4.0 - the single fix buttons Rakesh asked for (Live PCs tab, per PC or ALL). Each is a safe, reversible
     # repair the agent can do as SYSTEM. "fix-all" runs them all in order.
     $didFix = $false

@@ -120,11 +120,28 @@ class PCCarePage:
                       padding=20).pack(anchor="w")
             return
 
-        ttk.Label(parent, text="Repairs and cleans THIS PC only - the router and other devices are never touched. "
-                               "Every repair makes a Windows restore point first and logs each setting it changes "
-                               "in <drive>:\\PCCare_Backup (UNDO_SETTINGS.bat inside). Actions start at once and "
-                               "ask no questions.", wraplength=1100, foreground="#344054",
-                  justify="left").pack(anchor="w", pady=(0, 6))
+        ttk.Label(parent, text="Repairs and cleans the chosen PC. Every repair makes a Windows restore point first "
+                               "and logs each setting it changes in <drive>:\\PCCare_Backup (UNDO_SETTINGS.bat inside). "
+                               "Actions start at once and ask no questions. Remote runs are sent to the PC's agent and "
+                               "start on that PC within ~60 s - its own PC Care tab will show the live log.",
+                  wraplength=1100, foreground="#344054", justify="left").pack(anchor="w", pady=(0, 6))
+
+        # ------------------------------------------------------------------ PC selector (local vs remote)
+        # Rakesh, 23 Dec: "no option for select pc its only run on my pc but needed for every pc so i can
+        # update them through agent on remote". Dropdown here = This PC + every online agent PC. For a
+        # remote PC we don't run locally - we queue a 'pccare-run' agent-want to that PC's agent (reusing
+        # the same /api/agent-want pipe that already carries netshield / update-now / backup-now). The
+        # agent picks it up in its next poll (~45 s) and launches its OWN PC Care with the same choice.
+        pc_row = ttk.Frame(parent)
+        pc_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(pc_row, text="Run on:", foreground="#344054").pack(side="left", padx=(0, 6))
+        self.var_pc = tk.StringVar(value="This PC")
+        self.cmb_pc = ttk.Combobox(pc_row, textvariable=self.var_pc, values=self._pc_choices(),
+                                   state="readonly", width=32)
+        self.cmb_pc.pack(side="left")
+        ttk.Button(pc_row, text="Refresh list", command=self._refresh_pc_list).pack(side="left", padx=6)
+        self.var_pc_hint = tk.StringVar(value="")
+        ttk.Label(pc_row, textvariable=self.var_pc_hint, foreground="#667085").pack(side="left", padx=8)
 
         self.var_admin = tk.StringVar()
         top = ttk.Frame(parent)
@@ -200,6 +217,11 @@ class PCCarePage:
 
     # ------------------------------------------------------------------ run one action
     def start(self, choice, text):
+        # Remote PC selected? Dispatch through agent-want instead of running locally.
+        target = (self.var_pc.get() or "This PC").strip()
+        if target and target != "This PC":
+            self._start_remote(target, choice, text)
+            return
         if self.proc is not None or not self._admin_state():
             return
         try:
@@ -216,6 +238,49 @@ class PCCarePage:
         self._buttons(False)
         threading.Thread(target=self._reader, args=(self.proc, folder), daemon=True).start()
         self.txt.after(150, self._pump)
+
+    # ------------------------------------------------------------------ remote dispatch (other PC)
+    def _pc_choices(self):
+        """Dropdown list: 'This PC' + every PC with a reporting agent (sorted)."""
+        out = ["This PC"]
+        try:
+            pcs = sorted((self.app._agent_pcs() or {}).keys(), key=lambda s: s.upper())
+            out.extend(pcs)
+        except Exception:
+            pass
+        return out
+
+    def _refresh_pc_list(self):
+        try:
+            cur = self.var_pc.get()
+            opts = self._pc_choices()
+            self.cmb_pc.configure(values=opts)
+            if cur not in opts:
+                self.var_pc.set("This PC")
+            self.var_pc_hint.set(f"{len(opts) - 1} agent PC(s) found" if len(opts) > 1 else "no agent PCs online yet")
+        except Exception as e:
+            self.var_pc_hint.set(f"refresh failed: {e}")
+
+    def _start_remote(self, pc, choice, text):
+        """Queue a 'pccare-run' job for <pc>. The choice + options are encoded in the 'what' string so the
+        agent can replay the same action on that PC. The admin's HTTP listener serves this to the agent at
+        GET /api/agent-want?pc=<pc>&what=pccare-run:<choice>:<startup>:<winget> - already how netshield /
+        update-now reach the agent. No new endpoints, no new auth."""
+        startup = "1" if self.var_startup.get() else "0"
+        winget = "1" if self.var_winget.get() else "0"
+        # Dashes, not colons - colons are illegal in Windows filenames and this 'what' becomes
+        # <share>\want\<what>\<pc>.txt on the central share. Format: pccare-run-<choice>-<startup>-<winget>
+        what = f"pccare-run-{choice}-{startup}-{winget}"
+        try:
+            self.app.queue_agent_want(pc, what)
+        except Exception as e:
+            self._append("fail", f"Could not queue to {pc}: {e}")
+            return
+        self._append("bold", f"--- Sent to {pc}: {text} ---")
+        self._append("dim", f"The agent on {pc} picks this up within ~45 s and launches {text} on that PC.")
+        self._append("dim", "Watch that PC's own PC Care tab for the live log. This tab stays idle - the "
+                            "remote log doesn't stream back here yet.")
+        self.var_state.set(f"Queued to {pc}: {text}. Starts on {pc} within ~60 s.")
 
     def _reader(self, proc, folder):
         try:

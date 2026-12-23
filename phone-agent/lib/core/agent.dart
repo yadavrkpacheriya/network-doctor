@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.17';
+const agentVersion = '1.14.18';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -357,8 +357,11 @@ class Agent {
     // retrying + prompting; location simply fills in once permission is allowed.
     if (await hasPermission()) {
       // distanceFilter does the first, cheapest filter in the OS itself; worthSending() does the rest.
+      // accuracy: HIGH (GPS, not cell-tower fallback). Medium was returning fixes ~10 km off real location
+      // on the home phone (Thali vs actual) because it accepted network-provider fixes. High forces GPS;
+      // if GPS has no fix yet, the stream simply waits rather than sending junk cell-tower coordinates.
       final opts = AndroidSettings(
-        accuracy: LocationAccuracy.medium,
+        accuracy: LocationAccuracy.high,
         distanceFilter: 100,
         intervalDuration: const Duration(minutes: 2),
         foregroundNotificationConfig: const ForegroundNotificationConfig(

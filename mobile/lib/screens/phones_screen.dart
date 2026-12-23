@@ -562,6 +562,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
   Widget _mapForPhone(Map<String, dynamic> p) {
     final lat = (p['lat'] as num).toDouble();
     final lon = (p['lon'] as num).toDouble();
+    final acc = (p['accuracy_m'] is num) ? (p['accuracy_m'] as num).toDouble() : 0.0;
     final here = LatLng(lat, lon);
     final trail = <LatLng>[
       for (final x in _trailPoints(p)) LatLng((x['lat'] as num).toDouble(), (x['lon'] as num).toDouble()),
@@ -595,6 +596,20 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
+                // accuracy halo: a circle of radius = reported accuracy_m, so a 10 km "Thali" fix shows a
+                // huge ring and Rakesh can see at a glance that the fix is a cell-tower approximation,
+                // not real GPS. A tight GPS fix (~10-30m) gives a barely-visible dot.
+                if (acc > 0)
+                  CircleLayer(circles: [
+                    CircleMarker(
+                      point: here,
+                      radius: acc,
+                      useRadiusInMeter: true,
+                      color: Colors.red.withOpacity(0.12),
+                      borderColor: Colors.red.withOpacity(0.5),
+                      borderStrokeWidth: 1,
+                    ),
+                  ]),
                 MarkerLayer(markers: [
                   Marker(point: here, width: 36, height: 36, child: const Icon(Icons.location_on, color: Colors.red, size: 36))
                 ]),
@@ -611,8 +626,21 @@ class _PhonesScreenState extends State<PhonesScreen> {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (place.isNotEmpty) Text(place, style: const TextStyle(fontSize: 13)),
-                Text('${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}',
-                    style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                Row(children: [
+                  Text('${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}',
+                      style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                  if (acc > 0) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      acc >= 500 ? '±${(acc / 1000).toStringAsFixed(1)} km (cell-tower)' : '±${acc.toStringAsFixed(0)} m',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: acc >= 500 ? Colors.red.shade700 : Colors.green.shade700,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ]),
               ]),
             ),
             TextButton.icon(
