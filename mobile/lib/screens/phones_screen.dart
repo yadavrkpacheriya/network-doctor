@@ -289,6 +289,16 @@ class _PhonesScreenState extends State<PhonesScreen> {
     final battery = (p['battery'] is num) ? (p['battery'] as num).toInt() : -1;
     final apps = (p['apps'] as List?) ?? const [];
     final calls = (p['calls'] as Map?) ?? const {};
+    final perms = (p['perms'] as Map?) ?? const {};
+    // Which data streams on this card are empty BECAUSE of a missing permission?
+    // (Rakesh, 23 Dec: "location history call and message data app usage etc still not available").
+    // If both the permission is denied AND the stream is empty, we tell him in one line instead of
+    // leaving a blank section he has to diagnose himself.
+    final missing = <String>[];
+    if (perms['usage_access'] == false && apps.isEmpty) missing.add('App usage (Settings → Special access → Usage access)');
+    if (perms['call_log'] == false && (p['calls_detail'] as List?)?.isEmpty != false) missing.add('Call log (Permissions → Phone)');
+    if (perms['sms'] == false && (p['sms_detail'] as List?)?.isEmpty != false) missing.add('SMS (Permissions → SMS)');
+    if (perms['location'] == false) missing.add('Location (Allow all the time)');
     final owner = [p['owner'], p['dept']].where((x) => '$x'.isNotEmpty).join(' · ');
     final appList = [for (final a in apps) Map<String, dynamic>.from(a as Map)]
       ..sort((a, b) => ((b['seconds'] ?? 0) as num).compareTo((a['seconds'] ?? 0) as num));
@@ -315,6 +325,39 @@ class _PhonesScreenState extends State<PhonesScreen> {
           const SizedBox(height: 6),
           Text(site.isEmpty ? 'Away from every saved site' : 'At $site',
               style: TextStyle(color: site.isEmpty ? Colors.orange.shade800 : Colors.green.shade800)),
+          if (missing.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.orange.shade200),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(Icons.warning_amber, size: 14, color: Colors.orange.shade800),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text('These sections are empty because these permissions aren\'t granted on the phone:',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.orange.shade900)),
+                  ),
+                ]),
+                const SizedBox(height: 2),
+                for (final m in missing)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 18, top: 1),
+                    child: Text('• $m', style: TextStyle(fontSize: 11, color: Colors.orange.shade900)),
+                  ),
+                const SizedBox(height: 2),
+                Padding(
+                  padding: const EdgeInsets.only(left: 18),
+                  child: Text('Open the agent on that phone → Controls → Permissions to grant all at once.',
+                      style: TextStyle(fontSize: 10, color: Colors.orange.shade700, fontStyle: FontStyle.italic)),
+                ),
+              ]),
+            ),
+          ],
           if ((p['lat'] is num) && (p['lon'] is num)) _mapForPhone(p),
           // remote actions
           Wrap(spacing: 6, children: [

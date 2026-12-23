@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'geo.dart';
@@ -17,7 +18,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.18';
+const agentVersion = '1.14.19';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -267,7 +268,45 @@ class Agent {
   int _totalTodaySec = 0;
   Fix? _last;
   final List<Fix> _today = [];
+  bool _trailLoaded = false;
   void Function(String)? onStatus;
+
+  /// Persist _today to SharedPreferences so the admin's trail survives agent restart (Realme kills us often -
+  /// without this the "location history" line on the map was really "since last 30 min" and looked empty).
+  /// Keeps at most 500 points, drops anything older than 24h. Tiny enough to re-encode on every new fix.
+  Future<void> _loadTrail() async {
+    if (_trailLoaded) return;
+    _trailLoaded = true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('today_trail');
+      if (raw == null || raw.isEmpty) return;
+      final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: 24));
+      for (final item in (jsonDecode(raw) as List)) {
+        final m = item as Map<String, dynamic>;
+        final at = DateTime.tryParse('${m['at']}')?.toUtc();
+        if (at == null || at.isBefore(cutoff)) continue;
+        _today.add(Fix(at, (m['lat'] as num).toDouble(), (m['lon'] as num).toDouble(),
+            accuracyM: (m['acc'] as num?)?.toDouble() ?? 0.0,
+            battery: (m['bat'] as num?)?.toInt() ?? -1,
+            site: '${m['site'] ?? ''}'));
+      }
+    } catch (_) {}
+  }
+  Future<void> _saveTrail() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: 24));
+      final keep = _today.where((f) => f.at.toUtc().isAfter(cutoff)).toList();
+      if (keep.length > 500) keep.removeRange(0, keep.length - 500);
+      final body = jsonEncode([
+        for (final f in keep)
+          {'lat': f.lat, 'lon': f.lon, 'at': f.at.toUtc().toIso8601String(),
+           'acc': f.accuracyM, 'bat': f.battery, 'site': f.site}
+      ]);
+      await p.setString('today_trail', body);
+    } catch (_) {}
+  }
 
   Policy get policy => _policy;
 
@@ -405,6 +444,9 @@ class Agent {
       unawaited(PhoneData.blockUninstall());
     }
     unawaited(upd.autoUpdate(agentVersion)); // self-update like the PC agent (checks once/day, verifies, installs)
+    // Restore yesterday's trail BEFORE the first report, so the admin map shows continuous history even
+    // when the agent was just restarted by an OEM power kill.
+    await _loadTrail();
     onStatus?.call('Running.');
     await _report();
     await collectUsage();
@@ -493,7 +535,7 @@ class Agent {
             break;
           case 'locate':
             final f = await currentFix();
-            if (f != null) { _last = f; _today.add(f); await _report(); }
+            if (f != null) { _last = f; _today.add(f); unawaited(_saveTrail()); await _report(); }
             else { result = 'failed'; reason = 'No location fix - is location set to "Allow all the time"?'; }
             break;
           case 'lock':
@@ -669,6 +711,7 @@ class Agent {
     if (!worthSending(_last, fix)) return;
     _last = fix;
     _today.add(fix);
+    unawaited(_saveTrail());
     await _report();
   }
 
@@ -683,6 +726,18 @@ class Agent {
   /// Build the current reports, then try to empty the outbox.
   Future<void> _report() async {
     final dev = settings.deviceId;
+    // Snapshot every permission the admin UI cares about. Each call is a cheap native query;
+    // failures are swallowed to false so a flaky OEM reading can never block the report.
+    final perms = <String, bool>{};
+    try { perms['location'] = await hasPermission(); } catch (_) {}
+    try { perms['usage_access'] = await PhoneData.hasUsageAccess(); } catch (_) {}
+    try { perms['call_log'] = await ph.Permission.phone.isGranted; } catch (_) {}
+    try { perms['sms'] = await ph.Permission.sms.isGranted; } catch (_) {}
+    try { perms['device_admin'] = await PhoneData.adminActive(); } catch (_) {}
+    try { perms['battery_unrestricted'] = await PhoneData.ignoringBattery(); } catch (_) {}
+    try { perms['overlay'] = await PhoneData.hasOverlay(); } catch (_) {}
+    try { perms['notifications'] = await ph.Permission.notification.isGranted; } catch (_) {}
+    try { perms['device_owner'] = await PhoneData.isDeviceOwner(); } catch (_) {}
     store.box.addLatest(Pending(
       reportFileName('pc', dev),
       jsonEncode(deviceReport(
@@ -694,6 +749,7 @@ class Agent {
         site: _last?.site ?? '',
         lastFix: _last,
         trail: _today,
+        perms: perms,
       )),
     ));
     if (_today.isNotEmpty) {
@@ -748,6 +804,7 @@ class Agent {
             accuracyM: pos.accuracy, battery: await _safeBattery(), site: site?.name ?? '');
         _last = fix;
         _today.add(fix);
+        unawaited(_saveTrail());
       } catch (_) {}
     }
     // ALWAYS attempt a report on open / "Check now", even with no fresh location fix. Before, a missing

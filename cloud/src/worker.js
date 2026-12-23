@@ -283,6 +283,7 @@ async function getState(env) {
       last_seen: data.time || "",
       fix_time: data.fix_time || "",
       agent: data.agent || "",
+      perms: (data.perms && typeof data.perms === "object") ? data.perms : {},
       apps: Array.isArray(usage.apps) ? usage.apps : [],
       calls: (conn.summary && typeof conn.summary === "object") ? conn.summary : {},
       calls_detail: Array.isArray(conn.calls) ? conn.calls : [],

@@ -43,6 +43,11 @@ Map<String, dynamic> deviceReport({
   Fix? lastFix,
   String site = '',
   List<Fix> trail = const [],
+  // Rakesh, 23 Dec: when call-log / SMS / app-usage are empty on the admin app it isn't a bug - the
+  // special permissions they need were simply never granted on the phone. perms={} tells the admin
+  // which runtime grant is missing so the UI can show "Call log needs READ_CALL_LOG - open the
+  // permissions wizard in the agent to grant" instead of just a blank section.
+  Map<String, bool> perms = const {},
   DateTime? now,
 }) {
   final t = (now ?? DateTime.now()).toUtc();
@@ -70,6 +75,7 @@ Map<String, dynamic> deviceReport({
         for (final f in recent)
           {'lat': f.lat, 'lon': f.lon, 'at': f.at.toUtc().toIso8601String(), 'site': f.site}
       ],
+    if (perms.isNotEmpty) 'perms': perms,
   };
 }
 
