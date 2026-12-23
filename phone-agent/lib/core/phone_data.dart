@@ -238,6 +238,13 @@ class PhoneData {
     }
   }
 
+  /// Ask Android to show the runtime-permission dialog for every permission the agent declares (location,
+  /// notifications, phone state, CALL LOG, SMS). One system dialog cascade - no Settings hunting. Returns
+  /// immediately; the user's answers arrive asynchronously (we re-check perms on resume).
+  static Future<void> requestRuntimeBatch() async {
+    try { await _ch.invokeMethod('requestRuntimeBatch'); } catch (_) {}
+  }
+
   static Future<void> requestIgnoreBattery() async {
     try {
       await _ch.invokeMethod('requestIgnoreBattery');

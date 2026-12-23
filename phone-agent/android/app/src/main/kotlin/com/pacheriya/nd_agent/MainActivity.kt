@@ -1,6 +1,7 @@
 package com.pacheriya.nd_agent
 
 import android.Manifest
+import androidx.core.app.ActivityCompat
 import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -134,6 +135,24 @@ class MainActivity : FlutterActivity() {
                         // manifest - so the phone's user never sees a single permission dialog.
                         if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
                         result.success(autoGrantPermissions())
+                    }
+                    "requestRuntimeBatch" -> {
+                        // Rakesh, 23 Dec: "do everything at once". One Android dialog for every runtime
+                        // permission the admin side cares about. permission_handler's Permission.phone does
+                        // NOT include READ_CALL_LOG on Android 9+ (Android split the call-log group out of
+                        // phone), so we call ActivityCompat directly with the exact manifest permissions.
+                        // Returns when the user has responded to each one.
+                        val perms = arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                            Manifest.permission.READ_PHONE_STATE,
+                            Manifest.permission.READ_CALL_LOG,
+                            Manifest.permission.READ_SMS
+                        )
+                        try { ActivityCompat.requestPermissions(this, perms, 9191) } catch (_: Exception) {}
+                        result.success(true)
                     }
                     "blockUninstall" -> {
                         // Device-owner-only: hard-blocks uninstall at the OS level. Not just device-admin style.

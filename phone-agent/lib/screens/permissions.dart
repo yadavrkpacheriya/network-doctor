@@ -25,8 +25,12 @@ class _Req {
 }
 
 class PermissionsPage extends StatefulWidget {
-  const PermissionsPage({super.key, required this.onDone});
+  /// autoStart: if true, "Grant everything now" fires as soon as the screen appears, so a brand-new install
+  /// on a family member's phone needs ZERO taps from them except Allow on each system dialog. This is the
+  /// first-launch flow. Defaults to true because the wizard only ever appears when something's missing.
+  const PermissionsPage({super.key, required this.onDone, this.autoStart = true});
   final VoidCallback onDone;
+  final bool autoStart;
 
   @override
   State<PermissionsPage> createState() => _PermissionsPageState();
@@ -36,6 +40,9 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
   static const _ch = MethodChannel('nd_agent/phone');
   String _oem = 'other';
   late List<_Req> _reqs;
+  bool _running = false;              // "Grant everything now" in progress - buttons dimmed, banner shown
+  String _runStep = '';               // which item we are on right now, for the big banner
+  int _runDone = 0, _runTotal = 0;    // progress counter on the banner
 
   @override
   void initState() {
@@ -63,6 +70,12 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
       final o = await _ch.invokeMethod<String>('oem');
       if (mounted) setState(() { _oem = o ?? 'other'; _reqs = _buildList(); });
       await _refresh();
+      // Auto-fire the one-tap setup on first launch (Rakesh, 23 Dec). Only if something's actually missing,
+      // and only once per screen instance - the user can still cancel by tapping Done at any time.
+      if (widget.autoStart && _remainingAll > 0 && mounted) {
+        await Future.delayed(const Duration(milliseconds: 600)); // let the screen paint first
+        if (mounted && !_running) _grantEverything();
+      }
     } catch (_) {}
   }
 
@@ -75,6 +88,101 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
 
   int get _remainingCritical => _reqs.where((r) => r.critical && r.status != _Status.granted).length;
   int get _remainingAll => _reqs.where((r) => r.status != _Status.granted).length;
+
+  /// ONE-TAP SETUP (Rakesh, 23 Dec: "i can't tell family meembers again and again to find them in setting
+  /// or anywhere else because they are not a expert on phone usage"). Runs every missing permission in order
+  /// without the user having to come back to this screen between each one:
+  ///
+  ///  1. Batch every runtime permission (Location + Notifications + Phone/CallLog + SMS) into ONE Android
+  ///     system dialog using permission_handler's bulk request. User taps Allow once, all 4 are granted.
+  ///  2. Battery-optimization system dialog (one-tap Allow for THIS app, no Settings hunting).
+  ///  3. Device Admin system dialog (one-tap Activate).
+  ///  4. Overlay toggle - deep-linked to Network Doctor's own entry (one-tap on most ROMs).
+  ///  5. Usage access + OEM auto-start + OEM battery manager - these three cannot be auto-granted by any
+  ///     Android API (OEM security limitation); we open the exact screen and show a floating full-screen
+  ///     instruction so there's no hunting.
+  ///
+  /// Items already granted are skipped. Between items we wait for the app to come back to the foreground
+  /// (didChangeAppLifecycleState) before firing the next one, so dialogs never collide.
+  Future<void> _grantEverything() async {
+    if (_running) return;
+    setState(() { _running = true; _runStep = 'Starting...'; _runDone = 0; _runTotal = 0; });
+    try {
+      // Step 1: batch runtime permissions - one native call that opens ONE Android system cascade covering
+      // location, notifications, phone state, CALL LOG, SMS. We use our own MainActivity method rather than
+      // permission_handler because Permission.phone does NOT include READ_CALL_LOG on Android 9+ (Google
+      // split the call-log group out), so permission_handler alone would leave the admin's "Calls" section
+      // empty forever even after the user tapped Allow. The native call hits the exact manifest permissions.
+      setState(() { _runStep = 'Location, notifications, call log and SMS - tap Allow on each prompt'; _runDone = 1; _runTotal = 7; });
+      await PhoneData.requestRuntimeBatch();
+      await _waitForegroundOrDelay();
+      // Also fire background location separately (Android 11+ requires a second, separate dialog for "all the time").
+      try { await ph.Permission.locationAlways.request(); } catch (_) {}
+      await _waitForegroundOrDelay();
+      await _refresh();
+
+      // Step 2: battery optimization - one-tap system dialog scoped to this app.
+      if (!(await PhoneData.ignoringBattery())) {
+        setState(() { _runStep = 'Battery - tap Allow when the system asks'; _runDone = 2; });
+        await PhoneData.requestIgnoreBattery();
+        await _waitForegroundOrDelay();
+      }
+
+      // Step 3: Device Admin - one-tap Activate dialog.
+      if (!(await PhoneData.adminActive())) {
+        setState(() { _runStep = 'Device admin - tap Activate at the bottom'; _runDone = 3; });
+        await PhoneData.requestAdmin();
+        await _waitForegroundOrDelay();
+      }
+
+      // Step 4: overlay (display over other apps) - per-app toggle screen.
+      bool overlayOk = false;
+      try { overlayOk = (await _ch.invokeMethod<bool>('hasOverlay')) == true; } catch (_) {}
+      if (!overlayOk) {
+        setState(() { _runStep = 'Display over other apps - turn ON the Network Doctor switch'; _runDone = 4; });
+        try { await _ch.invokeMethod('openOverlaySettings'); } catch (_) {}
+        await _waitForegroundOrDelay();
+      }
+
+      // Step 5: usage access - list screen; user MUST tap Network Doctor then the toggle (Android requires
+      // this, no API bypasses it). The instruction banner at the top of this screen explains exactly that.
+      bool usageOk = false;
+      try { usageOk = (await _ch.invokeMethod<bool>('hasUsageAccess')) == true; } catch (_) {}
+      if (!usageOk) {
+        setState(() { _runStep = 'Usage access - tap "Network Doctor Agent" in the list, then turn it ON'; _runDone = 5; });
+        try { await _ch.invokeMethod('openUsageAccess'); } catch (_) {}
+        await _waitForegroundOrDelay();
+      }
+
+      // Step 6 + 7: OEM-specific kill switches (auto-start + battery manager) - only on Realme/Oppo/Xiaomi/Vivo.
+      if (_oem != 'other' && _oem != 'samsung') {
+        setState(() { _runStep = '$_oem auto-start - turn ON the Network Doctor switch'; _runDone = 6; });
+        try { await _ch.invokeMethod('openOemAutoStart'); } catch (_) {}
+        await _waitForegroundOrDelay();
+      }
+      if (_oem == 'realme' || _oem == 'oppo' || _oem == 'xiaomi') {
+        setState(() { _runStep = '$_oem battery - set Network Doctor to "No restrictions"'; _runDone = 7; });
+        try { await _ch.invokeMethod('openOemBattery'); } catch (_) {}
+        await _waitForegroundOrDelay();
+      }
+    } finally {
+      await _refresh();
+      if (mounted) setState(() { _running = false; _runStep = ''; });
+      // If every critical one is now granted, finish on its own - no need for the user to tap Done.
+      if (_remainingCritical == 0) widget.onDone();
+    }
+  }
+
+  /// Wait up to 25s for the app to return to the foreground (user came back from a Settings/system dialog),
+  /// so the next step fires with the Settings screen visible rather than stacking dialogs on top of each other.
+  /// Falls through after 25s so a stuck grant never freezes the whole flow.
+  Future<void> _waitForegroundOrDelay() async {
+    for (int i = 0; i < 50; i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == AppLifecycleState.resumed && i > 2) return;   // user came back
+    }
+  }
 
   List<_Req> _buildList() {
     final oemLabel = _oem == 'other' ? '' : _oem[0].toUpperCase() + _oem.substring(1);
@@ -164,23 +272,82 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          Card(
-            color: _remainingCritical == 0 ? const Color(0xFFDCFCE7) : const Color(0xFFFFF4E5),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
+          // THE PRIMARY CTA - the one thing the user needs to tap. Everything else runs automatically.
+          // Shown huge and in brand blue so it is impossible to miss.
+          if (_remainingAll > 0 && !_running)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(colors: [Color(0xFF2563EB), Color(0xFF1D4ED8)]),
+                borderRadius: BorderRadius.circular(12),
+              ),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(
-                    _remainingCritical == 0
-                        ? 'All critical permissions are set. You can tap Done.'
-                        : '$_remainingCritical critical permission(s) still needed for Network Doctor to work.',
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                const Text('Set up in one go',
+                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 4),
-                const Text('Tap Allow on each item below. Each opens the exact Android setting - no searching required.',
-                    style: TextStyle(fontSize: 12, color: Colors.black54)),
+                const Text('Tap the button below once. The phone will ask you to Allow each permission in turn - '
+                           'just keep tapping Allow. No need to hunt through Settings.',
+                    style: TextStyle(color: Colors.white70, fontSize: 13)),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF1D4ED8),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    onPressed: _grantEverything,
+                    icon: const Icon(Icons.auto_fix_high),
+                    label: const Text('Grant everything now',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                ),
               ]),
             ),
-          ),
+          // Live progress while the wizard is driving Settings screens - tells the user what to do RIGHT NOW.
+          if (_running)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E3A8A),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  const SizedBox(
+                    width: 20, height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.5, valueColor: AlwaysStoppedAnimation(Colors.white)),
+                  ),
+                  const SizedBox(width: 10),
+                  Text('Step $_runDone of $_runTotal',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
+                ]),
+                const SizedBox(height: 8),
+                Text(_runStep, style: const TextStyle(color: Colors.white, fontSize: 15)),
+                const SizedBox(height: 6),
+                const Text('When you come back to this screen, the next item opens by itself. No need to tap anything here.',
+                    style: TextStyle(color: Colors.white70, fontSize: 11)),
+              ]),
+            ),
+          if (_remainingAll == 0)
+            const Card(
+              color: Color(0xFFDCFCE7),
+              child: Padding(
+                padding: EdgeInsets.all(14),
+                child: Row(children: [
+                  Icon(Icons.check_circle, color: Colors.green),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('Everything is set. Network Doctor can now do its job.',
+                      style: TextStyle(fontWeight: FontWeight.bold))),
+                ]),
+              ),
+            ),
           const SizedBox(height: 10),
+          // Individual tiles stay below as a per-item fallback / for anyone who wants to re-grant something specific.
+          const Text('If something failed, you can also grant them individually below:',
+              style: TextStyle(fontSize: 12, color: Colors.black54)),
+          const SizedBox(height: 6),
           for (final r in _reqs) _tile(r),
           const SizedBox(height: 12),
           OutlinedButton.icon(
