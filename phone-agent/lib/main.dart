@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/agent.dart';
 import 'core/parental.dart';
@@ -40,6 +41,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _status = 'Loading...';
   bool _appUnlocked = false;
   bool _showPerms = false; // first-launch wizard; also shown whenever a critical permission is missing // the parent has entered the PIN this session (whole-app lock)
+  bool _manualPerms = false; // true when the user opened the wizard themselves from the ⋮ menu; makes it NOT auto-fire the one-tap cascade
 
   @override
   void initState() {
@@ -349,16 +351,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  // A critical permission is missing → show the one-page wizard.
+  // Should the one-page wizard open on its own at launch? Rakesh, 23 Dec: "it should be only one time
+  // process do not need to do it again and again after every update". So:
+  //   - On the VERY FIRST launch (no 'perms_setup_done' flag in SharedPreferences), yes.
+  //   - After the user has gone through it once, NEVER open it automatically again - even if a permission
+  //     is missing (e.g. the user intentionally revoked something). They can still re-open it manually
+  //     from the ⋮ menu → Permissions, and that manual open passes autoStart: false so the automatic
+  //     cascade doesn't fire unasked.
+  // The flag survives app updates (SharedPreferences is preserved), so bumping to 1.14.21, 1.14.22… does
+  // NOT trigger the wizard again.
   Future<bool> _needsPermissions() async {
     try {
-      // Battery: any Realme/Oppo/Xiaomi needs this + OEM toggles
-      if (!(await PhoneData.ignoringBattery())) return true;
+      final p = await SharedPreferences.getInstance();
+      if (p.getBool('perms_setup_done') ?? false) return false; // already set up once; never auto-open again
     } catch (_) {}
-    try {
-      // Device admin: needed for Lock/Wipe
-      if (!(await PhoneData.adminActive())) return true;
-    } catch (_) {}
+    try { if (!(await PhoneData.ignoringBattery())) return true; } catch (_) {}
+    try { if (!(await PhoneData.adminActive())) return true; } catch (_) {}
     return false;
   }
 
@@ -367,15 +375,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final s = _s;
     if (s == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (_showPerms) {
-      return PermissionsPage(onDone: () async {
-        setState(() => _showPerms = false);
-        // Resume the normal start path once the wizard says Done.
-        if (_agent != null) {
-          await _agent!.start();
-          if (_agent!.needsBattery) await _agent!.enableBatterySaverExempt();
-          unawaited(_agent!.currentFix());
-        }
-      });
+      return PermissionsPage(
+        // autoStart: only the automatic first-launch invocation (_showPerms set by _needsPermissions)
+        // should cascade on its own. A manual re-open from the ⋮ menu passes autoStart: false and the
+        // user picks which item they want to re-grant from the list. _manualPerms distinguishes the two.
+        autoStart: !_manualPerms,
+        onDone: () async {
+          // Permanent flag so the wizard never auto-opens again at launch, even if a permission is later
+          // revoked, even after any number of app updates (Rakesh, 23 Dec: one-time setup only).
+          try {
+            final p = await SharedPreferences.getInstance();
+            await p.setBool('perms_setup_done', true);
+          } catch (_) {}
+          setState(() { _showPerms = false; _manualPerms = false; });
+          if (_agent != null) {
+            await _agent!.start();
+            if (_agent!.needsBattery) await _agent!.enableBatterySaverExempt();
+            unawaited(_agent!.currentFix());
+          }
+        },
+      );
     }
     // Whole-app PIN lock: once the parent sets a PIN, the child cannot open the agent to change the office
     // address, stop reporting, or touch the controls (Rakesh, 20 Dec). Monitoring keeps running in the
@@ -391,7 +410,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (v == 'details') _edit();
               if (v == 'controls') _openLocalControls();
               if (v == 'check') _checkNow();
-              if (v == 'perms') setState(() => _showPerms = true);
+              if (v == 'perms') setState(() { _showPerms = true; _manualPerms = true; });
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'check', child: Text('Check location now')),
