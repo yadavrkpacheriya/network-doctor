@@ -88,6 +88,23 @@ async function readReport(env, dev, name) {
 
 function jsonParse(s) { try { return JSON.parse(s); } catch (_) { return null; } }
 
+let _schemaReady = false;
+// Self-heal the D1 schema: the live database was created with only the `reports` table, so every policy and
+// command silently failed - parental controls "reset every minute" and Lock/Ring/Locate/Screen-check did
+// nothing, while location (reports table) worked. Create the missing tables on first use; idempotent, so it is
+// a no-op once they exist. (Rakesh, 23 Dec - full remote control from the admin phone.)
+async function ensureSchema(env) {
+  if (_schemaReady || !env.DB) return;
+  try {
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS reports (device TEXT NOT NULL, name TEXT NOT NULL, kind TEXT, body TEXT, updated INTEGER, PRIMARY KEY (device, name))");
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS policies (device TEXT PRIMARY KEY, json TEXT, updated INTEGER)");
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, cmd TEXT, arg TEXT, at TEXT)");
+    await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_reports_kind ON reports(kind)");
+    await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_commands_device ON commands(device)");
+    _schemaReady = true;
+  } catch (e) { /* leave _schemaReady false so the next request retries */ }
+}
+
 // ---- agent ingest ----
 async function putReport(req, env, url) {
   const name = url.searchParams.get("name") || "";
@@ -239,6 +256,7 @@ export default {
     const p = url.pathname;
     const m = req.method;
     try {
+      await ensureSchema(env); // create policies/commands tables if the live DB is missing them
       if (p === "/api/hello" || p === "/" ) return json({ ok: true, service: "nd-cloud" });
 
       // ---- temporary diagnostic: COUNTS ONLY (no device names, no locations, no bodies). ----
@@ -260,6 +278,11 @@ export default {
           const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.REPORT_KEY));
           keySha = [...new Uint8Array(h)].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join("");
         }
+        let policiesCount = null, commandsCount = null, policyForDev = null;
+        try { const pr = await env.DB.prepare("SELECT COUNT(*) AS c FROM policies").first(); policiesCount = pr ? pr.c : 0; } catch (e) { policiesCount = "NO TABLE"; }
+        try { const cr = await env.DB.prepare("SELECT COUNT(*) AS c FROM commands").first(); commandsCount = cr ? cr.c : 0; } catch (e) { commandsCount = "NO TABLE"; }
+        const dbgDev = url.searchParams.get("dev");
+        if (dbgDev) { try { const p2 = await env.DB.prepare("SELECT json FROM policies WHERE device=?").bind(dbgDev).first(); policyForDev = p2 ? "present" : "none"; } catch (e) { policyForDev = "NO TABLE"; } }
         return json({
           total_reports: rs.length,
           pc_kind_rows: pc.length,
@@ -269,6 +292,9 @@ export default {
           report_key_sha16: keySha, // compare to the agent's key hash to spot a mismatch
           client_id_count: (env.GOOGLE_CLIENT_ID || "").split(",").filter(Boolean).length,
           agent_last_post: agentLastPost, // null = no agent report ever reached /api/agent
+          policies_count: policiesCount, // "NO TABLE" = schema was missing (now self-healed)
+          commands_count: commandsCount,
+          policy_for_dev: policyForDev, // ?dev=Phone-XXXX -> present/none
         });
       }
 
