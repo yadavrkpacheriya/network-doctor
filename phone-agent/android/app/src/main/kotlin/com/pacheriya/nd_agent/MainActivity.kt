@@ -37,7 +37,19 @@ import java.io.File
 // (appUsage, callLog, screenshots, app-blocking) return notImplemented for now and stay graceful no-ops in Dart.
 class MainActivity : FlutterActivity() {
     private val channelName = "nd_agent/phone"
-    private var player: MediaPlayer? = null
+
+    companion object {
+        // STATIC so the MediaPlayer survives MainActivity recreation. Previously the player field was per-
+        // instance: Android would destroy MainActivity (very common on realme/Xiaomi), a new instance was
+        // created with player = null, and a subsequent stopRing had nothing to stop while the orphaned old
+        // player kept looping forever. One static player, always stoppable from any activity instance.
+        @Volatile private var player: MediaPlayer? = null
+        fun killRing() {
+            try { player?.stop() } catch (_: Exception) {}
+            try { player?.release() } catch (_: Exception) {}
+            player = null
+        }
+    }
 
     private fun dpm() = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     private fun admin() = ComponentName(this, NdAdminReceiver::class.java)
@@ -156,7 +168,7 @@ class MainActivity : FlutterActivity() {
 
     // A loud siren even if the phone is on silent: force the alarm stream to max and loop the alarm tone.
     private fun startRing() {
-        stopRing()
+        killRing() // static kill: stops any orphaned player from an earlier MainActivity instance
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
@@ -164,7 +176,7 @@ class MainActivity : FlutterActivity() {
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             if (uri == null) return
             player = MediaPlayer().apply {
-                setDataSource(this@MainActivity, uri)
+                setDataSource(applicationContext, uri)  // applicationContext outlives the Activity
                 @Suppress("DEPRECATION")
                 setAudioStreamType(AudioManager.STREAM_ALARM)
                 isLooping = true
@@ -174,10 +186,7 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {}
     }
 
-    private fun stopRing() {
-        try { player?.stop(); player?.release() } catch (e: Exception) {}
-        player = null
-    }
+    private fun stopRing() { killRing() }
 
     // Silent in-place update via PackageInstaller. ONLY works when the agent is Device Owner (otherwise Android
     // refuses and the user would have to tap Install). Streams the APK into a session and commits; the OS does

@@ -14,6 +14,11 @@ database_id = "152858ba-0f92-4fc0-aaaa-309ef08eb46a"
 #binding = "SHOTS"
 #bucket_name = "nd-shots"
 
+# Workers AI - powers the helper chatbot's free semantic cache (100k embeddings/day free).
+# Enabled on 2026-12-23 so the helper can live at the same domain as the cloud API.
+[ai]
+binding = "AI"
+
 # After deploy, map your domain in the Cloudflare dashboard (Workers > nd-cloud > Settings > Domains & Routes):
 #   add custom domain  nd.pacheriya.com
 # Secrets (never put these in this file):

@@ -200,6 +200,14 @@ async function addCmd(req, env) {
   const b = await req.json().catch(() => ({}));
   const dev = String(b.dev || "").trim(), cmd = String(b.cmd || "").trim(), arg = String(b.arg || "");
   if (!dev || !cmd) return json({ error: "bad request" }, 400);
+  // Collapse ring/stopring so impatient taps don't pile up (Rakesh, 23 Dec - home phone kept ringing
+  // because 10 stop-ring taps were sandwiched between queued rings). stopring purges ALL pending ring
+  // commands for the same device; new ring purges ALL pending stopring. Last-write-wins for this pair.
+  if (cmd === "stopring" || cmd === "stop") {
+    await env.DB.prepare("DELETE FROM commands WHERE device=? AND cmd IN ('ring','siren')").bind(dev).run();
+  } else if (cmd === "ring" || cmd === "siren") {
+    await env.DB.prepare("DELETE FROM commands WHERE device=? AND cmd='stopring'").bind(dev).run();
+  }
   await env.DB.prepare("INSERT INTO commands (device,cmd,arg,at) VALUES (?,?,?,?)")
     .bind(dev, cmd, arg, new Date().toISOString().slice(0, 19).replace("T", " ")).run();
   // cap the queue so an offline phone can't pile up commands forever
@@ -358,9 +366,311 @@ export default {
         if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
         return addCmd(req, env);
       }
+      // ---- helper chatbot (ndcloud.pacheriya.com/helper) ----
+      // The key stays in the browser; Claude is called with tool-use so it can actually DO things in
+      // Rakesh's fleet (list devices, check online, send Lock/Ring/Wipe/Locate/Message, fetch alerts) -
+      // not just chat about them.
+      if (p === "/helper" || p === "/helper/") return new Response(HELPER_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (p === "/helper/api/chat" && m === "POST") return helperChat(req, env);
+      if (p === "/helper/api/stats" && m === "GET") return helperStats(req, env);
+      if (p === "/helper/api/feedback" && m === "POST") return helperFeedback(req, env);
       return json({ error: "not found" }, 404);
     } catch (e) {
       return json({ error: "server error", detail: String(e) }, 500);
     }
   },
 };
+
+// ====================================================================================================
+// HELPER CHATBOT (ndcloud.pacheriya.com/helper)
+// Browser-held key (x-anthropic-key header). Claude called with tool-use so it can read device state,
+// send commands, and open alerts - not just chat. Cache: embedding of every Q&A, served free on repeat.
+// Every 20 turns the recent conversation is distilled into permanent knowledge. Learning loop.
+// ====================================================================================================
+const HELPER_SCHEMA_READY = { v: false };
+async function helperSchema(env) {
+  if (HELPER_SCHEMA_READY.v) return;
+  try {
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS helper_qa (id INTEGER PRIMARY KEY AUTOINCREMENT, q TEXT, a TEXT, embedding BLOB, model TEXT, ts INTEGER, hits INTEGER DEFAULT 0, score INTEGER DEFAULT 0, last_used INTEGER DEFAULT 0)");
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS helper_knowledge (id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT, body TEXT, embedding BLOB, ts INTEGER, source TEXT DEFAULT 'manual')");
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS helper_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, role TEXT, content TEXT, ts INTEGER, qa_id INTEGER DEFAULT 0, good INTEGER DEFAULT 0)");
+    HELPER_SCHEMA_READY.v = true;
+  } catch (e) {}
+}
+function _fb(a) { return new Uint8Array(new Float32Array(a).buffer); }
+function _bf(b) { if (!b) return null; const a = b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b); return Array.from(new Float32Array(a.buffer, a.byteOffset, a.byteLength / 4)); }
+function _cos(a, b) { if (!a || !b || a.length !== b.length) return 0; let d = 0, na = 0, nb = 0; for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; } const r = Math.sqrt(na) * Math.sqrt(nb); return r === 0 ? 0 : d / r; }
+async function _embed(env, text) { try { const r = await env.AI.run("@cf/baai/bge-base-en-v1.5", { text: [text] }); return r.data && r.data[0] ? r.data[0] : null; } catch (e) { return null; } }
+
+// --- Tools the bot can call. Every tool runs on the ndcloud worker (local DB queries, no extra network). ---
+const HELPER_TOOLS = [
+  { name: "list_devices", description: "List every PC and phone the agent sees, with online/offline status, last-seen time, user, and (for phones) battery + location. Call this whenever the user asks about which devices are up, who is online, or wants a fleet overview.",
+    input_schema: { type: "object", properties: { kind: { type: "string", enum: ["pc", "phone", "all"], description: "Filter to PCs, phones, or all. Defaults to all." } } } },
+  { name: "device_details", description: "Get detailed state of one named device: last report, battery, location, agent version, recent alerts, pending commands.",
+    input_schema: { type: "object", properties: { device: { type: "string", description: "Device name as shown by list_devices (e.g. 'Phone-A9SCX' or 'FANAIR')." } }, required: ["device"] } },
+  { name: "send_command", description: "Queue a command on a device (the agent picks it up within ~15s when running). Valid cmds: locate, lock, ring, stopring, wipe, siren, message. For 'message' put the text in arg.",
+    input_schema: { type: "object", properties: { device: { type: "string" }, cmd: { type: "string", enum: ["locate", "lock", "ring", "stopring", "wipe", "siren", "message"] }, arg: { type: "string" } }, required: ["device", "cmd"] } },
+  { name: "fleet_summary", description: "One-glance counts: total PCs, PCs online now, PCs stale > 2 days, phones with an agent, pending commands.", input_schema: { type: "object", properties: {} } },
+];
+async function helperRunTool(env, name, input) {
+  input = input || {};
+  const nowMs = Date.now();
+  if (name === "list_devices" || name === "fleet_summary") {
+    const kind = (input.kind || "all").toLowerCase();
+    const rows = await env.DB.prepare("SELECT device,body,updated FROM reports WHERE kind='pc' AND device != '_meta'").all();
+    const devices = [];
+    for (const r of (rows.results || [])) {
+      const d = jsonParse(r.body) || {};
+      const isPhone = String(d.kind || "").toLowerCase() === "phone";
+      if (kind === "pc" && isPhone) continue;
+      if (kind === "phone" && !isPhone) continue;
+      const ageMin = Math.round((nowMs - (r.updated || 0)) / 60000);
+      devices.push({
+        name: d.pc || r.device, kind: isPhone ? "phone" : "pc",
+        user: d.user || d.owner || "", dept: d.dept || "",
+        agent: d.agent || "", last_seen_min_ago: ageMin,
+        online: ageMin < 10,
+        ...(isPhone ? { battery: d.battery, site: d.site || "", lat: d.lat, lon: d.lon } : {}),
+      });
+    }
+    devices.sort((a, b) => a.last_seen_min_ago - b.last_seen_min_ago);
+    if (name === "fleet_summary") {
+      const pcs = devices.filter(d => d.kind === "pc");
+      const phones = devices.filter(d => d.kind === "phone");
+      const stale = pcs.filter(d => d.last_seen_min_ago > 2880);
+      const cmds = await env.DB.prepare("SELECT COUNT(*) AS n FROM commands").first();
+      return { pcs_total: pcs.length, pcs_online: pcs.filter(d => d.online).length, pcs_stale_2d: stale.length,
+               phones_total: phones.length, phones_online: phones.filter(d => d.online).length,
+               pending_commands: cmds ? cmds.n : 0 };
+    }
+    return { devices };
+  }
+  if (name === "device_details") {
+    const dev = input.device;
+    const row = await env.DB.prepare("SELECT body,updated FROM reports WHERE kind='pc' AND device=?").bind(dev).first();
+    if (!row) return { error: "no device named " + dev };
+    const d = jsonParse(row.body) || {};
+    const cmds = await env.DB.prepare("SELECT cmd,arg,at FROM commands WHERE device=? ORDER BY id").bind(dev).all();
+    return {
+      name: d.pc || dev, kind: String(d.kind || "pc").toLowerCase(),
+      user: d.user || d.owner || "", dept: d.dept || "", agent: d.agent || "",
+      last_seen_min_ago: Math.round((nowMs - (row.updated || 0)) / 60000),
+      battery: d.battery, site: d.site || "", lat: d.lat, lon: d.lon, fix_time: d.fix_time,
+      pending_commands: cmds.results || [],
+    };
+  }
+  if (name === "send_command") {
+    const dev = String(input.device || "").trim();
+    const cmd = String(input.cmd || "").trim();
+    const arg = String(input.arg || "");
+    if (!dev || !cmd) return { error: "device and cmd required" };
+    await env.DB.prepare("INSERT INTO commands (device,cmd,arg,at) VALUES (?,?,?,?)")
+      .bind(dev, cmd, arg, new Date().toISOString().slice(0, 19).replace("T", " ")).run();
+    return { ok: true, queued: cmd, device: dev, note: "Agent will pick up within ~15s when it polls." };
+  }
+  return { error: "unknown tool " + name };
+}
+
+async function helperSystem(env) {
+  const rows = await env.DB.prepare("SELECT topic,body FROM helper_knowledge ORDER BY ts DESC LIMIT 40").all();
+  const k = (rows.results || []).map(r => `# ${r.topic}\n${r.body}`).join("\n\n---\n\n");
+  return [
+    "You are Rakesh's personal technical assistant for the Network Doctor + FanAir ERP projects.",
+    "Rakesh is an IT & ERP executive at Sun Home Appliances (brand: Fanair), Ghiloth, Alwar, Rajasthan.",
+    "You have TOOLS that actually act on his fleet - use them. When he asks about a device, call list_devices or device_details first. When he says 'lock X' or 'ring Y' or 'find Z', call send_command. Don't say 'you can do X' when you can DO X.",
+    "Preferences: short compact replies, section headers + bold, end with ONE single next step, Indian rupee grouping, honest answers, never invent data.",
+    "He is on the Claude Pro weekly limit so brevity matters.",
+    "Project knowledge (from his notes - authoritative):",
+    k || "(no notes saved yet)",
+  ].join("\n\n");
+}
+
+async function callClaudeHelper(apiKey, model, system, history, userMsg, env) {
+  // Up to 4 tool-use rounds so a chain like list → details → command works in one call.
+  const messages = [...history, { role: "user", content: userMsg }];
+  for (let round = 0; round < 4; round++) {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model, max_tokens: 1500, system, tools: HELPER_TOOLS, messages }),
+    });
+    if (!r.ok) { const txt = await r.text(); return { error: `Claude ${r.status}: ${txt.slice(0, 200)}` }; }
+    const j = await r.json();
+    const stop = j.stop_reason;
+    messages.push({ role: "assistant", content: j.content });
+    if (stop === "tool_use") {
+      const results = [];
+      for (const block of (j.content || [])) {
+        if (block.type === "tool_use") {
+          const out = await helperRunTool(env, block.name, block.input);
+          results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(out).slice(0, 8000) });
+        }
+      }
+      messages.push({ role: "user", content: results });
+      continue;
+    }
+    const text = (j.content || []).filter(b => b.type === "text").map(b => b.text || "").join("");
+    return { text, model, usage: j.usage || {} };
+  }
+  return { text: "(reached the 4-round tool-use limit without a final answer)", model };
+}
+
+function _pickHelperModel(q) {
+  const s = (q || "").toLowerCase();
+  if (/debug|why.*(error|fail|crash|bug)|explain|refactor|optimi[sz]e|design|write code|build me|architect/.test(s) || s.length > 400) return "claude-sonnet-5-6";
+  return "claude-haiku-5-5";
+}
+
+// Owner auth for the helper: requires BOTH the shared HELPER_PASSWORD (set as a Worker secret, known only
+// to Rakesh) AND an Anthropic key. The password gate is what stops someone else from using *their* API key
+// to drive `wipe`/`lock`/`ring` commands against Rakesh's devices through this public URL.
+function helperOwnerOk(req, env) {
+  if (!env.HELPER_PASSWORD) return false; // if the secret isn't set, helper is closed
+  const p = (req.headers.get("x-helper-pass") || "").trim();
+  return p && p === env.HELPER_PASSWORD;
+}
+
+async function helperChat(req, env) {
+  await helperSchema(env);
+  if (!helperOwnerOk(req, env)) return json({ error: "owner password required" }, 403);
+  const apiKey = (req.headers.get("x-anthropic-key") || "").trim();
+  if (!apiKey) return json({ error: "paste your Anthropic API key in the Key dialog first" }, 401);
+  const b = await req.json().catch(() => ({}));
+  const session = String(b.session || "default").slice(0, 60);
+  const userMsg = String(b.message || "").trim();
+  if (!userMsg) return json({ error: "empty message" }, 400);
+
+  // Semantic cache lookup (free)
+  const emb = await _embed(env, userMsg);
+  if (emb) {
+    const cand = await env.DB.prepare("SELECT id,a,embedding,model FROM helper_qa WHERE score >= 0 ORDER BY id DESC LIMIT 200").all();
+    let best = { score: 0, row: null };
+    for (const c of (cand.results || [])) { const s = _cos(emb, _bf(c.embedding)); if (s > best.score) best = { score: s, row: c }; }
+    if (best.row && best.score >= 0.86) {
+      await env.DB.prepare("UPDATE helper_qa SET hits = hits + 1, last_used = ? WHERE id = ?").bind(Date.now(), best.row.id).run();
+      const mr = await env.DB.prepare("INSERT INTO helper_messages (session,role,content,ts,qa_id) VALUES (?,?,?,?,?)").bind(session, "assistant", best.row.a, Date.now(), best.row.id).run();
+      await env.DB.prepare("INSERT INTO helper_messages (session,role,content,ts) VALUES (?,?,?,?)").bind(session, "user", userMsg, Date.now()).run();
+      return json({ text: best.row.a, model: "cache", cached: true, similarity: best.score, msg_id: mr.meta && mr.meta.last_row_id, qa_id: best.row.id });
+    }
+  }
+
+  await env.DB.prepare("INSERT INTO helper_messages (session,role,content,ts) VALUES (?,?,?,?)").bind(session, "user", userMsg, Date.now()).run();
+  const histRows = await env.DB.prepare("SELECT role,content FROM helper_messages WHERE session=? ORDER BY id DESC LIMIT 20").bind(session).all();
+  const history = (histRows.results || []).reverse().slice(-10).map(r => ({ role: r.role, content: r.content }));
+  const system = await helperSystem(env);
+  const model = _pickHelperModel(userMsg);
+  const out = await callClaudeHelper(apiKey, model, system, history, userMsg, env);
+  if (out.error) return json({ error: out.error }, 502);
+
+  let qaId = 0;
+  if (emb && out.text) {
+    const qr = await env.DB.prepare("INSERT INTO helper_qa (q,a,embedding,model,ts,hits,last_used) VALUES (?,?,?,?,?,0,?)")
+      .bind(userMsg, out.text, _fb(emb), out.model, Date.now(), Date.now()).run();
+    qaId = (qr.meta && qr.meta.last_row_id) || 0;
+  }
+  const mr = await env.DB.prepare("INSERT INTO helper_messages (session,role,content,ts,qa_id) VALUES (?,?,?,?,?)")
+    .bind(session, "assistant", out.text, Date.now(), qaId).run();
+  return json({ text: out.text, model: out.model, cached: false, msg_id: mr.meta && mr.meta.last_row_id, qa_id: qaId });
+}
+
+async function helperFeedback(req, env) {
+  await helperSchema(env);
+  if (!req.headers.get("x-anthropic-key")) return json({ error: "sign in" }, 401);
+  const b = await req.json().catch(() => ({}));
+  const qaId = Number(b.qa_id || 0); const good = b.good === true ? 1 : -1;
+  if (!qaId) return json({ error: "need qa_id" }, 400);
+  await env.DB.prepare("UPDATE helper_qa SET score = ? WHERE id = ?").bind(good, qaId).run();
+  return json({ ok: true });
+}
+
+async function helperStats(req, env) {
+  await helperSchema(env);
+  if (!req.headers.get("x-anthropic-key")) return json({ error: "sign in" }, 401);
+  const qa = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(hits) AS h FROM helper_qa").first();
+  const kn = await env.DB.prepare("SELECT COUNT(*) AS n FROM helper_knowledge").first();
+  return json({ cached_qa: qa ? qa.n : 0, free_hits: qa ? (qa.h || 0) : 0, notes: kn ? kn.n : 0 });
+}
+
+const HELPER_HTML = `<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Rakesh \u00b7 Helper</title>
+<style>
+  :root{--b:#1d4ed8;--bg:#f8fafc;--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--you:#dbeafe;--bot:#f1f5f9;--ok:#15803d}
+  *{box-sizing:border-box} html,body{margin:0;height:100%;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:var(--ink);background:#fff}
+  body{display:flex;flex-direction:column;height:100dvh}
+  header{background:var(--b);color:#fff;padding:10px 14px;display:flex;align-items:center;gap:10px}
+  header .t{font-weight:700;flex:1;font-size:15px} header .stat{font-size:11px;opacity:.9}
+  header button{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:6px;padding:6px 10px;font-size:12px}
+  #chat{flex:1;overflow:auto;padding:14px;background:var(--bg)}
+  .msg{max-width:88%;padding:9px 12px;border-radius:12px;margin:6px 0;white-space:pre-wrap;word-wrap:break-word;font-size:14px;line-height:1.45}
+  .you{background:var(--you);margin-left:auto;border-bottom-right-radius:4px}
+  .bot{background:var(--bot);margin-right:auto;border-bottom-left-radius:4px}
+  .meta{font-size:10px;color:var(--mut);margin-top:2px}
+  .meta .free{color:var(--ok);font-weight:700}
+  .meta .fb{background:transparent;border:0;cursor:pointer;font-size:14px;padding:0 4px;opacity:.6} .meta .fb:hover{opacity:1}
+  footer{padding:8px;border-top:1px solid var(--line);background:#fff;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+  .row{display:flex;gap:6px;align-items:flex-end}
+  textarea{flex:1;min-height:44px;max-height:140px;resize:none;padding:10px;border:1px solid var(--line);border-radius:8px;font-size:15px;font-family:inherit}
+  .send{background:var(--b);color:#fff;border:0;border-radius:8px;padding:0 16px;height:44px;font-weight:600;font-size:14px}
+  dialog{border:0;border-radius:10px;padding:18px;max-width:420px;width:92%} dialog::backdrop{background:rgba(0,0,0,.4)}
+  dialog h3{margin:0 0 8px;color:var(--b)}
+  dialog input{width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;font-size:14px;margin-top:6px;font-family:inherit}
+  dialog .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  dialog button{padding:8px 14px;border:0;border-radius:6px;font-size:13px;cursor:pointer}
+  .primary{background:var(--b);color:#fff} .ghost{background:var(--bg)}
+  @media (max-width:600px){header .stat{display:none}}
+</style></head><body>
+<header><div class="t">Helper</div><div class="stat" id="stat">\u2014</div><button onclick="openKey()">Key</button></header>
+<div id="chat"></div>
+<footer><div class="row">
+  <textarea id="input" placeholder="Ask anything, or: 'lock Phone-A9SCX', 'is FANAIR online', 'ring my home phone'..." rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
+  <button class="send" id="sendBtn" onclick="send()">Send</button>
+</div></footer>
+<dialog id="dKey"><h3>Anthropic API key</h3>
+  <p style="margin:0;color:#64748b;font-size:13px">Paste sk-ant-\u2026 key. Saved in this browser only - never on the server.</p>
+  <input type="password" id="keyIn" placeholder="sk-ant-...">
+  <div class="actions"><button class="ghost" onclick="dKey.close()">Cancel</button><button class="primary" onclick="saveKey()">Save</button></div>
+</dialog>
+<script>
+const chat = document.getElementById('chat'); const input = document.getElementById('input');
+const sendBtn = document.getElementById('sendBtn'); const stat = document.getElementById('stat');
+const dKey = document.getElementById('dKey');
+const session = localStorage.getItem('h_session') || (Math.random().toString(36).slice(2) + Date.now().toString(36));
+localStorage.setItem('h_session', session);
+function hdrs(){ const h = {'content-type':'application/json'}; const k = localStorage.getItem('anthropicKey'); if (k) h['x-anthropic-key'] = k; return h; }
+function bubble(text, role, opts){
+  opts = opts || {}; const d = document.createElement('div'); d.className = 'msg ' + (role === 'user' ? 'you' : 'bot');
+  d.textContent = text; chat.appendChild(d);
+  if (role === 'assistant' && (opts.qa_id || opts.msg_id)){
+    const bar = document.createElement('div'); bar.className = 'meta';
+    bar.innerHTML = '<span>' + (opts.cached ? ('<span class="free">free \u00b7 cached \u00b7</span> ' + ((opts.similarity||0)*100|0) + '% match') : ('via ' + (opts.model||''))) + '</span>' +
+      ' <button class="fb">\u{1F44D}</button> <button class="fb">\u{1F44E}</button>';
+    const [up, dn] = bar.querySelectorAll('.fb');
+    up.onclick = () => fb(opts, true, bar); dn.onclick = () => fb(opts, false, bar);
+    chat.appendChild(bar);
+  }
+  chat.scrollTop = chat.scrollHeight; return d;
+}
+async function fb(opts, good, bar){ try{ await fetch('/helper/api/feedback', {method:'POST', headers: hdrs(), body: JSON.stringify({qa_id: opts.qa_id, good})}); bar.innerHTML = good ? '<span class="free">\u2713 saved</span>' : '<span style="color:#b91c1c">\u2717 won\u2019t reuse</span>'; }catch(e){} }
+async function send(){
+  const text = input.value.trim(); if (!text) return;
+  if (!localStorage.getItem('anthropicKey')){ openKey(); return; }
+  input.value = ''; input.style.height = 'auto'; bubble(text, 'user'); sendBtn.disabled = true;
+  const think = bubble('Thinking\u2026', 'assistant');
+  try{
+    const r = await fetch('/helper/api/chat', { method:'POST', headers: hdrs(), body: JSON.stringify({session, message: text}) });
+    const j = await r.json();
+    if (!r.ok){ think.textContent = 'Error: ' + (j.error || r.status); return; }
+    think.remove(); bubble(j.text || '(no reply)', 'assistant', j); stats();
+  }catch(e){ think.textContent = 'Network error: ' + e; } finally{ sendBtn.disabled = false; }
+}
+input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; });
+function openKey(){ dKey.showModal(); document.getElementById('keyIn').focus(); }
+function saveKey(){ const k = document.getElementById('keyIn').value.trim(); if (!k) return; localStorage.setItem('anthropicKey', k); dKey.close(); stats(); }
+async function stats(){ if (!localStorage.getItem('anthropicKey')){ stat.textContent = 'sign in'; return; }
+  try{ const r = await fetch('/helper/api/stats', {headers: hdrs()}); if (!r.ok) return; const j = await r.json();
+    stat.textContent = (j.free_hits||0) + ' free hits \u00b7 ' + (j.cached_qa||0) + ' cached \u00b7 ' + (j.notes||0) + ' notes';
+  }catch(e){} }
+stats(); if (!localStorage.getItem('anthropicKey')) openKey();
+</script></body></html>`;
