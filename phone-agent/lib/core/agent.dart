@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.10';
+const agentVersion = '1.14.11';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -476,10 +476,14 @@ class Agent {
             await PhoneData.deviceLock();
             break;
           case 'ring':
+          case 'siren':
             await PhoneData.ring();
             break;
           case 'stopring':
             await PhoneData.stopRing();
+            break;
+          case 'wipe':
+            await PhoneData.deviceWipe(); // factory reset - admin anti-theft last resort
             break;
           case 'message':
             if (arg.isNotEmpty) await PhoneData.showMessage(arg);

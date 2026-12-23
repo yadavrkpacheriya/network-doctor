@@ -336,6 +336,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
             _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
             _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
             _actionChip(Icons.message, 'Message', () => _sendMessage(p)),
+            _actionChip(Icons.delete_forever, 'Wipe', () => _wipe(p)),
           ]),
           const Divider(),
           if (calls.isNotEmpty) ...[
@@ -607,6 +608,26 @@ class _PhonesScreenState extends State<PhonesScreen> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(good ? ok : 'Could not send - check your connection / sign-in.')));
     }
+  }
+
+  // Remote factory reset - destructive and irreversible, so it needs an explicit confirmation.
+  Future<void> _wipe(Map<String, dynamic> phone) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Factory-reset this phone?'),
+        content: Text('This ERASES everything on ${phone['id']} and cannot be undone. '
+            'Use only if the phone is lost or stolen. The phone must have Device Admin turned on for this to work.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Erase phone')),
+        ],
+      ),
+    );
+    if (ok == true) await _cmd(phone, 'wipe', ok: 'Wipe command sent');
   }
 
   Future<void> _sendMessage(Map<String, dynamic> phone) async {

@@ -161,6 +161,15 @@ class PhoneData {
     }
   }
 
+  /// Factory-reset the phone (needs device admin). Only ever called from an explicit admin "wipe" command.
+  static Future<bool> deviceWipe() async {
+    try {
+      return (await _ch.invokeMethod<bool>('deviceWipe')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> ring() async {
     try {
       await _ch.invokeMethod('ring');
