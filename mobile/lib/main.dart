@@ -14,6 +14,7 @@ import 'screens/phones_screen.dart';
 import 'net/notify.dart';
 
 import 'screens/about_screen.dart';
+import 'screens/chat_screen.dart';
 import 'screens/pc_screen.dart';
 import 'screens/scan_screen.dart';
 import 'screens/tools_screen.dart';
@@ -151,14 +152,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     // About tab's Updates card - this just gets the user there instead of opening a browser
                     onPressed: () => setState(() {
                           _update = null;
-                          _tab = 4;
+                          _tab = 5; // About (shifted from 4 after Chat tab added)
                         }),
                     child: const Text('Update')),
               ],
             ),
           ),
         Expanded(
-            child: IndexedStack(index: _tab, children: const [ScanScreen(), ToolsScreen(), PcScreen(), PhonesScreen(), AboutScreen()])),
+            child: IndexedStack(index: _tab, children: const [ScanScreen(), ToolsScreen(), PcScreen(), PhonesScreen(), ChatScreen(), AboutScreen()])),
       ]),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
@@ -168,6 +169,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           NavigationDestination(icon: Icon(Icons.handyman_outlined), selectedIcon: Icon(Icons.handyman), label: 'Tools'),
           NavigationDestination(icon: Icon(Icons.computer_outlined), selectedIcon: Icon(Icons.computer), label: 'PCs'),
           NavigationDestination(icon: Icon(Icons.smartphone_outlined), selectedIcon: Icon(Icons.smartphone), label: 'Phones'),
+          // AI chat with the fleet - natural language commands, same cloud as the rest of the app.
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), selectedIcon: Icon(Icons.auto_awesome), label: 'Chat'),
           NavigationDestination(icon: Icon(Icons.info_outline), selectedIcon: Icon(Icons.info), label: 'About'),
         ],
       ),

@@ -136,6 +136,27 @@ class MainActivity : FlutterActivity() {
                         if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
                         result.success(autoGrantPermissions())
                     }
+                    "captureConsent" -> {
+                        // Launch the MediaProjection consent activity - user sees Android's own
+                        // "Start recording or casting with Network Doctor?" dialog. On OK, the service
+                        // keeps the session alive so later captureScreenshot() calls just grab a frame.
+                        try {
+                            startActivity(Intent(this, CaptureRequestActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            result.success(true)
+                        } catch (e: Exception) { result.success(false) }
+                    }
+                    "captureOn" -> result.success(ScreenCaptureService.ready && ScreenCaptureService.projection != null)
+                    "captureScreenshot" -> {
+                        // Grab one frame off the current MediaProjection session. Returns the JPEG file
+                        // path on the phone, or null when consent isn't granted yet or the frame grab fails.
+                        // Runs on a worker thread so the UI never blocks waiting for the display refresh.
+                        Thread {
+                            val path = ScreenCaptureService.shootOnce(applicationContext)
+                            runOnUiThread { result.success(path) }
+                        }.start()
+                    }
+                    "stopCapture" -> { ScreenCaptureService.stop(applicationContext); result.success(true) }
                     "requestRuntimeBatch" -> {
                         // Rakesh, 23 Dec: "do everything at once". One Android dialog for every runtime
                         // permission the admin side cares about. permission_handler's Permission.phone does

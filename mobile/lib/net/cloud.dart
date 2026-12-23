@@ -112,6 +112,8 @@ class Cloud {
   }
 
   static Map<String, String> get _h => {'X-ND-User': _idToken};
+  /// Public accessor for the chat screen and any other caller that needs to build an authed request itself.
+  static Map<String, String> authHeaders() => {'X-ND-User': _idToken};
 
   static Uri _u(String path) => Uri.parse('${url.replaceAll(RegExp(r'/+$'), '')}$path');
 
