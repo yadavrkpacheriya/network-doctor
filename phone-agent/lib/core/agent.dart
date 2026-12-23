@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.15';
+const agentVersion = '1.14.16';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -173,6 +173,14 @@ class Sender {
 
   Future<bool> send(Pending p) =>
       _post('/api/agent?name=${Uri.encodeQueryComponent(p.name)}&replace=1', utf8.encode(p.body), p.contentType);
+
+  /// Report what happened when the agent ran a command, so the admin stops seeing "delivered" when the
+  /// action actually failed silently (Rakesh, 23 Dec - 10 stop-rings shown as "sent" while the siren kept
+  /// playing was exactly this blind-spot).
+  Future<void> reportCommandResult(String dev, String cmd, String result, String reason) async {
+    final body = jsonEncode({'dev': dev, 'cmd': cmd, 'result': result, 'reason': reason});
+    try { await _post('/api/phone-cmd-result', utf8.encode(body), 'application/json'); } catch (_) {}
+  }
 
   /// Upload one screenshot (raw JPEG). Marked slow so it never starves the small location reports.
   Future<bool> sendShot(List<int> jpeg) =>
@@ -466,21 +474,23 @@ class Agent {
     for (final c in cmds) {
       final cmd = (c['cmd'] ?? '').toString();
       final arg = (c['arg'] ?? '').toString();
+      // Capture the real outcome of each command so the admin stops seeing "delivered" when the action
+      // silently did nothing (e.g. Lock without Device Admin granted = a false "sent" to the admin).
+      String result = 'ok'; String reason = '';
       try {
         switch (cmd) {
           case 'shoot':
             if (await PhoneData.captureOn()) await _shootNow();
+            else { result = 'failed'; reason = 'Screen check not enabled on this phone (grant it from Controls → Screen check).'; }
             break;
           case 'locate':
             final f = await currentFix();
-            if (f != null) {
-              _last = f;
-              _today.add(f);
-              await _report();
-            }
+            if (f != null) { _last = f; _today.add(f); await _report(); }
+            else { result = 'failed'; reason = 'No location fix - is location set to "Allow all the time"?'; }
             break;
           case 'lock':
-            await PhoneData.deviceLock();
+            final ok = await PhoneData.deviceLock();
+            if (!ok) { result = 'failed'; reason = 'Device Admin not granted. Open the agent → Permissions → Allow uninstall lock.'; }
             break;
           case 'ring':
           case 'siren':
@@ -490,20 +500,26 @@ class Agent {
             await PhoneData.stopRing();
             break;
           case 'wipe':
-            await PhoneData.deviceWipe(); // factory reset - admin anti-theft last resort
+            final ok = await PhoneData.deviceWipe();
+            if (!ok) { result = 'failed'; reason = 'Device Admin not granted - cannot wipe without it.'; }
             break;
           case 'message':
-            if (arg.isNotEmpty) await PhoneData.showMessage(arg);
+            if (arg.isEmpty) { result = 'noop'; reason = 'Empty message text.'; }
+            else await PhoneData.showMessage(arg);
             break;
           case 'safedns_on':
           case 'safedns_off':
-            // Monitor-only build (Rakesh, 21 Dec): content filtering is disabled. Always ensure the VPN is OFF
-            // so no app is ever filtered or broken, whatever the command says.
             await PhoneData.safeDnsOff();
             _safeDnsOn = false;
+            result = 'noop'; reason = 'Content filtering is disabled in this build (monitor-only).';
             break;
+          default:
+            result = 'unknown'; reason = 'Agent 1.14.16 does not know cmd "$cmd" - app probably sent a newer command.';
         }
-      } catch (_) {}
+      } catch (e) {
+        result = 'error'; reason = '$e';
+      }
+      unawaited(sender.reportCommandResult(settings.deviceId, cmd, result, reason));
     }
   }
 

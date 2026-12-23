@@ -99,8 +99,13 @@ async function ensureSchema(env) {
     await env.DB.exec("CREATE TABLE IF NOT EXISTS reports (device TEXT NOT NULL, name TEXT NOT NULL, kind TEXT, body TEXT, updated INTEGER, PRIMARY KEY (device, name))");
     await env.DB.exec("CREATE TABLE IF NOT EXISTS policies (device TEXT PRIMARY KEY, json TEXT, updated INTEGER)");
     await env.DB.exec("CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, cmd TEXT, arg TEXT, at TEXT)");
+    // cmd_results: agent posts here after it runs a command, so the admin can show the ACTUAL outcome
+    // (succeeded / failed-because-of-X) instead of just "delivered". Fix for the class of bug where an
+    // admin tap shows success but nothing actually happened on the phone (Rakesh, 23 Dec).
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS cmd_results (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, cmd TEXT, result TEXT, reason TEXT, at INTEGER)");
     await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_reports_kind ON reports(kind)");
     await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_commands_device ON commands(device)");
+    await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_cmd_results_device ON cmd_results(device,id)");
     _schemaReady = true;
   } catch (e) { /* leave _schemaReady false so the next request retries */ }
 }
@@ -196,20 +201,56 @@ async function getCmds(env, url) {
   }
   return json({ commands: list.map((c) => ({ cmd: c.cmd, arg: c.arg, at: c.at })) });
 }
+// Agent posts here after running a command so the admin can see the real outcome.
+async function putCmdResult(req, env) {
+  const b = await req.json().catch(() => ({}));
+  const dev = String(b.dev || "").trim();
+  const cmd = String(b.cmd || "").trim();
+  const result = String(b.result || "").trim().toLowerCase(); // ok / failed / error / noop
+  const reason = String(b.reason || "").slice(0, 300);
+  if (!dev || !cmd) return json({ error: "bad request" }, 400);
+  await env.DB.prepare("INSERT INTO cmd_results (device,cmd,result,reason,at) VALUES (?,?,?,?,?)")
+    .bind(dev, cmd, result, reason, Date.now()).run();
+  // Cap per device so an abused device can't fill the DB
+  await env.DB.prepare(
+    "DELETE FROM cmd_results WHERE device=? AND id NOT IN (SELECT id FROM cmd_results WHERE device=? ORDER BY id DESC LIMIT 50)")
+    .bind(dev, dev).run();
+  return json({ ok: true });
+}
+
+// Admin reads here to show the "last N command outcomes" for a device.
+async function getCmdHistory(env, url) {
+  const dev = devParam(url);
+  if (!dev) return json({ error: "need dev" }, 400);
+  const rows = await env.DB.prepare(
+    "SELECT cmd,result,reason,at FROM cmd_results WHERE device=? ORDER BY id DESC LIMIT 20").bind(dev).all();
+  return json({ results: rows.results || [] });
+}
+
 async function addCmd(req, env) {
   const b = await req.json().catch(() => ({}));
   const dev = String(b.dev || "").trim(), cmd = String(b.cmd || "").trim(), arg = String(b.arg || "");
   if (!dev || !cmd) return json({ error: "bad request" }, 400);
-  // Collapse ring/stopring so impatient taps don't pile up (Rakesh, 23 Dec - home phone kept ringing
-  // because 10 stop-ring taps were sandwiched between queued rings). stopring purges ALL pending ring
-  // commands for the same device; new ring purges ALL pending stopring. Last-write-wins for this pair.
+  // Dedupe: if the SAME cmd+arg was queued or executed for this device in the last 60 seconds, skip. No
+  // more "tapped 10 times, 10 queued" (Rakesh, 23 Dec). One tap per minute per cmd+arg is the ceiling.
+  const nowStr = new Date().toISOString().slice(0, 19).replace("T", " ");
+  const cutoffStr = new Date(Date.now() - 60000).toISOString().slice(0, 19).replace("T", " ");
+  const recentPending = await env.DB.prepare(
+    "SELECT id FROM commands WHERE device=? AND cmd=? AND arg=? AND at > ? LIMIT 1")
+    .bind(dev, cmd, arg, cutoffStr).first();
+  if (recentPending) return json({ result: "deduped_pending", note: "Same command already queued in the last minute - ignoring this tap." });
+  const recentDone = await env.DB.prepare(
+    "SELECT id FROM cmd_results WHERE device=? AND cmd=? AND at > ?")
+    .bind(dev, cmd, Date.now() - 60000).first();
+  if (recentDone) return json({ result: "deduped_done", note: "Same command ran on the phone in the last minute - ignoring this tap." });
+  // Collapse ring/stopring so impatient taps don't pile up. stopring purges pending ring, ring purges pending stopring.
   if (cmd === "stopring" || cmd === "stop") {
     await env.DB.prepare("DELETE FROM commands WHERE device=? AND cmd IN ('ring','siren')").bind(dev).run();
   } else if (cmd === "ring" || cmd === "siren") {
     await env.DB.prepare("DELETE FROM commands WHERE device=? AND cmd='stopring'").bind(dev).run();
   }
   await env.DB.prepare("INSERT INTO commands (device,cmd,arg,at) VALUES (?,?,?,?)")
-    .bind(dev, cmd, arg, new Date().toISOString().slice(0, 19).replace("T", " ")).run();
+    .bind(dev, cmd, arg, nowStr).run();
   // cap the queue so an offline phone can't pile up commands forever
   await env.DB.prepare(
     "DELETE FROM commands WHERE device=? AND id NOT IN (SELECT id FROM commands WHERE device=? ORDER BY id DESC LIMIT 20)")
@@ -348,6 +389,10 @@ export default {
         if (!agentOk(req, env)) return json({ error: "not accepted" }, 403);
         return getCmds(env, url);
       }
+      if (p === "/api/phone-cmd-result" && m === "POST") {
+        if (!agentOk(req, env)) return json({ error: "not accepted" }, 403);
+        return putCmdResult(req, env);
+      }
 
       // ---- admin endpoints (owner Google sign-in) ----
       if (p === "/api/state" && m === "GET") {
@@ -365,6 +410,10 @@ export default {
       if (p === "/api/phone-cmd" && m === "POST") {
         if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
         return addCmd(req, env);
+      }
+      if (p === "/api/cmd-history" && m === "GET") {
+        if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
+        return getCmdHistory(env, url);
       }
       // ---- helper chatbot (ndcloud.pacheriya.com/helper) ----
       // The key stays in the browser; Claude is called with tool-use so it can actually DO things in

@@ -181,4 +181,12 @@ class Cloud {
     final r = await _post('/api/phone-cmd', {'dev': dev, 'cmd': cmd, 'arg': arg});
     return r != null && r.statusCode == 200;
   }
+
+  /// Like sendCmd but returns the server's JSON body - lets the admin see "deduped_pending" /
+  /// "deduped_done" responses from the 60-second dedupe gate and show the real outcome.
+  static Future<Map<String, dynamic>?> sendCmdDetailed(String dev, String cmd, {String arg = ''}) async {
+    final r = await _post('/api/phone-cmd', {'dev': dev, 'cmd': cmd, 'arg': arg});
+    if (r == null) return null;
+    try { return Map<String, dynamic>.from(jsonDecode(r.body) as Map); } catch (_) { return {}; }
+  }
 }

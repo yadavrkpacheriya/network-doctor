@@ -686,11 +686,16 @@ class _PhonesScreenState extends State<PhonesScreen> {
   }
 
   Future<void> _cmd(Map<String, dynamic> phone, String cmd, {String arg = '', String ok = 'Sent'}) async {
-    final good = await Cloud.sendCmd('${phone['id']}', cmd, arg: arg);
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(good ? ok : 'Could not send - check your connection / sign-in.')));
-    }
+    final resp = await Cloud.sendCmdDetailed('${phone['id']}', cmd, arg: arg);
+    if (!mounted) return;
+    final msg = resp == null
+        ? 'Could not send - check your connection / sign-in.'
+        : switch (resp['result']) {
+            'deduped_pending' => 'Already queued in the last minute - ignored.',
+            'deduped_done' => 'Already ran on the phone in the last minute - ignored.',
+            _ => ok,
+          };
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   // Remote factory reset - destructive and irreversible, so it needs an explicit confirmation.
