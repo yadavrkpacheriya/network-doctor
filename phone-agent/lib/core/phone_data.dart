@@ -11,6 +11,15 @@ import 'report.dart';
 class PhoneData {
   static const _ch = MethodChannel('nd_agent/phone');
 
+  /// Register a callback that fires when the native side pings 'wake' (screen on, user unlock, network
+  /// reconnect). The agent uses this to trigger an IMMEDIATE pollCommands / heartbeat instead of waiting
+  /// for the next 3-second timer tick - making a command land within ~1 second of the phone waking.
+  static void onWake(void Function() cb) {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'wake') { try { cb(); } catch (_) {} }
+    });
+  }
+
   /// Has the user granted "usage access" in Settings? App-usage time needs it; without it the list is empty.
   static Future<bool> hasUsageAccess() async {
     try {

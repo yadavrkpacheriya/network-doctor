@@ -39,24 +39,44 @@ class MainActivity : FlutterActivity() {
     private val channelName = "nd_agent/phone"
 
     companion object {
-        // STATIC so the MediaPlayer survives MainActivity recreation. Previously the player field was per-
-        // instance: Android would destroy MainActivity (very common on realme/Xiaomi), a new instance was
-        // created with player = null, and a subsequent stopRing had nothing to stop while the orphaned old
-        // player kept looping forever. One static player, always stoppable from any activity instance.
+        // STATIC so the MediaPlayer survives MainActivity recreation (Realme/Xiaomi kill activities aggressively).
         @Volatile private var player: MediaPlayer? = null
+        // Static reference to the current channel - lets any BroadcastReceiver push an "wake, go poll now"
+        // event into Dart without needing an Activity to be visible. This is what makes a locked phone
+        // respond to commands within 1-2 seconds of its screen turning on instead of waiting for the next
+        // timer tick (Rakesh, 23 Dec - half-hour delay to Ring).
+        @Volatile var liveChannel: MethodChannel? = null
         fun killRing() {
             try { player?.stop() } catch (_: Exception) {}
             try { player?.release() } catch (_: Exception) {}
             player = null
         }
+        fun pingWake() {
+            try { liveChannel?.invokeMethod("wake", null) } catch (_: Exception) {}
+        }
     }
+
+    private var screenReceiver: BroadcastReceiver? = null
 
     private fun dpm() = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     private fun admin() = ComponentName(this, NdAdminReceiver::class.java)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        liveChannel = ch
+        // Register ONCE per process: whenever the phone wakes or the network reconnects, push a "wake"
+        // event into Dart so pollCommands + heartbeat fire immediately - no waiting for the next timer.
+        if (screenReceiver == null) {
+            screenReceiver = object : BroadcastReceiver() { override fun onReceive(c: Context?, i: Intent?) { pingWake() } }
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction("android.net.conn.CONNECTIVITY_CHANGE")
+            }
+            try { applicationContext.registerReceiver(screenReceiver, f) } catch (_: Exception) {}
+        }
+        ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "adminActive" -> result.success(dpm().isAdminActive(admin()))

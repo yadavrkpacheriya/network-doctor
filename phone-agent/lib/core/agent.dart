@@ -17,7 +17,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.16';
+const agentVersion = '1.14.17';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -383,12 +383,17 @@ class Agent {
     _shotTimer = Timer.periodic(const Duration(minutes: 1), (_) => maybeShoot());
     // remote actions: pick up pending commands from the admin app every ~15s
     _cmdTimer?.cancel();
-    _cmdTimer = Timer.periodic(const Duration(seconds: 15), (_) => pollCommands());
+    // Poll every 3s for commands (was 15s). Doesn't fix the real "agent killed by OEM" latency, but when
+    // the agent IS alive, commands land within ~3 seconds instead of ~15.
+    _cmdTimer = Timer.periodic(const Duration(seconds: 3), (_) => pollCommands());
+    // Wake trigger: native BroadcastReceiver pings us on screen-on / user-unlock / network-reconnect, so
+    // commands land within ~1 second of the phone waking instead of waiting for the next 3s timer tick.
+    PhoneData.onWake(() { pollCommands(); heartbeat(); });
     // heartbeat: every ~45s resend the latest location (fresh "last seen") and drain the outbox. This is what
     // makes location sharing reliable on a slow or on-and-off link - the newest fix keeps retrying on its own,
     // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
     _beatTimer?.cancel();
-    _beatTimer = Timer.periodic(const Duration(seconds: 45), (_) => heartbeat());
+    _beatTimer = Timer.periodic(const Duration(seconds: 20), (_) => heartbeat());
     // Device Owner path: the one way to make every future update, permission and lockdown truly zero-touch.
     // When enrolled, auto-grant all runtime permissions and hard-block uninstall right now, so nothing is ever
     // asked from the phone's user again (Rakesh, 23 Dec - "don't want to repeat installation series").
