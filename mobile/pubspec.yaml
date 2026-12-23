@@ -1,7 +1,7 @@
 name: network_doctor
 description: "Network Doctor - scan your Wi-Fi network and view the Network Doctor PC monitor."
 publish_to: 'none'
-version: 1.115.0+132
+version: 1.115.1+133
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -29,6 +29,9 @@ dependencies:
   flutter_local_notifications: 19.4.2
   # 0.10+ supports the current Flutter Android embedding (0.5.x used the removed v1 plugin API and won't compile).
   workmanager: 0.10.10
+  # Phone map: proper OpenStreetMap tiles (no API key, free) + polyline trail. flutter_map v7 works with Flutter 3+.
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
 
 # flutter_local_notifications (via flutter_local_notifications_linux) wants dbus ^0.7, but network_info_plus
 # (via nm) wants dbus ^0.8 - an unresolvable clash. Force one dbus for the whole tree. This only affects the

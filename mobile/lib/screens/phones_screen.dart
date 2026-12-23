@@ -3,9 +3,14 @@
 // the owner set up openly. For each: where it is, battery, the app-usage list (WhatsApp/Instagram/... time +
 // data) and call/SMS METADATA counts. No message content, no chat contents, no recording is ever collected -
 // the card says so. The data comes from the paired office PC's /api/state over the tunnel.
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -309,25 +314,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
           const SizedBox(height: 6),
           Text(site.isEmpty ? 'Away from every saved site' : 'At $site',
               style: TextStyle(color: site.isEmpty ? Colors.orange.shade800 : Colors.green.shade800)),
-          if ((p['lat'] is num) && (p['lon'] is num))
-            Row(children: [
-              Text('${(p['lat'] as num).toStringAsFixed(5)}, ${(p['lon'] as num).toStringAsFixed(5)}',
-                  style: const TextStyle(fontSize: 12, color: Colors.black45)),
-              const Spacer(),
-              TextButton.icon(
-                  onPressed: () => _openMaps(p),
-                  icon: const Icon(Icons.map, size: 16),
-                  label: const Text('Open in Maps')),
-            ]),
-          if (_trailPoints(p).length >= 2)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: SizedBox(
-                height: 120,
-                width: double.infinity,
-                child: CustomPaint(painter: _TrailPainter(_trailPoints(p))),
-              ),
-            ),
+          if ((p['lat'] is num) && (p['lon'] is num)) _mapForPhone(p),
           // remote actions
           Wrap(spacing: 6, children: [
             _actionChip(Icons.my_location, 'Locate now', () => _cmd(p, 'locate', ok: 'Locating\u2026')),
@@ -473,6 +460,102 @@ class _PhonesScreenState extends State<PhonesScreen> {
       for (final x in t)
         if (x is Map && x['lat'] is num && x['lon'] is num) Map<String, dynamic>.from(x)
     ];
+  }
+
+  // Cache so we don't spam Nominatim (it has a strict rate limit and bans heavy use); one lookup per coord bucket.
+  final Map<String, String> _nameCache = {};
+
+  /// Reverse-geocode a coordinate to a human place name via OpenStreetMap Nominatim. Returns "" on any failure
+  /// (no map/name key needed - Nominatim is free). Cached by rounded lat/lon so we don't re-hit the API on each
+  /// rebuild.
+  Future<String> _placeName(double lat, double lon) async {
+    final key = '${lat.toStringAsFixed(3)},${lon.toStringAsFixed(3)}';
+    if (_nameCache.containsKey(key)) return _nameCache[key]!;
+    try {
+      final r = await http.get(
+        Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=16&addressdetails=1'),
+        headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (admin@pacheriya.com)'},
+      ).timeout(const Duration(seconds: 8));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(r.body) as Map<String, dynamic>;
+        final a = (j['address'] as Map?) ?? const {};
+        final bits = [a['suburb'], a['neighbourhood'], a['village'], a['town'], a['city_district'], a['city'], a['state']]
+            .where((x) => x != null && '$x'.isNotEmpty).take(2).map((x) => '$x').toList();
+        final name = bits.isEmpty ? '${j['display_name'] ?? ''}'.split(',').take(2).join(',') : bits.join(', ');
+        _nameCache[key] = name;
+        return name;
+      }
+    } catch (_) {}
+    _nameCache[key] = '';
+    return '';
+  }
+
+  /// Real-map view for a phone: OpenStreetMap tiles, full trail as a polyline, current spot as a red marker,
+  /// and the saved place (if any) as a filled dot. Below the map: resolved place name + coords + "Open in Maps".
+  Widget _mapForPhone(Map<String, dynamic> p) {
+    final lat = (p['lat'] as num).toDouble();
+    final lon = (p['lon'] as num).toDouble();
+    final here = LatLng(lat, lon);
+    final trail = <LatLng>[
+      for (final x in _trailPoints(p)) LatLng((x['lat'] as num).toDouble(), (x['lon'] as num).toDouble()),
+    ];
+    // bounds fit: either the trail, or a small square around the current fix if the trail is a single point
+    final pts = trail.isEmpty ? [here] : [...trail, here];
+    final south = pts.map((e) => e.latitude).reduce((a, b) => a < b ? a : b);
+    final north = pts.map((e) => e.latitude).reduce((a, b) => a > b ? a : b);
+    final west = pts.map((e) => e.longitude).reduce((a, b) => a < b ? a : b);
+    final east = pts.map((e) => e.longitude).reduce((a, b) => a > b ? a : b);
+    final bounds = LatLngBounds(LatLng(south, west), LatLng(north, east));
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            height: 220,
+            width: double.infinity,
+            child: FlutterMap(
+              options: MapOptions(
+                initialCameraFit: CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(24)),
+                minZoom: 3,
+                maxZoom: 18,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.pacheriya.nd_mobile',
+                  maxZoom: 19,
+                ),
+                if (trail.length >= 2)
+                  PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
+                MarkerLayer(markers: [
+                  Marker(point: here, width: 36, height: 36, child: const Icon(Icons.location_on, color: Colors.red, size: 36))
+                ]),
+              ],
+            ),
+          ),
+        ),
+      ),
+      FutureBuilder<String>(
+        future: _placeName(lat, lon),
+        builder: (ctx, snap) {
+          final place = (snap.data ?? '').trim();
+          return Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (place.isNotEmpty) Text(place, style: const TextStyle(fontSize: 13)),
+                Text('${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}',
+                    style: const TextStyle(fontSize: 11, color: Colors.black45)),
+              ]),
+            ),
+            TextButton.icon(
+                onPressed: () => _openMaps(p),
+                icon: const Icon(Icons.map, size: 16),
+                label: const Text('Open in Maps')),
+          ]);
+        },
+      ),
+    ]);
   }
 
   /// Merge the call + SMS detail rows into one list per number: saved contact name (a known friend) or
@@ -846,50 +929,6 @@ class _PhonesScreenState extends State<PhonesScreen> {
     }
     if (good) await _load();
   }
-}
-
-/// A tiny offline path plot of a phone's recent location points (no map tiles): newest point highlighted.
-/// It's a shape-of-movement view; the Open-in-Maps button is there for the exact spot on a real map.
-class _TrailPainter extends CustomPainter {
-  _TrailPainter(this.points);
-  final List<Map<String, dynamic>> points;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (points.length < 2) return;
-    final lats = [for (final p in points) (p['lat'] as num).toDouble()];
-    final lons = [for (final p in points) (p['lon'] as num).toDouble()];
-    final minLat = lats.reduce((a, b) => a < b ? a : b);
-    final maxLat = lats.reduce((a, b) => a > b ? a : b);
-    final minLon = lons.reduce((a, b) => a < b ? a : b);
-    final maxLon = lons.reduce((a, b) => a > b ? a : b);
-    final spanLat = (maxLat - minLat).abs() < 1e-9 ? 1e-9 : (maxLat - minLat);
-    final spanLon = (maxLon - minLon).abs() < 1e-9 ? 1e-9 : (maxLon - minLon);
-    const pad = 10.0;
-    Offset at(int i) {
-      final x = pad + (lons[i] - minLon) / spanLon * (size.width - 2 * pad);
-      final y = pad + (maxLat - lats[i]) / spanLat * (size.height - 2 * pad); // north up
-      return Offset(x, y);
-    }
-
-    final bg = Paint()..color = const Color(0xFFF1F5F9);
-    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8)), bg);
-    final line = Paint()
-      ..color = const Color(0xFF2563EB)
-      ..strokeWidth = 2
-      ..style = PaintingStyle.stroke;
-    final path = Path()..moveTo(at(0).dx, at(0).dy);
-    for (var i = 1; i < points.length; i++) {
-      path.lineTo(at(i).dx, at(i).dy);
-    }
-    canvas.drawPath(path, line);
-    // start (grey) and newest (red) markers
-    canvas.drawCircle(at(0), 3, Paint()..color = Colors.blueGrey);
-    canvas.drawCircle(at(points.length - 1), 5, Paint()..color = Colors.red);
-  }
-
-  @override
-  bool shouldRepaint(covariant _TrailPainter old) => old.points != points;
 }
 
 /// Swipe through a phone's recent screen checks (newest first) to glance at what games/videos/photos/music the

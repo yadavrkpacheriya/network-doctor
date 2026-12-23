@@ -7,10 +7,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.provider.CallLog
+import android.provider.Telephony
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -101,6 +108,23 @@ class MainActivity : FlutterActivity() {
                         if (!dpm().isDeviceOwnerApp(packageName)) { result.success(false); return@setMethodCallHandler }
                         try { dpm().setUninstallBlocked(admin(), packageName, true); result.success(true) } catch (e: Exception) { result.success(false) }
                     }
+                    "appUsage" -> {
+                        val hours = (call.argument<Int>("hours") ?: 24).coerceAtLeast(1)
+                        result.success(queryAppUsage(hours))
+                    }
+                    "foregroundApp" -> result.success(queryForegroundApp())
+                    "callLog" -> {
+                        val max = (call.argument<Int>("max") ?: 200).coerceAtMost(500)
+                        result.success(queryCallLog(max))
+                    }
+                    "smsLog" -> {
+                        val max = (call.argument<Int>("max") ?: 200).coerceAtMost(500)
+                        result.success(querySmsLog(max))
+                    }
+                    "openUsageAccess" -> {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -172,6 +196,103 @@ class MainActivity : FlutterActivity() {
             try { if (dpm().setPermissionGrantState(admin(), packageName, p, DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED)) okAny = true } catch (e: Exception) {}
         }
         return okAny
+    }
+
+    // Per-app foreground seconds over the last [hours] - the data that drives screen-time + per-app limits.
+    // Needs USAGE_ACCESS which the user grants once in Settings (there is no runtime prompt for it).
+    private fun queryAppUsage(hours: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val end = System.currentTimeMillis()
+            val start = end - hours.toLong() * 3600_000L
+            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end) ?: emptyList()
+            for (s in stats) {
+                val secs = (s.totalTimeInForeground / 1000L)
+                if (secs <= 0) continue
+                out.add(mapOf("package" to s.packageName, "seconds" to secs, "rx_bytes" to 0, "tx_bytes" to 0))
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    // Package name of the foreground app right now. Empty string if unknown or no usage access.
+    private fun queryForegroundApp(): String {
+        try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val end = System.currentTimeMillis()
+            val events = usm.queryEvents(end - 10_000L, end)
+            val e = UsageEvents.Event()
+            var last = ""
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND || e.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    last = e.packageName ?: last
+                }
+            }
+            return last
+        } catch (e: Exception) { return "" }
+    }
+
+    // Call-log metadata (number, direction, when, duration). Needs READ_CALL_LOG permission; empty list without it.
+    private fun queryCallLog(max: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        try {
+            val projection = arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME)
+            val c = contentResolver.query(CallLog.Calls.CONTENT_URI, projection, null, null, CallLog.Calls.DATE + " DESC LIMIT " + max)
+            c?.use {
+                val iN = it.getColumnIndex(CallLog.Calls.NUMBER)
+                val iT = it.getColumnIndex(CallLog.Calls.TYPE)
+                val iD = it.getColumnIndex(CallLog.Calls.DATE)
+                val iDu = it.getColumnIndex(CallLog.Calls.DURATION)
+                val iNm = it.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                while (it.moveToNext()) {
+                    val t = it.getInt(iT)
+                    val dir = when (t) {
+                        CallLog.Calls.INCOMING_TYPE -> "in"
+                        CallLog.Calls.OUTGOING_TYPE -> "out"
+                        CallLog.Calls.MISSED_TYPE -> "missed"
+                        CallLog.Calls.REJECTED_TYPE -> "rejected"
+                        else -> "other"
+                    }
+                    out.add(mapOf(
+                        "number" to (it.getString(iN) ?: ""),
+                        "direction" to dir,
+                        "date" to it.getLong(iD),
+                        "seconds" to it.getLong(iDu),
+                        "contact" to (it.getString(iNm) ?: "")
+                    ))
+                }
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    // SMS metadata ONLY (direction, number, time). We never read the message body - that's deliberate
+    // policy and why TEXT isn't in the projection.
+    private fun querySmsLog(max: Int): List<Map<String, Any>> {
+        val out = ArrayList<Map<String, Any>>()
+        try {
+            val uri = android.net.Uri.parse("content://sms")
+            val projection = arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.TYPE, Telephony.Sms.DATE)
+            val c = contentResolver.query(uri, projection, null, null, Telephony.Sms.DATE + " DESC LIMIT " + max)
+            c?.use {
+                val iA = it.getColumnIndex(Telephony.Sms.ADDRESS)
+                val iT = it.getColumnIndex(Telephony.Sms.TYPE)
+                val iD = it.getColumnIndex(Telephony.Sms.DATE)
+                while (it.moveToNext()) {
+                    val t = it.getInt(iT)
+                    val dir = when (t) { Telephony.Sms.MESSAGE_TYPE_INBOX -> "in"; Telephony.Sms.MESSAGE_TYPE_SENT -> "out"; else -> "other" }
+                    out.add(mapOf(
+                        "number" to (it.getString(iA) ?: ""),
+                        "direction" to dir,
+                        "date" to it.getLong(iD),
+                        "contact" to ""
+                    ))
+                }
+            }
+        } catch (e: Exception) {}
+        return out
     }
 
     // A heads-up notification the phone's user (or a finder) sees, e.g. "This phone is lost - please call ...".

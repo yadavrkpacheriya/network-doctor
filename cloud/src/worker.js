@@ -282,7 +282,20 @@ export default {
         try { const pr = await env.DB.prepare("SELECT COUNT(*) AS c FROM policies").first(); policiesCount = pr ? pr.c : 0; } catch (e) { policiesCount = "NO TABLE"; }
         try { const cr = await env.DB.prepare("SELECT COUNT(*) AS c FROM commands").first(); commandsCount = cr ? cr.c : 0; } catch (e) { commandsCount = "NO TABLE"; }
         const dbgDev = url.searchParams.get("dev");
-        if (dbgDev) { try { const p2 = await env.DB.prepare("SELECT json FROM policies WHERE device=?").bind(dbgDev).first(); policyForDev = p2 ? "present" : "none"; } catch (e) { policyForDev = "NO TABLE"; } }
+        let devAgent = null, devLastReport = null, devLastSeen = null, devPendingCmds = null;
+        if (dbgDev) {
+          try { const p2 = await env.DB.prepare("SELECT json FROM policies WHERE device=?").bind(dbgDev).first(); policyForDev = p2 ? "present" : "none"; } catch (e) { policyForDev = "NO TABLE"; }
+          try {
+            const r2 = await env.DB.prepare("SELECT body,updated FROM reports WHERE device=? AND name=?").bind(dbgDev, `pc-${dbgDev}.json`).first();
+            if (r2) {
+              const b = JSON.parse(r2.body) || {};
+              devAgent = b.agent || null;
+              devLastReport = b.time || null;
+              devLastSeen = r2.updated; // ms
+            }
+          } catch (e) {}
+          try { const cc = await env.DB.prepare("SELECT COUNT(*) AS c FROM commands WHERE device=?").bind(dbgDev).first(); devPendingCmds = cc ? cc.c : 0; } catch (e) {}
+        }
         return json({
           total_reports: rs.length,
           pc_kind_rows: pc.length,
@@ -295,6 +308,10 @@ export default {
           policies_count: policiesCount, // "NO TABLE" = schema was missing (now self-healed)
           commands_count: commandsCount,
           policy_for_dev: policyForDev, // ?dev=Phone-XXXX -> present/none
+          dev_agent_version: devAgent, // ?dev=... -> what version the phone last reported running
+          dev_report_time: devLastReport, // ISO time from the phone's clock
+          dev_last_seen_ms: devLastSeen, // our clock, ms
+          dev_pending_cmds: devPendingCmds,
         });
       }
 
