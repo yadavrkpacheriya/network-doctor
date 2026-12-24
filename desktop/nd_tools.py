@@ -1552,6 +1552,15 @@ def report_issues(db):
     for host, r in sorted((db.get("pc_reports") or {}).items()):
         for a in r.get("links") or []:
             nm = f"{host} ({r.get('ip', '')}) {a.get('name', '')}"
+            # Rakesh, 24 Dec: 'no option for make this type of alert remove permanently which need
+            # not do anything special'. Root cause: this was flagging WIRELESS adapters as cable
+            # faults. Wi-Fi 802.11 is always half-duplex by protocol spec - it's not a bug, and
+            # there is no cable to replace. Skip any adapter whose name or type says wireless.
+            desc = f"{a.get('name', '')} {a.get('desc', '')} {a.get('type', '')}".lower()
+            is_wireless = ("wi-fi" in desc or "wifi" in desc or "wireless" in desc or "802.11" in desc
+                           or "wlan" in desc)
+            if is_wireless:
+                continue   # Wi-Fi link stats don't map to cable health
             if a.get("duplex") is False:
                 half.append(f"{nm}: half duplex at {a.get('speed', '?')}")
             elif 0 < int(a.get("bps") or 0) <= 100_000_000:

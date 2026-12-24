@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.106"
+VERSION = "9.107"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -10808,18 +10808,22 @@ class App(tk.Tk):
         return removed
 
     def _reset_dismissed_issues(self):
-        """Bring back any recurring issues the user dismissed from the 'Send to Claude' banner (Rakesh, 15 Dec)."""
+        """Bring back any recurring issues the user dismissed from the 'Send to Claude' banner (Rakesh, 15 Dec)
+        AND any alert types permanently muted via 'Never show this type of alert again' (Rakesh, 24 Dec)."""
         from tkinter import messagebox
         st = self._settings()
         n = len(st.get("dismissed_issue_sigs") or [])
-        if not n:
-            messagebox.showinfo(APP, "No issues are dismissed - nothing to reset.")
+        mt = len(st.get("mute_titles") or [])
+        if not n and not mt:
+            messagebox.showinfo(APP, "Nothing is dismissed or permanently muted - nothing to reset.")
             return
-        if messagebox.askyesno(APP, "Bring back the %d dismissed issue(s) so they can show on the 'Send to "
-                               "Claude' banner again?" % n):
+        msg = ("Bring back %d dismissed issue(s) and %d permanently-muted alert type(s)?"
+               % (n, mt))
+        if messagebox.askyesno(APP, msg):
             st["dismissed_issue_sigs"] = []
+            st["mute_titles"] = []
             self._save_settings()
-            self.var_status.set("Cleared %d dismissed issue(s)." % n)
+            self.var_status.set("Cleared %d dismissed issue(s) and %d muted alert type(s)." % (n, mt))
 
     def firewall(self, quiet=False):
         if not core.IS_WIN:
@@ -11651,6 +11655,50 @@ class App(tk.Tk):
             self.var_status.set(f"Alerts muted for {round(hours)} hour(s)"
                                 + (" (serious still shown)." if level else ".") + " (still in the health log.)")
 
+    def _mute_title_forever(self, items):
+        """Rakesh, 24 Dec: 'no option for make this type of alert remove permanently which need
+        not do anything special'. Add every alert title in the currently-visible window to a
+        persistent block list so _record_alert / _popup never re-raise them. Scoped by TITLE (not
+        by item text) so a 'Half-duplex cable link on 1 PC(s)' silence covers 'on 5 PC(s)' too.
+        Reversible from Setup > Resets ('Reset dismissed issues' already clears mute_titles)."""
+        titles = set((self._settings().get("mute_titles") or []))
+        for it in (items or []):
+            t = str(it.get("title", "") or it.get("text", "") or "").strip()
+            if not t:
+                continue
+            # Normalize PC-count variations: 'Half-duplex cable link on 3 PC(s)' -> 'Half-duplex cable link on N PC(s)'
+            import re as _re
+            norm = _re.sub(r"on \d+ PC\(s\)", "on N PC(s)", t)
+            titles.add(norm)
+        self._settings()["mute_titles"] = sorted(titles)
+        self._save_settings()
+        # Close any OPEN alerts whose title now matches a muted title so the current popup clears.
+        try:
+            import re as _re
+            muted_norms = set(titles)
+            for a in list(self.alert_log.recent(500)):
+                t = str(a.get("text", ""))[:120]
+                norm = _re.sub(r"on \d+ PC\(s\)", "on N PC(s)", t)
+                for m in muted_norms:
+                    if norm.startswith(m[:40]):
+                        self.alert_log.resolve_matching(a.get("text", ""), "", delete=True)
+                        break
+            self.alert_log.save()
+            self._refresh_alerts()
+        except Exception:
+            pass
+        self.var_status.set(f"This alert type is muted permanently. Undo: Setup > Reset dismissed issues.")
+
+    def _title_muted(self, title):
+        """True if this title is in the permanent block list. Called by _record_alert / _popup."""
+        import re as _re
+        norm = _re.sub(r"on \d+ PC\(s\)", "on N PC(s)", str(title or "")).strip()
+        muted = self._settings().get("mute_titles") or []
+        for m in muted:
+            if norm.startswith(m[:40]):
+                return True
+        return False
+
     def _unmute(self):
         self.alert_mute_until = 0
         self.alert_mute_level = None
@@ -12161,6 +12209,12 @@ class App(tk.Tk):
     def _record_alert(self, sev, text, source):
         """Keeps the alert (time, priority, fix) for the Alerts tab, the export and the phone."""
         try:
+            # Rakesh, 24 Dec: permanently-muted titles never enter the log or pop up.
+            try:
+                if self._title_muted(text):
+                    return None
+            except Exception:
+                pass
             e = self.alert_log.add(sev, text, source, self.lip, self.gw)
             self._alerts_touched()  # debounced save + UI refresh: a burst saves/refreshes once, not per event
             self._auto_fix(e)
@@ -13282,6 +13336,12 @@ class App(tk.Tk):
         every alert used to rebuild, raise and beep the window on its own, so a check that raised ten alerts made
         it flash ten times, and an alert read again from an old report popped again every check. Now the same
         alert pops at most once in 30 minutes, and everything raised close together is shown in ONE refresh."""
+        # Rakesh, 24 Dec: respect permanent per-title mutes - never show the window either.
+        try:
+            if self._title_muted(text):
+                return
+        except Exception:
+            pass
         now = time.time()
         seen = getattr(self, "_popup_seen", None)
         if seen is None:
@@ -13367,6 +13427,13 @@ class App(tk.Tk):
                            command=lambda: mute_and_close(72, "critical"))
             mm.add_command(label="7 days - only serious issues alert",
                            command=lambda: mute_and_close(168, "critical"))
+            mm.add_separator()
+            # Rakesh, 24 Dec: 'no option for make this type of alert remove permanently which need
+            # not do anything special'. Per-ALERT-TITLE permanent mute - closes the window and
+            # never raises this exact alert title again, no matter how often it triggers.
+            mm.add_command(label="Never show this type of alert again",
+                           command=lambda: (self._mute_title_forever(
+                               [{"title": l[2]} for l in self.alert_lines]), w.destroy()))
             mm.add_separator()
             mm.add_command(label="Turn mute off", command=lambda: (self._unmute(), w.destroy()))
             mb["menu"] = mm

@@ -899,7 +899,14 @@ def recipe(text, sev="warning", lip="", gw="", net=""):
                      "Put the router, main switch and the ISP box on a UPS.",
                      "WinBox > System > Health shows the voltage; it should be steady."])
 
-    if "half duplex" in low or "half-duplex" in low or "100 mbps" in low or "cable errors" in low or "crc" in low:
+    # Wi-Fi 802.11 is ALWAYS half-duplex by protocol - the alert 'Half-duplex cable link ... Wi-Fi'
+    # was a false positive that kept telling Rakesh to replace a non-existent patch cable (Rakesh,
+    # 24 Dec). Skip this rule entirely when the text mentions Wi-Fi / wireless - 'half duplex at
+    # 150 Mbps' on a Wi-Fi link is normal behaviour, not a fault. (Wired Ethernet links can still
+    # be flagged; those are the only ones where half-duplex actually signals a cable/port fault.)
+    is_wireless = "wi-fi" in low or "wifi" in low or "wireless" in low or "802.11" in low
+    if not is_wireless and ("half duplex" in low or "half-duplex" in low or "100 mbps" in low or
+                             "cable errors" in low or "crc" in low):
         return _fix(3, "cable", "Bad cable or port (slow / errors)",
                     "Gigabit needs all 8 wires. Half duplex, 100 Mbps or errors mean a damaged cable, a bad crimp "
                     "or an old switch.",
