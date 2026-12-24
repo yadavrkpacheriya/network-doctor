@@ -85,7 +85,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.100"
+VERSION = "9.101"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -989,6 +989,10 @@ class App(tk.Tk):
         self.nav.select("home")
         self.after(1500, self.nav.apply_mode)   # hide internet-only menus if Offline / auto-detected offline
         self._refresh_alerts()
+        # Rakesh, 24 Dec: publish the LAN-known fleet to cloud every minute so admin-phone Chat tools
+        # (list_pcs, run_pc_care) see every office PC - including those still on pre-2.9.51 agents that
+        # only post to the local share. Single background thread, idle if no report_key is set.
+        threading.Thread(target=self._cloud_publish_loop, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -9031,6 +9035,64 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         return out
+
+    def _cloud_publish_fleet(self):
+        """Rakesh, 24 Dec: 'rakesh pc is my own it pc and it is on lan network so its latest data should
+        be available there'. Problem: the admin phone's Chat tool list_pcs reads from the cloud's
+        /api/pc-state, but individual PC agents (including Rakesh's own IT PC) only started reporting to
+        the cloud with agent 2.9.51 - older ones still post only to the LAN share. So the chat said 'no
+        PC is reporting' even though the desktop app on his IT PC had every PC's report sitting in the
+        share locally.
+
+        This method bridges that gap: the desktop app periodically re-publishes every PC report it has
+        in the LAN share to the cloud, using the same report_key the agents use. One HTTP POST per PC
+        per cycle, newest-report-wins semantics (ON CONFLICT DO UPDATE on the cloud side). The admin's
+        chat and PC list then see the full fleet from anywhere even on PCs still running old agents.
+
+        Called on a background thread every ~60s from _cloud_publish_loop(), self-healing (any error on
+        one PC never stops the others; a network failure is just retried the next cycle)."""
+        if not getattr(self, "_cloud_publish_enabled", True):
+            return
+        try:
+            import nd_endpoint as _EP
+            import urllib.request, json as _json
+            key = (self._settings().get("share", {}) or {}).get("report_key", "").strip()
+            if not key:
+                return                      # no key, nothing to authenticate with
+            central, _r = self._rec_root()
+            reports = _EP.read_reports(_EP.default_dirs(central))
+            if not reports:
+                return
+            url_base = "https://ndcloud.pacheriya.com"
+            for rep in reports:
+                host = (rep.get("hostname") or "").strip()
+                if not host:
+                    continue
+                # Mirror the PC agent's wire format: /api/agent?name=pc-<host>.json with X-ND-Report.
+                name = "pc-{}.json".format(host)
+                body = _json.dumps(rep).encode("utf-8")
+                req = urllib.request.Request(
+                    url_base + "/api/agent?name=" + urllib.parse.quote(name) + "&replace=1",
+                    data=body, method="POST",
+                )
+                req.add_header("X-ND-Report", key)
+                req.add_header("Content-Type", "application/json")
+                try:
+                    with urllib.request.urlopen(req, timeout=8) as r:
+                        r.read()
+                except Exception:
+                    continue                 # single-PC failures never block the rest of the fleet
+        except Exception:
+            pass
+
+    def _cloud_publish_loop(self):
+        """Infinite background loop that publishes the fleet to cloud every 60s. Started once from
+        the app's init sequence. Cheap: <1 KB per PC per minute, skipped entirely if no report_key."""
+        import time as _t
+        while True:
+            try: self._cloud_publish_fleet()
+            except Exception: pass
+            _t.sleep(60)
 
     def _recorders_refresh(self, note=False):
         tree = getattr(self, "tree_rec", None)
