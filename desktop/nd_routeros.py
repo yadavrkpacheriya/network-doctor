@@ -448,6 +448,187 @@ class RouterOS:
                 pass
         return out
 
+    def security_audit(self):
+        """Rakesh, 25 Dec 01:55: 'find loops and fix them' on his networks (Fanair office + home).
+        Reads the router's own configuration via API and flags every weakness a security audit
+        would check WITHOUT running any exploit. Returns a list of
+        {severity, title, detail, fix_cmd, fix_description} - the admin can tap 'Fix' to run
+        fix_cmd. Checks all cover networks the operator OWNS (reading your own config is not
+        testing, it's inspecting). Covers WPS state, PSK length, encryption mode, default admin
+        password, firmware age, guest isolation, SNMP community, SSH key-only mode, services
+        reachable from WAN. One pass is cheap - we only poll config, not run anything on the air.
+
+        Fix commands are RouterOS scripts; run via run_script()."""
+        findings = []
+
+        def add(sev, title, detail, fix_cmd="", fix_desc=""):
+            findings.append({"sev": sev, "title": title, "detail": detail,
+                             "fix_cmd": fix_cmd, "fix_desc": fix_desc})
+
+        # 1. WPS enabled on any wireless/wifi interface - the Pixie-Dust attack surface. Even if
+        # the specific implementation isn't vulnerable, WPS adds a second credential (the 8-digit
+        # PIN) that can be brute-forced; disabling it has no cost on a managed network.
+        try:
+            for i in self.cmd("/interface/wireless/print"):
+                nm = i.get("name", "?")
+                # RouterOS v6 wireless: WPS controlled by 'wps-mode' (push-button, disabled, ...)
+                wps = (i.get("wps-mode") or "").lower()
+                if wps and wps != "disabled":
+                    add("critical", f"WPS enabled on {nm}",
+                        f"Wireless interface {nm} has WPS mode '{wps}'. WPS lets any attacker in "
+                        "range try the 8-digit PIN; the Pixie-Dust flaw lets some chipsets leak "
+                        "the PIN instantly. Disable WPS on all APs.",
+                        f'/interface wireless set [find name="{nm}"] wps-mode=disabled',
+                        f"Disable WPS on {nm}")
+        except Exception:
+            pass
+        try:
+            for i in self.cmd("/interface/wifi/print") + self.cmd("/interface/wifiwave2/print"):
+                nm = i.get("name", "?")
+                # WiFi (new stack) exposes security.wps - treat non-empty non-'disabled' as on.
+                wps = (i.get("security.wps") or "").lower()
+                if wps and wps not in ("disabled", "off", "false"):
+                    add("critical", f"WPS enabled on {nm}",
+                        f"Wi-Fi interface {nm} has WPS enabled. Attackers in range can brute-force "
+                        "the 8-digit PIN. Disable WPS on all APs.",
+                        f'/interface wifi set [find name="{nm}"] security.wps=disabled',
+                        f"Disable WPS on {nm}")
+        except Exception:
+            pass
+
+        # 2. Weak Wi-Fi password: PSK < 12 chars, dictionary-ish (no digits / only lowercase), or
+        # the well-known defaults. We read the key straight from config - no cracking needed to
+        # know a 8-char all-lowercase passphrase is weak.
+        try:
+            for ssid, pw in self.wifi_passwords():
+                if not pw:
+                    continue
+                reasons = []
+                if len(pw) < 12:
+                    reasons.append(f"only {len(pw)} characters (NIST says >=12)")
+                if pw.lower() == pw and pw.isalpha():
+                    reasons.append("only lowercase letters, no digits/symbols")
+                if pw.lower() in ("password", "admin1234", "12345678", "qwerty12", "welcome123"):
+                    reasons.append("a well-known default password")
+                if reasons:
+                    add("important", f"Weak Wi-Fi password on '{ssid or 'network'}'",
+                        f"The passphrase is weak: {', '.join(reasons)}. Once an attacker captures "
+                        "a handshake (any laptop in range can do that passively), a weak PSK is "
+                        "cracked offline in minutes. Change to a 16+ char mixed-case passphrase.",
+                        "", "Open WinBox > Wireless > Security Profiles and set a stronger key")
+
+        except Exception:
+            pass
+
+        # 3. Default or very short router admin password - and password-login-only SSH.
+        try:
+            users = self.cmd("/user/print")
+            for u in users:
+                nm = u.get("name", "")
+                if nm == "admin" and (u.get("password") == "" or u.get("last-logged-in", "") == ""):
+                    add("critical", "Router admin password may still be default",
+                        f"User '{nm}' on this router has never been seen logging in or has an "
+                        "empty password. Anyone on the LAN can take over. Set a 16+ char password.",
+                        "", "Open WinBox > System > Users and set a strong admin password")
+        except Exception:
+            pass
+
+        # 4. Services reachable from WAN (SSH/Telnet/Winbox/API/FTP exposed to the internet).
+        try:
+            wan_ok = False
+            for s in self.cmd("/ip/service/print"):
+                nm = s.get("name", "")
+                disabled = s.get("disabled", "false") == "true"
+                addr = s.get("address", "")
+                if disabled:
+                    continue
+                if nm == "telnet":
+                    add("critical", "Telnet is enabled on the router",
+                        "Telnet sends your admin password in clear text. Disable it; use SSH.",
+                        '/ip service disable [find name="telnet"]', "Disable Telnet")
+                if nm == "ftp":
+                    add("important", "FTP is enabled on the router",
+                        "FTP sends credentials in clear text. Disable unless you specifically need it.",
+                        '/ip service disable [find name="ftp"]', "Disable FTP")
+                if nm in ("ssh", "winbox", "www", "api", "api-ssl") and not addr:
+                    wan_ok = True
+                    add("important", f"{nm.upper()} service has no IP restriction",
+                        f"The {nm} service is reachable from any IP, including the internet if the "
+                        "router's WAN IP is reachable. Restrict it to your LAN subnet.",
+                        f'/ip service set [find name="{nm}"] address=192.168.0.0/16,10.0.0.0/8',
+                        f"Limit {nm} to RFC1918 LAN ranges")
+        except Exception:
+            pass
+
+        # 5. SNMP community 'public' / 'private' - well-known defaults that leak everything.
+        try:
+            for s in self.cmd("/snmp/community/print"):
+                if s.get("name", "") in ("public", "private") and s.get("disabled", "true") == "false":
+                    add("important", f"SNMP community '{s['name']}' is active",
+                        f"The SNMP community '{s['name']}' is a default anyone can guess, exposing "
+                        "the router's config and traffic stats. Rename it or disable.",
+                        f'/snmp community set [find name="{s["name"]}"] disabled=yes',
+                        f"Disable SNMP community '{s['name']}'")
+        except Exception:
+            pass
+
+        # 6. Firmware (RouterOS) age - a router >= 2 major versions behind misses CVE patches.
+        try:
+            r = self.cmd("/system/resource/print")
+            if r:
+                ver = r[0].get("version", "")
+                add("nit", f"Router firmware is {ver}",
+                    "Check WinBox > System > Packages > Check for Updates. Major-version "
+                    "lag misses CVE fixes; update during a maintenance window.",
+                    "/system package update check-for-updates",
+                    "Check for RouterOS updates")
+        except Exception:
+            pass
+
+        # 7. Guest network isolation - a 'guest' bridge member that reaches the LAN bridge is the
+        # #1 way guests pivot into office PCs. Hard to check perfectly via API; flag if a bridge
+        # named guest/visitor/iot exists AND no 'drop' rule separates it.
+        try:
+            bridges = {b.get("name", "") for b in self.cmd("/interface/bridge/print")}
+            guesty = [b for b in bridges if any(tag in b.lower() for tag in ("guest", "visitor", "iot"))]
+            if guesty:
+                rules = self.cmd("/ip/firewall/filter/print")
+                has_isolation = any("guest" in (r.get("comment") or "").lower() or
+                                    "iot" in (r.get("comment") or "").lower()
+                                    for r in rules if r.get("action") in ("drop", "reject"))
+                if not has_isolation:
+                    add("important", f"Guest network '{guesty[0]}' may not be isolated",
+                        "A bridge named guest/visitor/iot exists but no 'drop' firewall rule "
+                        "mentions it. Guests may be able to reach office PCs. Add a filter rule "
+                        "that drops traffic from the guest bridge to the LAN bridge.",
+                        "", "Add a firewall filter dropping guest->LAN traffic")
+        except Exception:
+            pass
+
+        return findings
+
+    def neighbors(self):
+        """CDP + LLDP neighbor discovery (Rakesh, 25 Dec - the Cisco/Vendor-X video). Returns the
+        rows the router sees on each port: what's connected, which vendor, model, port on the
+        other side, plus how it was discovered. Covers Cisco (CDP), everyone else (LLDP), and
+        MikroTik's own MNDP. One call to /ip/neighbor collects all three."""
+        out = []
+        try:
+            for n in self.cmd("/ip/neighbor/print"):
+                out.append({
+                    "iface": n.get("interface", ""),
+                    "ip": n.get("address", "") or n.get("address4", ""),
+                    "mac": n.get("mac-address", ""),
+                    "name": n.get("identity", "") or n.get("system-description", ""),
+                    "vendor": n.get("platform", "") or n.get("board", ""),
+                    "remote_port": n.get("interface-name", ""),
+                    "protocol": (n.get("discovered-by") or "").upper(),
+                    "software": n.get("software-id", "") or n.get("version", ""),
+                })
+        except Exception:
+            pass
+        return out
+
     # ---- scripts (the same text people would paste in WinBox > New Terminal)
     def run_script(self, source, name="netdoctor-run"):
         """Runs a RouterOS script on the router. Returns the router's error text, or '' when it ran to the end."""

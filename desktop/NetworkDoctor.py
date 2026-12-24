@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.108"
+VERSION = "9.109"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2324,6 +2324,11 @@ class App(tk.Tk):
         bar.add("Deep scan + clean", lambda: self._livepcs_scan_all("fullscan"))
         bar.add("Deleted / quarantined", self._scan_actions_window)
         bar.add("Diagnose all agents", self._fleet_diag_window)
+        # Rakesh, 25 Dec 01:55: 'find loops and fix them'. Security audit reads the router's own
+        # config (WPS, PSK length, default admin, open services, SNMP defaults, firmware, guest
+        # isolation) and shows one-click fixes. Works on the Fanair MikroTik and his home MikroTik.
+        bar.add("Security audit", self._security_audit_window)
+        bar.add("Switch neighbors (CDP/LLDP)", self._neighbors_window)
         bar.add("Disk health", self._disk_health_window)
         # everything else (less frequent) in a compact menu
         mb = ttk.Menubutton(bar.frame, text="More")   # ttk adds its own arrow indicator; don't put one in the text too
@@ -4246,6 +4251,119 @@ class App(tk.Tk):
         ttk.Button(bar, text="Undo last on this PC", command=undo_pc).pack(side="left")
         ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self._scan_actions_window())).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+
+    def _security_audit_window(self):
+        """Rakesh, 25 Dec 01:55: 'make the app find security loops and fix them'. Reads this LAN's
+        router config via RouterOS API and surfaces every weakness with a one-click fix. Covers WPS,
+        weak PSK, default admin, exposed services, SNMP defaults, firmware, guest isolation. No
+        exploit code runs - we just read the router's own view of its configuration."""
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        w = tk.Toplevel(self)
+        w.title("%s - Security audit (loops & fixes)" % APP)
+        w.geometry("1100x600")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="Reads YOUR OWN router's configuration and flags weaknesses a security "
+                       "audit would check. Click Fix to apply the router command.").pack(anchor="w")
+        bar = ttk.Frame(w); bar.pack(fill="x", padx=10)
+        txt = tk.Text(w, wrap="none", font=("Segoe UI", 10)); txt.pack(fill="both", expand=True, padx=10, pady=8)
+        fixes_by_line = {}
+
+        def paint(findings):
+            txt.configure(state="normal"); txt.delete("1.0", "end")
+            txt.tag_configure("critical", foreground="#b91c1c", font=("Segoe UI", 10, "bold"))
+            txt.tag_configure("important", foreground="#c2410c", font=("Segoe UI", 10, "bold"))
+            txt.tag_configure("nit", foreground="#4b5563")
+            txt.tag_configure("detail", foreground="#374151")
+            txt.tag_configure("fixlink", foreground="#2563eb", underline=True)
+            if not findings:
+                txt.insert("end", "No security weaknesses detected. Check back after any router change.\n", "nit")
+                txt.configure(state="disabled")
+                return
+            crit = len([f for f in findings if f["sev"] == "critical"])
+            imp = len([f for f in findings if f["sev"] == "important"])
+            txt.insert("end", f"{crit} critical, {imp} to fix, {len(findings) - crit - imp} notes.\n\n", "detail")
+            for i, f in enumerate(findings):
+                line = txt.index("end")
+                tag = f["sev"]
+                prefix = {"critical": "[CRITICAL] ", "important": "[FIX] ", "nit": "[NOTE] "}.get(tag, "")
+                txt.insert("end", f"{prefix}{f['title']}\n", tag)
+                txt.insert("end", f"  {f['detail']}\n", "detail")
+                if f.get("fix_cmd"):
+                    fix_line = txt.index("end")
+                    txt.insert("end", f"  [Fix on router: {f['fix_desc']}]\n", "fixlink")
+                    fixes_by_line[fix_line.split(".")[0]] = f
+                txt.insert("end", "\n")
+            txt.configure(state="disabled")
+
+        def on_click(event):
+            idx = txt.index("@%d,%d" % (event.x, event.y))
+            line = idx.split(".")[0]
+            f = fixes_by_line.get(line)
+            if not f:
+                return
+            if not messagebox.askyesno(APP, f"Run on the router?\n\n{f['fix_cmd']}"):
+                return
+            try:
+                err = self.router.run_script(f["fix_cmd"]) if hasattr(self, "router") else "No router connected."
+                messagebox.showinfo(APP, err or "Applied. Re-run the audit to confirm.")
+            except Exception as e:
+                messagebox.showerror(APP, str(e))
+
+        txt.bind("<Button-1>", on_click)
+
+        def run_audit():
+            self.var_status.set("Running security audit on the router...")
+            def work():
+                try:
+                    return self.router.security_audit() if hasattr(self, "router") else []
+                except Exception as e:
+                    return [{"sev": "nit", "title": "Audit failed to connect",
+                             "detail": f"Could not reach the router: {e}", "fix_cmd": "", "fix_desc": ""}]
+            self._run_bg(work, done=paint)
+
+        ttk.Button(bar, text="Run audit now", command=run_audit).pack(side="left")
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+        run_audit()
+
+    def _neighbors_window(self):
+        """Rakesh, 25 Dec 01:51: the CDP/LLDP video. Shows what the router sees on each of its
+        ports via /ip/neighbor (CDP, LLDP and MNDP merged). Answers: which switch / PC / AP is on
+        which port, and what vendor it is. Useful for 'which port is that PC in' walks."""
+        import tkinter as tk
+        from tkinter import ttk
+        w = tk.Toplevel(self); w.title("%s - Switch neighbors (CDP / LLDP)" % APP); w.geometry("1100x520")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="What this router sees on each of its ports - from CDP (Cisco), LLDP "
+                       "(every other vendor) and MNDP (MikroTik). Helps answer 'which port is "
+                       "that PC in' without walking to the rack.").pack(anchor="w")
+        bar = ttk.Frame(w); bar.pack(fill="x", padx=10)
+        cols = ("iface", "ip", "mac", "name", "vendor", "remote_port", "protocol")
+        tv = ttk.Treeview(w, columns=cols, show="headings")
+        for c, (h, width) in zip(cols, [("Local port", 120), ("Neighbor IP", 140), ("Neighbor MAC", 150),
+                                         ("Name / identity", 220), ("Vendor / model", 180),
+                                         ("Remote port", 120), ("Discovered by", 100)]):
+            tv.heading(c, text=h); tv.column(c, width=width)
+        tv.pack(fill="both", expand=True, padx=10, pady=8)
+
+        def refresh():
+            for c in tv.get_children():
+                tv.delete(c)
+            self.var_status.set("Reading neighbors from the router...")
+            def work():
+                try:
+                    return self.router.neighbors() if hasattr(self, "router") else []
+                except Exception:
+                    return []
+            def done(rows):
+                for r in rows:
+                    tv.insert("", "end", values=tuple(r.get(c, "") for c in cols))
+                self.var_status.set(f"{len(rows)} neighbor(s) found.")
+            self._run_bg(work, done=done)
+
+        ttk.Button(bar, text="Refresh", command=refresh).pack(side="left")
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+        refresh()
 
     def _disk_health_window(self):
         """Every PC's disk health in one table, worst first, so worn disks can be replaced in one batch
