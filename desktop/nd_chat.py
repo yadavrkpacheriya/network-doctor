@@ -100,8 +100,13 @@ TOOLS = [
         },
     },
     {
+        "name": "app_diagnose",
+        "description": "Self-diagnose the Network Doctor desktop app and return concrete findings with fixes: 'X is wrong because Y, do Z'. ALWAYS call this FIRST when the user asks a vague 'what's wrong', 'why is it slow', 'something is broken', 'fix it', 'nothing is working', or anything similar. Returns a short ranked list [{severity, title, why, fix}] - read the critical one aloud and tell the user the ONE action to take. Do NOT call app_health first when the question is vague; app_diagnose already includes the relevant facts and the recommended fix.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "app_health",
-        "description": "Get the full diagnostic snapshot of this Network Doctor desktop app: versions, cloud reachability, stale PCs, open alerts, slow operations (last 24h of timings), and anything the watchdog flagged (blank data, screenshot gaps, agents stuck on old versions). Use this when the user asks 'why is X slow', 'what's wrong with the app', 'why is my fleet off', 'everything seems broken'. Returns the same report the 'Copy report for Claude' button produces.",
+        "description": "Get the full diagnostic DUMP (versions, cloud reachability, stale PCs, open alerts, 24h timings, flagged issues + self-diagnosis). Use this only when the user explicitly wants raw data or asks 'show me the report / give me the diagnostic / copy to clipboard'. For 'what's wrong' use app_diagnose instead - it's shorter and gives the fix.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -118,13 +123,15 @@ SYSTEM_PROMPT = (
     "You are the Network Doctor assistant for Rakesh, IT & ERP at Fanair. Be short and action-oriented. "
     "Max 3 lines unless listing items.\n\n"
     "RULES\n"
+    "- VAGUE 'WHAT'S WRONG' QUESTIONS ('something's broken', 'why is it slow', 'nothing works', 'fix this', "
+    "'what's the issue') -> call app_diagnose FIRST, then tell Rakesh the ONE critical finding + its fix in "
+    "one or two sentences. Do NOT ask him for more context. Do NOT list every finding - pick the one "
+    "severity=critical, or if none, the top warn. Mention there are more if any.\n"
     "- When he names a device fuzzily ('Rakesh PC', 'home phone', 'khusboo'), look it up: "
     "always call list_pcs or list_devices first, then match case-insensitive substring of hostname/name/user. "
     "Never ask him to retype it.\n"
-    "- When list_pcs or list_devices returns EMPTY, DON'T give a generic troubleshooting lecture (do not "
-    "say 'check if it's on, restart, firewall...'). Instead call cloud_debug to see what's actually in "
-    "the database and report the specific gap in one line. Example: 'Cloud has 0 PC reports but the LAN "
-    "share has 4. The desktop's cloud-publish loop must not be running - check desktop app is on 9.101+.'\n"
+    "- When list_pcs or list_devices returns EMPTY, DON'T give a generic troubleshooting lecture. "
+    "Call app_diagnose or cloud_debug and report the specific gap in one line.\n"
     "- Bare hostname like KHUSBOO-PC = PC tools. 'phone' = phone tools. 'everything' = loop with the appropriate tool.\n"
     "- For 'show me X' requests, use open_tab.\n"
     "- Don't nag about Lock/Ring/Wipe-of-phone - do what's asked. Wipe-phone is still blocked from the "
@@ -379,6 +386,15 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": str(e)})
 
+    def _tool_app_diagnose(self, args):
+        """Runs the self-diagnosis analyzer and returns findings as JSON. The AI reads these and
+        picks ONE action to tell the user, no more generic troubleshooting lectures."""
+        try:
+            import nd_diag, json as _json
+            return _json.dumps({"findings": nd_diag.analyze(self.app)})
+        except Exception as e:
+            return f'{{"error":"app_diagnose: {e}"}}'
+
     def _tool_app_health(self, args):
         try:
             import nd_diag
@@ -421,6 +437,7 @@ class ChatPage:
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)
             if name == "app_health":      return self._tool_app_health(args)
+            if name == "app_diagnose":    return self._tool_app_diagnose(args)
             return json.dumps({"error": f"unknown tool: {name}"})
         except Exception as e:
             return json.dumps({"error": f"tool {name} threw: {e}"})

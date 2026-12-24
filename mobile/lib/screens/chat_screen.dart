@@ -165,6 +165,74 @@ class _ChatScreenState extends State<ChatScreen> {
     return r.body;
   }
 
+  /// Self-diagnose the admin-side state (cloud reachability, fleet staleness, perms gaps) and
+  /// return concrete findings. The system prompt tells the AI to call this first on any vague
+  /// "what's wrong" question so Rakesh gets one actionable sentence, not a lecture.
+  Future<String> _toolAppDiagnose(Map args) async {
+    final findings = <Map<String, String>>[];
+    // Cloud reach + fleet size
+    try {
+      final r = await http.get(Uri.parse('${Cloud.url}/api/hello')).timeout(const Duration(seconds: 6));
+      if (r.statusCode != 200) {
+        findings.add({'severity': 'critical', 'title': 'Cloud not responding',
+          'why': 'ndcloud.pacheriya.com returned ${r.statusCode}.',
+          'fix': 'Check your internet; the Worker may be down. Try again in a minute.'});
+      }
+    } catch (e) {
+      findings.add({'severity': 'critical', 'title': 'Cloud unreachable',
+        'why': 'Network error: $e', 'fix': 'Check this phone\'s internet.'});
+    }
+    // State fetch
+    try {
+      final r = await http.get(Uri.parse('${Cloud.url}/api/state'), headers: Cloud.authHeaders());
+      if (r.statusCode == 403) {
+        findings.add({'severity': 'critical', 'title': 'Not signed in to cloud',
+          'why': 'Google ID token rejected (403).',
+          'fix': 'Go to Phones > menu > Cloud setup and sign in with your Google account.'});
+      } else if (r.statusCode == 200) {
+        final body = jsonDecode(r.body) as Map;
+        final phones = (body['phones'] as List?) ?? [];
+        int offline = 0, missingPerm = 0;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        for (final p in phones) {
+          final ls = DateTime.tryParse('${p['last_seen']}')?.millisecondsSinceEpoch;
+          if (ls == null || nowMs - ls > 30 * 60 * 1000) offline++;
+          final perms = p['perms'] as Map?;
+          if (perms != null && perms.values.any((v) => v == false)) missingPerm++;
+        }
+        if (phones.isNotEmpty && offline == phones.length) {
+          findings.add({'severity': 'warn', 'title': 'All phones offline',
+            'why': '$offline/${phones.length} phones not reported in 30 min.',
+            'fix': 'Phones may be in deep doze. Open each agent to wake it, or send a Locate command.'});
+        }
+        if (missingPerm > 0) {
+          findings.add({'severity': 'warn', 'title': '$missingPerm phone(s) with missing perms',
+            'why': 'Some sections will stay empty for those phones.',
+            'fix': 'Open each phone card - the orange perms panel lists what\'s missing.'});
+        }
+      }
+    } catch (e) {
+      findings.add({'severity': 'warn', 'title': 'State fetch failed', 'why': '$e', 'fix': 'Retry.'});
+    }
+    try {
+      final r = await http.get(Uri.parse('${Cloud.url}/api/pc-state'), headers: Cloud.authHeaders());
+      if (r.statusCode == 200) {
+        final pcs = (jsonDecode(r.body) as Map)['pcs'] as List? ?? [];
+        if (pcs.isEmpty) {
+          findings.add({'severity': 'warn', 'title': 'No PCs reporting to cloud',
+            'why': 'The admin desktop\'s cloud-publish loop must be down or your office PCs haven\'t auto-updated to agent 2.9.51+.',
+            'fix': 'On IT PC: open app (should be v9.101+), check Setup > self-test; or Setup > "Update agent on THIS PC now".'});
+        }
+      }
+    } catch (_) {}
+    if (findings.isEmpty) {
+      findings.add({'severity': 'info', 'title': 'Admin side looks healthy',
+        'why': 'Cloud reachable, phones reporting, no missing perms detected.',
+        'fix': 'If something still feels off, ask about a specific device by name.'});
+    }
+    return jsonEncode({'findings': findings});
+  }
+
   /// Returns raw cloud diagnostic state — total reports, how many PCs/phones reporting, last-post time,
   /// whether REPORT_KEY is set. The AI calls this when a device unexpectedly isn't in list_pcs /
   /// list_devices, instead of giving the user a generic troubleshooting lecture.
@@ -214,6 +282,7 @@ class _ChatScreenState extends State<ChatScreen> {
         case 'list_pcs': return await _toolListPcs(args);
         case 'run_pc_care': return await _toolRunPcCare(args);
         case 'cloud_debug': return await _toolCloudDebug(args);
+        case 'app_diagnose': return await _toolAppDiagnose(args);
       }
       return '{"error":"unknown tool: $name"}';
     } catch (e) {
@@ -257,6 +326,11 @@ class _ChatScreenState extends State<ChatScreen> {
     {
       'name': 'list_pcs',
       'description': 'List every Windows PC in the fleet that has reported to cloud recently. Includes name, user, ip, agent version, last_seen, battery, os. Use when the user asks about any PC (not a phone) - e.g. "which PCs are online", "show me khusboo-pc", "any PCs with low battery".',
+      'input_schema': {'type': 'object', 'properties': {}},
+    },
+    {
+      'name': 'app_diagnose',
+      'description': 'Self-diagnose the Network Doctor cloud + fleet health and return findings with fixes. ALWAYS call this FIRST for any vague "what\'s wrong / something is broken / why isn\'t X working" question. Returns [{severity, title, why, fix}] - pick the critical/top-warn and tell Rakesh the ONE action in one sentence. Mentions more exist if any.',
       'input_schema': {'type': 'object', 'properties': {}},
     },
     {
@@ -313,6 +387,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 'You are the Network Doctor assistant for Rakesh, IT & ERP at Fanair. Be short and action-oriented. '
                 'Max 3 lines unless listing items.\n\n'
                 'RULES\n'
+                '- VAGUE "what\'s wrong / something is broken / why isn\'t X working / fix this" questions: call app_diagnose FIRST, '
+                'then tell Rakesh the ONE critical finding + its fix in one short sentence. Do not ask for more context first, '
+                'do not list every finding - pick severity=critical, else top warn. Say "more issues too" only if there are.\n'
                 '- When he names a device fuzzily ("Rakesh PC", "home phone", "khusboo"), look it up: always call '
                 'list_pcs or list_devices first, then case-insensitive substring match on hostname/name/user. '
                 'Never ask him to retype it.\n'

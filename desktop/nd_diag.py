@@ -124,6 +124,93 @@ class Diag:
         return {"timings_24h": by_event, "issues_24h": issues[-30:]}
 
 
+def analyze(app) -> list[dict]:
+    """Rakesh, 24 Dec: 'it should be able to diagnos app itself'. Runs a ruleset against the
+    current app state and returns concrete findings - not raw data, but 'X is wrong because Y,
+    do Z'. The AI reads these and tells Rakesh the one actual thing to fix, instead of a
+    generic troubleshooting lecture.
+
+    Each finding: {severity, title, why, fix}. severity in {'critical', 'warn', 'info'}."""
+    out: list[dict] = []
+    d: Diag | None = getattr(app, "diag", None)
+    sumry = d.summary() if d else {"timings_24h": {}, "issues_24h": []}
+
+    # --- 1. Cloud reachability ---
+    try:
+        cs = app.cloud_status() if hasattr(app, "cloud_status") else ""
+    except Exception:
+        cs = ""
+    if cs.startswith("unreachable"):
+        out.append({"severity": "critical", "title": "Cloud unreachable",
+                    "why": f"The self-test cannot reach ndcloud.pacheriya.com ({cs}).",
+                    "fix": "Check this PC's internet, then verify ndcloud.pacheriya.com resolves (curl -I "
+                           "https://ndcloud.pacheriya.com/api/hello). The admin phone's Chat and PC fleet-"
+                           "publish both depend on it."})
+    elif cs == "no key (set up share)":
+        out.append({"severity": "critical", "title": "No report_key configured",
+                    "why": "report_key is empty - every cloud publish is skipped silently. Admin phone will "
+                           "see no PCs, no fleet state.",
+                    "fix": "Go to Setup > Share/Monitoring section and generate or paste a report_key."})
+
+    # --- 2. Stale agents + agent-version drift ---
+    try:
+        stale = list(getattr(app, "_stale_pcs", []) or [])
+        pcs = []
+        if hasattr(app, "_agent_pcs"):
+            try: pcs = list(app._agent_pcs().keys())
+            except Exception: pass
+        if stale:
+            # Did anyone with an old agent version stay stale for >1h? That's the 'agent not updating' bug.
+            names = [s.get("hostname") or s.get("pc") or "?" for s in stale][:5]
+            out.append({"severity": "warn", "title": f"{len(stale)} PC(s) stale for 1h+",
+                        "why": f"Not reporting: {', '.join(names)}{'...' if len(stale) > 5 else ''}.",
+                        "fix": "Right-click each stale PC in Computers > update agent. If YOUR OWN PC is in "
+                               "the list, use Setup > 'Update agent on THIS PC now'. If many, 'Fix everything + "
+                               "update agents' on the Computers tab."})
+    except Exception:
+        pass
+
+    # --- 3. Open alerts storm ---
+    try:
+        alerts = app.alert_log.recent(1000) if hasattr(app, "alert_log") else []
+        open_n = sum(1 for a in alerts if a.get("status") == "open")
+        if open_n > 30:
+            out.append({"severity": "warn", "title": f"{open_n} open alerts",
+                        "why": "A large open-alert count usually means beacon-storm false positives are "
+                               "piling up.",
+                        "fix": "Fixer AI > Alerts > 'Fix all'. Closes false positives, keeps real breaches/"
+                               "hardware faults open."})
+    except Exception:
+        pass
+
+    # --- 4. Slow operations from the timing log ---
+    for name, a in (sumry.get("timings_24h") or {}).items():
+        if a.get("ms_max", 0) > 3000:
+            out.append({"severity": "info", "title": f"{name} is slow",
+                        "why": f"Max {a['ms_max']} ms over {a['n']} calls (avg {a['ms_avg']} ms).",
+                        "fix": "If this is a scan/fix, the first run is slow and later runs cache; if it's "
+                               "a menu tab, report it so it can be paged or made lazy."})
+
+    # --- 5. Watchdog-flagged issues from the last 24h ---
+    for i in (sumry.get("issues_24h") or [])[-5:]:
+        ev = i.get("event", "")
+        detail = i.get("detail", "")
+        if ev == "stale-not-updated":
+            out.append({"severity": "warn", "title": f"Stale-not-updated: {detail.split(' stale')[0]}",
+                        "why": detail,
+                        "fix": "Same as #2 above - force the agent update from the Computers tab."})
+        elif ev == "cloud_unreachable":
+            # Already covered by #1 if still ongoing; don't duplicate.
+            pass
+
+    if not out:
+        out.append({"severity": "info", "title": "Nothing's wrong that I can see",
+                    "why": "Cloud reachable, no stale fleet, alert count normal, no slow operations in the "
+                           "last 24h.",
+                    "fix": "Keep going."})
+    return out
+
+
 def build_report(app) -> str:
     """Markdown diagnostic report Rakesh can paste into any new Claude chat so it has full context
     without re-reading the whole handoff. Keeps it under ~3 KB."""
@@ -176,8 +263,18 @@ def build_report(app) -> str:
             lines.append("## Issues the app flagged (last 24h)")
             for i in sumry["issues_24h"][-15:]:
                 lines.append(f"- [{i['t']}] {i['event']}" + (f" - {i['detail']}" if i["detail"] else ""))
+    # --- self-diagnosis: the AI reads these first and decides what to tell Rakesh ---
+    findings = analyze(app)
+    if findings:
+        lines.append("")
+        lines.append("## Self-diagnosis (what the app thinks is wrong)")
+        for f in findings:
+            sev = f["severity"].upper()
+            lines.append(f"- **[{sev}] {f['title']}**")
+            lines.append(f"  - why: {f['why']}")
+            lines.append(f"  - fix: {f['fix']}")
     lines.append("")
-    lines.append("Paste this into Claude and ask what to fix.")
+    lines.append("Paste this into Claude and ask what to fix. (Or: AI already analyzed it above.)")
     return "\n".join(lines)
 
 
