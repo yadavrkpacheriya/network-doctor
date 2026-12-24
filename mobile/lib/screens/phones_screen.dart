@@ -452,6 +452,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
             // Rakesh, 24 Dec evening (Phone details advance): Refresh forces a live roundtrip.
             // Update pushes 'Mode update' so a stuck 1.14.25 doesn't wait for the hourly cadence.
             _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026')),
+            // Rakesh, 25 Dec 00:38: 'usage record and phone and message history are not available'.
+            // Sync pulls app usage + calls + SMS + policy + fresh location in one go, so after
+            // granting permissions the admin can see history within seconds instead of waiting
+            // for the next 15-min collection tick.
+            _actionChip(Icons.sync, 'Sync all now', () => _cmd(p, 'sync', ok: 'Pulling usage + history\u2026')),
             // Rakesh, 24 Dec eve: 'gap between location and live location'. 15-min live window
             // where the pin refreshes every 45 s - close to Google-share quality.
             _actionChip(Icons.my_location_outlined, 'Live track 15 min',

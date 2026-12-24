@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.32';
+const agentVersion = '1.14.33';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -427,7 +427,9 @@ class Agent {
     }
     // app usage + call/SMS metadata are collected on a slow timer (not per-GPS-fix): once at start, then hourly.
     _usageTimer?.cancel();
-    _usageTimer = Timer.periodic(const Duration(hours: 1), (_) => collectUsage());
+    // Rakesh, 25 Dec 00:38: was hourly; now every 15 min so app usage, calls and SMS history
+    // appear in the admin within minutes instead of up to an hour after granting permissions.
+    _usageTimer = Timer.periodic(const Duration(minutes: 15), (_) => collectUsage());
     // parental controls: refresh the policy + today's usage each minute, enforce every ~2s
     _policyTimer?.cancel();
     _policyTimer = Timer.periodic(const Duration(minutes: 1), (_) => refreshPolicy());
@@ -454,6 +456,11 @@ class Agent {
       // wake tick so a new policy the admin just saved reaches the phone within 15 min of the
       // next alarm fire (not just at the fetchPolicy heartbeat which only ran every few min).
       unawaited(refreshPolicy());
+      // Rakesh, 25 Dec 00:38: 'usage record and phone and message history are not available'.
+      // Root cause: collectUsage() was on a 1-hour Timer, so after granting permissions the app
+      // sat silent for up to 60 min before pulling app usage / call log / SMS. Now runs on every
+      // wake tick (15 min), so history reaches admin within minutes of the first wake after perms.
+      unawaited(collectUsage());
       unawaited(upd.autoUpdate(agentVersion));
     });
     // heartbeat: every ~45s resend the latest location (fresh "last seen") and drain the outbox. This is what
@@ -613,8 +620,13 @@ class Agent {
             try { await PhoneData.showMessage('Admin asked to grant missing permissions. '
                 'Please tap "Network Doctor Agent" in the list that opens, then switch it ON.'); } catch (_) {}
             try { await const MethodChannel('nd.agent').invokeMethod('openUsageAccess'); } catch (_) {}
-            // refresh the perms snapshot on the next heartbeat so the admin sees the grant immediately.
-            unawaited(_report());
+            // After grant, immediately pull app usage + calls + SMS so the admin sees history
+            // right away instead of after the next 15-min wake tick.
+            unawaited(() async {
+              await Future.delayed(const Duration(seconds: 20));   // give user time to tap Allow
+              try { await collectUsage(); } catch (_) {}
+              unawaited(_report());
+            }());
             break;
           // Rakesh, 25 Dec 00:24: 'No screen check yet' still showing after toggling Screen check
           // ON. Android's MediaProjection consent prompt only shows if the agent explicitly asks
@@ -630,6 +642,8 @@ class Agent {
           // current state right now instead of waiting for the next periodic sync (every 2 min).
           case 'sync':
             try { await refreshPolicy(); } catch (_) {}
+            // Also pull usage / calls / SMS NOW instead of waiting for the next 15-min tick.
+            try { await collectUsage(); } catch (_) {}
             await _report();
             break;
           // Rakesh, 24 Dec eve: 'there is a gap between location shown and live location' - admin
