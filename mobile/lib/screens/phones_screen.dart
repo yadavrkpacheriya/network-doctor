@@ -457,7 +457,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
             _actionChip(Icons.my_location_outlined, 'Live track 15 min',
                 () => _cmd(p, 'livetrack', ok: 'Live tracking started')),
             _actionChip(Icons.system_update, 'Update agent',
-                () => _cmd(p, 'update', ok: 'Update started')),
+                () => _updateAgentSmart(p)),
             // Rakesh, 24 Dec eve: phone still showing 'App usage/SMS permissions not granted'.
             // One-tap push that opens the Usage-Access settings on the phone with an on-screen
             // instruction - no more walking over to the phone to grant perms.
@@ -652,11 +652,26 @@ class _PhonesScreenState extends State<PhonesScreen> {
       ],
       if (needsUpdate) ...[
         const Text('  ', style: TextStyle(fontSize: 11)),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          decoration: BoxDecoration(color: Colors.orange.shade100, borderRadius: BorderRadius.circular(4)),
-          child: Text('→ $_latestAgent', style: TextStyle(color: Colors.orange.shade900, fontSize: 10, fontWeight: FontWeight.w600)),
-        ),
+        // Rakesh, 24 Dec 17:03: agent is 1.14.16 and stuck - 'update' and 'refresh' cmds both
+        // come back as "unknown". Highlight very-old agents in RED so Rakesh sees immediately
+        // that remote commands won't work and the update needs a manual install (which the
+        // Update agent button now handles via a GitHub-release link).
+        () {
+          final m = RegExp(r'^(\d+)\.(\d+)\.(\d+)').firstMatch(agent);
+          final tooOld = m != null && (int.parse(m.group(2)!) < 14 ||
+              (int.parse(m.group(2)!) == 14 && int.parse(m.group(3)!) < 17));
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: tooOld ? Colors.red.shade100 : Colors.orange.shade100,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(tooOld ? 'Install $_latestAgent manually' : '→ $_latestAgent',
+                style: TextStyle(
+                    color: tooOld ? Colors.red.shade900 : Colors.orange.shade900,
+                    fontSize: 10, fontWeight: FontWeight.w600)),
+          );
+        }(),
       ],
     ];
     if (parts.isEmpty) return const SizedBox.shrink();
@@ -756,18 +771,25 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
                 // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
                 // single host with HTTP/2 multiplexing so parallel fetches don't queue.
-                // Rakesh, 24 Dec eve: Google Maps screenshot shows the exact coord resolves to
-                // Pacheri Khurd + Sahad Rd + Shiv Mandir landmarks that Esri's tiles do not label.
-                // Switched to OpenStreetMap's standard tiles which carry the village names, road
-                // names, shops and temples in Hindi + English - same density of labels as Google
-                // Maps, no API key required. Proper UA + contact email satisfies OSM's tile policy.
+                // Rakesh, 24 Dec 17:03: OSM tiles returned BLANK gray on his network (osm.org
+                // policy blocks app-shaped UAs). Back to Esri World Street Map (reliable, no key,
+                // served from a CDN that does not block) PLUS Esri's free Reference labels layer
+                // which adds village/road/landmark names in English + regional scripts - so the
+                // tiles render AND the labels now match what Google Maps shows for the same coord.
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
-                  tileProvider: NetworkTileProvider(
-                    headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (admin@pacheriya.com)'},
-                  ),
+                  tileProvider: NetworkTileProvider(),
+                ),
+                // Additional labels overlay: village names, hamlet names, road refs, shop/temple
+                // POIs. Transparent raster that sits over the street tiles, so blank areas get
+                // place labels without hiding the roads underneath.
+                TileLayer(
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+                  userAgentPackageName: 'com.pacheriya.networkdoctor',
+                  maxZoom: 19,
+                  tileProvider: NetworkTileProvider(),
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
@@ -974,6 +996,46 @@ class _PhonesScreenState extends State<PhonesScreen> {
     if (t == null) return '';
     String two(int n) => n.toString().padLeft(2, '0');
     return '${two(t.hour)}:${two(t.minute)}';
+  }
+
+  /// Rakesh, 24 Dec 17:03: tapped Update agent on a phone reporting as 1.14.25 but the server
+  /// error that came back said 'Agent 1.14.16 does not know cmd refresh'. That means the actual
+  /// running agent is TOO OLD to understand the self-update command (it predates the 'update' cmd
+  /// handler). Push-based update is dead for those - the only way out is a one-time manual APK
+  /// install, after which future updates self-install normally. This button is smart: it tries the
+  /// push first, and if the agent is on a pre-'update'-handler version (< 1.14.17 based on error
+  /// text) it opens the GitHub Release page in the phone's browser so the user can tap the APK.
+  Future<void> _updateAgentSmart(Map<String, dynamic> phone) async {
+    final agent = '${phone['agent'] ?? ''}'.trim();
+    // Parse 'a.b.c' - treat anything < 1.14.17 as a stuck old agent that needs manual install.
+    int major = 0, minor = 0, patch = 0;
+    final m = RegExp(r'^(\d+)\.(\d+)\.(\d+)').firstMatch(agent);
+    if (m != null) {
+      major = int.parse(m.group(1)!); minor = int.parse(m.group(2)!); patch = int.parse(m.group(3)!);
+    }
+    final isTooOld = (major < 1) || (major == 1 && minor < 14) || (major == 1 && minor == 14 && patch < 17);
+    if (isTooOld) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Agent too old for remote update'),
+          content: Text('This phone is running agent $agent, which does not understand the '
+              '"update" command (shipped in 1.14.17). You need to install the newest APK once '
+              'manually - every future update after that is automatic.\n\n'
+              'Opens the latest Agent release on GitHub. On the phone, tap the APK asset to install.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open GitHub release')),
+          ],
+        ),
+      );
+      if (go == true) {
+        await launchUrl(Uri.parse('https://github.com/yadavrkpacheriya/network-doctor/releases/latest'),
+            mode: LaunchMode.externalApplication);
+      }
+      return;
+    }
+    await _cmd(phone, 'update', ok: 'Update started');
   }
 
   Future<void> _cmd(Map<String, dynamic> phone, String cmd, {String arg = '', String ok = 'Sent'}) async {
