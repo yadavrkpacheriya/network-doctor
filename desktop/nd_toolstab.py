@@ -1819,6 +1819,11 @@ class ToolsTab:
                                              tuple(c[2] for c in cols), first=(T.INV_COLS[0][1], T.INV_COLS[0][2]),
                                              search=True, sr=True)
         self.inv_tv.tag_configure("warn", foreground="#b42318")
+        # Rakesh, 24 Dec: permanent infrastructure (PCs, cameras, printers, NVR, switches, AP, router)
+        # that has gone offline - stands out BIG RED with a light red band so he can scan the inventory
+        # and spot problems instantly. Non-permanent offline (guests, visitors) stays visually muted.
+        self.inv_tv.tag_configure("off_perm", foreground="#ffffff", background="#dc2626")
+        self.inv_tv.tag_configure("off", foreground="#94a3b8")
         self.inv_tv.bind("<Double-1>", lambda e: self._inv_tag())
         self.inv_tv.bind("<<TreeviewSelect>>", lambda e: self._inv_detail())
         bar = ttk.Frame(det)
@@ -1998,8 +2003,19 @@ class ToolsTab:
                     show == "Not tagged" and (r["dept"] or r["location"]) or show == "Randomized MAC" and not r["random"]
                     or show in T.INV_FILTERS and not T.INV_FILTERS[show](r)):
                 continue
+            # Rakesh, 24 Dec: colour priority - permanent-critical AND offline beats everything else
+            # (bright red band), then driver/attention flag (warn, red text), then plain-offline guest
+            # devices (muted grey), then normal online rows (no tag).
+            if (not r["online"]) and r.get("permanent_crit"):
+                tag_set = ("off_perm",)
+            elif r.get("flags"):
+                tag_set = ("warn",)
+            elif not r["online"]:
+                tag_set = ("off",)
+            else:
+                tag_set = ()
             iid = tv.insert("", "end", text=r["name"] or "-", values=tuple(r.get(c[0], "") for c in T.INV_COLS[1:]),
-                            tags=("warn",) if r.get("flags") else () if r["online"] else ("off",))
+                            tags=tag_set)
             self.inv_items[iid] = r
             n += 1
         pcs = sum(1 for r in self.inv_rows if T.pc_has_details(r))

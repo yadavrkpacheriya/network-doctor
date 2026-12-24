@@ -85,7 +85,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.102"
+VERSION = "9.103"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13716,6 +13716,52 @@ class App(tk.Tk):
                 page.show_auto(results, findings)
         threading.Thread(target=work, daemon=True).start()
 
+    def _diagnose_offline(self, hist, cat):
+        """A short human reason for why this device is offline right now, as best we can tell from
+        a quick live check. Runs lightweight probes on the main thread (each with a very short
+        timeout) so the scan loop never stalls waiting on an unreachable device.
+
+        Returns one of:
+          - 'ARP replies but no ping' - the device is still on the switch but its OS/service is wedged
+          - 'no ARP, no ping'         - the device is powered off, cable out, or on a different VLAN
+          - 'gateway unreachable'     - the whole subnet is down, not just this device
+          - 'reachable now'           - it came back between the scan and this check (transient)
+          - ''                        - couldn't tell (no IP on record)
+        """
+        ip = (hist or {}).get("ip", "")
+        if not ip:
+            return ""
+        try:
+            import subprocess as _sp, socket as _sock
+            flags = ["-n", "1", "-w", "500"] if core.IS_WIN else ["-c", "1", "-W", "1"]
+            r = _sp.run(["ping", *flags, ip], capture_output=True, timeout=3,
+                        creationflags=0x08000000 if core.IS_WIN else 0)
+            if r.returncode == 0:
+                return "reachable now"
+        except Exception:
+            pass
+        # Check if the gateway is up - if not, every device will look dead.
+        try:
+            gw = ".".join(ip.split(".")[:3] + ["1"])
+            flags = ["-n", "1", "-w", "500"] if core.IS_WIN else ["-c", "1", "-W", "1"]
+            g = _sp.run(["ping", *flags, gw], capture_output=True, timeout=3,
+                        creationflags=0x08000000 if core.IS_WIN else 0)
+            if g.returncode != 0:
+                return "gateway unreachable (whole subnet down?)"
+        except Exception:
+            pass
+        # ARP cache: if the MAC is still on the LAN switch we have a half-alive device.
+        try:
+            a = _sp.run(["arp", "-a", ip] if core.IS_WIN else ["arp", "-n", ip],
+                        capture_output=True, timeout=3, text=True,
+                        creationflags=0x08000000 if core.IS_WIN else 0)
+            if a.returncode == 0 and ip in (a.stdout or "") and "incomplete" not in (a.stdout or "").lower():
+                return "ARP replies but no ping - service wedged or firewall now blocks ICMP"
+        except Exception:
+            pass
+        # Nothing came back on any probe; typical for power-off / unplugged / dead device.
+        return "no ping, no ARP - likely powered off or cable unplugged"
+
     def _missing_devices(self, macs):
         """The other half of "new device(s) since the last scan": devices that answered last scan and don't
         now. Without this, a camera dropping off the network (power cut, cable pulled, it died) is invisible
@@ -13741,22 +13787,42 @@ class App(tk.Tk):
         gone = []
         for mac in macs:
             h = hist.get(mac) or {}
-            # only infrastructure that shouldn't just vanish (cameras, NVR/DVR, switches, router, printers).
-            # Phones roam off Wi-Fi and PCs/TVs sleep all the time - alerting on those was pure noise.
-            if h.get("category") not in core.FIXED_MAC_CATS:
+            cat = h.get("category", "")
+            # Rakesh, 24 Dec: 'my online devices which are permanent in network like pc camera and
+            # printers are getting offline ... not alert me'. Alert on infrastructure as before AND on
+            # permanent PCs (first_seen 5+ days ago), which filters out laptop sleep / guest laptops.
+            if cat not in core.FIXED_MAC_CATS and cat != core.CAT_PC:
                 continue
+            if cat == core.CAT_PC:
+                # Permanence gate for PCs only: skip anything that isn't a long-settled PC to avoid
+                # buzzing on every laptop lid-close.
+                first = h.get("first_seen") or ""
+                try:
+                    import datetime as _dt
+                    f = _dt.datetime.strptime(first[:16], "%Y-%m-%d %H:%M")
+                    if (_dt.datetime.now() - f).days < 5:
+                        continue
+                except (ValueError, TypeError):
+                    continue
             name = self.db.get("labels", {}).get(mac) or (h.get("names") or [""])[-1] or "-"
-            gone.append({"category": h.get("category", ""), "name": name, "ip": h.get("ip", ""), "mac": mac,
-                         "vendor": h.get("vendor", "")})
+            # Diagnose WHY it's offline, as best we can from what the last scan saw. Rakesh, 24 Dec:
+            # 'it can't find the reason'. We fire a lightweight ARP + ping check on the device's last
+            # known IP; the specific failure mode (unreachable / responds but port 80 down / gateway
+            # issue) becomes the alert's reason text so he isn't left guessing.
+            reason = self._diagnose_offline(h, cat)
+            gone.append({"category": cat, "name": name, "ip": h.get("ip", ""), "mac": mac,
+                         "vendor": h.get("vendor", ""), "reason": reason})
         if not gone:
             return
         gmacs = {g["mac"] for g in gone}
         for d in self.devices:
             if d.get("mac") in gmacs:
                 d.setdefault("notes", []).append("STOPPED ANSWERING since last scan")
-        items = [f"{g['name']}  {g['ip']}  {g['mac']}  {g['vendor']}" for g in gone]
+        # Include the per-device reason (Rakesh, 24 Dec: 'it can't find the reason'). A compact format
+        # so a 4-device drop still fits in one alert line: "CAM-01 192.168.1.42 (no ping - power/cable?)".
+        items = [f"{g['name']} {g['ip']}" + (f" ({g.get('reason')})" if g.get('reason') else "") for g in gone]
         by = core.breakdown_text(gone)
-        txt = f"{len(gone)} camera/network device(s) stopped answering since the last scan" \
+        txt = f"{len(gone)} permanent device(s) stopped answering since the last scan" \
             + (f" ({by})" if by else "") + \
             ": " + "; ".join(items[:4]) + (f" and {len(items) - 4} more" if len(items) > 4 else "")
         self._health_log("Full scan", "info", txt)

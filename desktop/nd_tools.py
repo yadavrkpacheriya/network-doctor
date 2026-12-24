@@ -1351,7 +1351,38 @@ def _inv_row(mac, d, h, t, rep, lease):
         row["vendor"] = hw.get("maker")
     row["flags"] = inv_flags(row)
     row["flag_text"] = ", ".join(row["flags"])
+    # Rakesh, 24 Dec: "my online devices which are permanent in network like pc camera and printers are
+    # getting offline and it can't find the reason and also not alert me or getting them colored in
+    # inventory list". A device is PERMANENT-CRITICAL when it is infrastructure (PC/NVR/camera/printer/
+    # switch/AP/router) AND has been around at least 5 days, so one-time guest phones and visitors
+    # never trigger the alert. Offline + permanent-critical is what the UI colors bright red and what
+    # raises an alert on the online->offline transition (see _watch_permanent_offline on the app side).
+    row["permanent_crit"] = _is_permanent_critical(row)
     return row
+
+
+# Categories that should alert when they go offline unexpectedly. Phones, smart TVs and IoT are
+# intentionally OUT - those come and go naturally and Rakesh doesn't want a buzzer when a phone sleeps.
+_PERM_CRIT_CATS = {
+    core.CAT_ROUTER, core.CAT_NET, core.CAT_PC, core.CAT_CAM, core.CAT_PRN, core.CAT_BIO,
+}
+
+
+def _is_permanent_critical(row, min_days=5, now=None):
+    """True if this row should trigger an offline alert when it drops off the network."""
+    if row.get("category") not in _PERM_CRIT_CATS:
+        return False
+    first = row.get("first_seen") or ""
+    if not first:
+        return False
+    try:
+        import datetime as _dt
+        f = _dt.datetime.strptime(first[:16], "%Y-%m-%d %H:%M")
+    except (ValueError, TypeError):
+        return False
+    import datetime as _dt2
+    n = now or _dt2.datetime.now()
+    return (n - f).days >= min_days
 
 
 def _num(v):
