@@ -130,52 +130,113 @@ async function putReport(req, env, url) {
   return json({ ok: true });
 }
 
+// Rakesh, 24 Dec: 'no screenshot are available'. R2 is paywalled and disabled in wrangler.toml;
+// without an alternative, every phone-shot POST was returning 503 and nothing was ever stored. Now
+// we store shots in the D1 reports table under name shot-<dev>-<ts>.jpg (kind='shot'), body=base64,
+// capped at ~400 KB per shot. R2 is still used first when available, so flipping R2 on later is a
+// pure capacity upgrade with no migration. D1 keeps the newest 20 per device to stay well under the
+// 10 GB DB cap even for a long-running fleet.
 async function putShot(req, env, url) {
-  if (!env.SHOTS) return json({ error: "screenshot storage (R2) not enabled" }, 503);
   const dev = devParam(url);
   if (!dev) return json({ error: "no dev" }, 400);
   const buf = await req.arrayBuffer();
-  if (buf.byteLength <= 0 || buf.byteLength > 6_000_000) return json({ error: "bad size" }, 413);
-  const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14); // YYYYMMDDHHMMSS
-  const key = `shot/${dev}/${ts}.jpg`;
-  await env.SHOTS.put(key, buf, { httpMetadata: { contentType: "image/jpeg" } });
-  // keep only the newest ~40 per device
-  try {
-    const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
-    const keys = list.objects.map((o) => o.key).sort(); // ts in name => chronological
-    for (const k of keys.slice(0, Math.max(0, keys.length - 40))) await env.SHOTS.delete(k);
-  } catch (_) {}
-  return json({ ok: true });
+  if (buf.byteLength <= 0) return json({ error: "empty" }, 413);
+  const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+  // R2 path (preferred when available, 6 MB allowed per shot).
+  if (env.SHOTS) {
+    if (buf.byteLength > 6_000_000) return json({ error: "bad size" }, 413);
+    const key = `shot/${dev}/${ts}.jpg`;
+    await env.SHOTS.put(key, buf, { httpMetadata: { contentType: "image/jpeg" } });
+    try {
+      const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
+      const keys = list.objects.map((o) => o.key).sort();
+      for (const k of keys.slice(0, Math.max(0, keys.length - 40))) await env.SHOTS.delete(k);
+    } catch (_) {}
+    return json({ ok: true, store: "r2" });
+  }
+  // D1 fallback: base64 in the reports table. Keep each shot under ~400 KB raw (base64 inflates ~33%).
+  if (buf.byteLength > 400_000) return json({ error: "shot too big for D1 fallback (400 KB max); enable R2 for larger" }, 413);
+  // Convert to base64 without using Buffer (Workers has no Node Buffer).
+  const bytes = new Uint8Array(buf);
+  let bin = ""; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  const b64 = btoa(bin);
+  const name = `shot-${dev}-${ts}.jpg`;
+  await env.DB.prepare(
+    "INSERT INTO reports (device,name,kind,body,updated) VALUES (?,?,?,?,?) " +
+    "ON CONFLICT(device,name) DO UPDATE SET body=excluded.body, updated=excluded.updated")
+    .bind(dev, name, "shot", b64, Date.now()).run();
+  // Keep only the newest 20 per device to cap D1 use.
+  await env.DB.prepare(
+    "DELETE FROM reports WHERE device=? AND kind='shot' AND name NOT IN " +
+    "(SELECT name FROM reports WHERE device=? AND kind='shot' ORDER BY updated DESC LIMIT 20)")
+    .bind(dev, dev).run();
+  return json({ ok: true, store: "d1" });
 }
 
 async function getShot(env, url) {
-  if (!env.SHOTS) return json({ error: "screenshot storage (R2) not enabled", shots: [] }, 503);
   const dev = devParam(url);
   if (!dev) return json({ error: "no dev" }, 400);
-  if (url.searchParams.get("list")) {
-    const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
-    const shots = list.objects.map((o) => {
-      const base = o.key.split("/").pop();
-      const m = base.match(/^(\d{8})(\d{6})\.jpg$/);
+  const wantList = !!url.searchParams.get("list");
+  const wantName = url.searchParams.get("name") || "";
+
+  // --- R2 path (if enabled) ---
+  if (env.SHOTS) {
+    if (wantList) {
+      const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
+      const shots = list.objects.map((o) => {
+        const base = o.key.split("/").pop();
+        const m = base.match(/^(\d{8})(\d{6})\.jpg$/);
+        const at = m ? `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6,8)} ${m[2].slice(0,2)}:${m[2].slice(2,4)}` : "";
+        return { name: base, at, key: o.key };
+      }).sort((a, b) => b.name.localeCompare(a.name));
+      return json({ shots });
+    }
+    let key;
+    if (wantName) {
+      if (!/^\d{14}\.jpg$/.test(wantName)) return json({ error: "bad name" }, 400);
+      key = `shot/${dev}/${wantName}`;
+    } else {
+      const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
+      const keys = list.objects.map((o) => o.key).sort();
+      key = keys[keys.length - 1];
+    }
+    if (!key) return json({ error: "no shot" }, 404);
+    const obj = await env.SHOTS.get(key);
+    if (!obj) return json({ error: "no shot" }, 404);
+    return new Response(obj.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
+  }
+
+  // --- D1 fallback ---
+  if (wantList) {
+    const rows = await env.DB.prepare(
+      "SELECT name,updated FROM reports WHERE device=? AND kind='shot' ORDER BY updated DESC LIMIT 40").bind(dev).all();
+    const shots = (rows.results || []).map((r) => {
+      const m = String(r.name).match(/^shot-.+-(\d{8})(\d{6})\.jpg$/);
       const at = m ? `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6,8)} ${m[2].slice(0,2)}:${m[2].slice(2,4)}` : "";
-      return { name: base, at, key: o.key };
-    }).sort((a, b) => b.name.localeCompare(a.name)); // newest first
+      // The admin's existing UI expects name to be a 14-digit filename; make it one from the timestamp.
+      const short = m ? `${m[1]}${m[2]}.jpg` : String(r.name);
+      return { name: short, at };
+    });
     return json({ shots });
   }
-  let key;
-  const name = url.searchParams.get("name");
-  if (name) {
-    if (!/^\d{14}\.jpg$/.test(name)) return json({ error: "bad name" }, 400); // traversal-safe
-    key = `shot/${dev}/${name}`;
+  let name = "";
+  if (wantName) {
+    if (!/^\d{14}\.jpg$/.test(wantName)) return json({ error: "bad name" }, 400);
+    name = `shot-${dev}-${wantName.slice(0, 14)}.jpg`;
   } else {
-    const list = await env.SHOTS.list({ prefix: `shot/${dev}/` });
-    const keys = list.objects.map((o) => o.key).sort();
-    key = keys[keys.length - 1];
+    const r = await env.DB.prepare(
+      "SELECT name FROM reports WHERE device=? AND kind='shot' ORDER BY updated DESC LIMIT 1").bind(dev).first();
+    if (!r) return json({ error: "no shot" }, 404);
+    name = String(r.name);
   }
-  if (!key) return json({ error: "no shot" }, 404);
-  const obj = await env.SHOTS.get(key);
-  if (!obj) return json({ error: "no shot" }, 404);
-  return new Response(obj.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
+  const row = await env.DB.prepare(
+    "SELECT body FROM reports WHERE device=? AND name=?").bind(dev, name).first();
+  if (!row) return json({ error: "no shot" }, 404);
+  // Decode base64 to bytes; atob + Uint8Array round-trip.
+  const bin = atob(String(row.body));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return new Response(out, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
 }
 
 // ---- policy ----

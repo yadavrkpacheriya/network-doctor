@@ -666,9 +666,15 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 maxZoom: 18,
               ),
               children: [
+                // Rakesh, 24 Dec: 'Map is not readable'. Tiles were a grey void. tile.openstreetmap.org
+                // enforces a strict User-Agent policy and refuses generic/short identifiers with 403; on his
+                // network it was also sometimes rate-limited. CartoDB's positron tiles are CDN-backed, OSM
+                // data under a proper CC-BY license, no UA gatekeeping, served fast worldwide. Three
+                // numbered subdomains spread the load so parallel tile fetches don't queue up.
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.pacheriya.nd_mobile',
+                  urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+                  subdomains: const ['a', 'b', 'c'],
+                  userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
                 ),
                 if (trail.length >= 2)
