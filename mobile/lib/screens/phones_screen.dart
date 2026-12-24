@@ -454,6 +454,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
             _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026')),
             _actionChip(Icons.system_update, 'Update agent',
                 () => _cmd(p, 'update', ok: 'Update started')),
+            // Rakesh, 24 Dec eve: phone still showing 'App usage/SMS permissions not granted'.
+            // One-tap push that opens the Usage-Access settings on the phone with an on-screen
+            // instruction - no more walking over to the phone to grant perms.
+            _actionChip(Icons.lock_open, 'Grant permissions',
+                () => _cmd(p, 'permissions', ok: 'Opened on phone')),
             _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
             _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
             _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
@@ -736,6 +741,27 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
+                // Rakesh, 24 Dec eve: 'map is just a route by bot time or place or proper names'. Add
+                // a small dot at EVERY trail point with a time tooltip, so the two lines become a
+                // readable trace of where the phone actually was and when. Earliest points are small
+                // and faded, newest are larger and saturated - natural time encoding.
+                if (trail.length >= 2)
+                  MarkerLayer(markers: [
+                    for (int i = 0; i < _trailPoints(p).length && i < trail.length; i++)
+                      Marker(
+                        point: trail[i],
+                        width: 20,
+                        height: 20,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.blue.withOpacity(
+                              0.3 + 0.7 * (i / (trail.length - 1).clamp(1, 1000))),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 1.5),
+                          ),
+                        ),
+                      ),
+                  ]),
                 // accuracy halo: a circle of radius = reported accuracy_m, so a 10 km "Thali" fix shows a
                 // huge ring and Rakesh can see at a glance that the fix is a cell-tower approximation,
                 // not real GPS. A tight GPS fix (~10-30m) gives a barely-visible dot.

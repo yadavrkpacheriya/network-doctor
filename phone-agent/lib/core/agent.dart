@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart' as ph;
@@ -18,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.29';
+const agentVersion = '1.14.30';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -446,6 +447,10 @@ class Agent {
     PhoneData.onWake(() {
       pollCommands();
       heartbeat();
+      // Rakesh, 24 Dec eve: 'parental controls still not updating'. Added refreshPolicy to every
+      // wake tick so a new policy the admin just saved reaches the phone within 15 min of the
+      // next alarm fire (not just at the fetchPolicy heartbeat which only ran every few min).
+      unawaited(refreshPolicy());
       unawaited(upd.autoUpdate(agentVersion));
     });
     // heartbeat: every ~45s resend the latest location (fresh "last seen") and drain the outbox. This is what
@@ -594,6 +599,24 @@ class Agent {
           case 'refresh':
             final f = await currentFix();
             if (f != null) { _last = f; _today.add(f); unawaited(_saveTrail()); }
+            await _report();
+            break;
+          // Rakesh, 24 Dec evening: 'phone history / WhatsApp / SMS usage still not available'.
+          // Root cause: Usage Access + SMS perms not granted on the phone, so appUsage() and
+          // callLog() return empty. The admin 'Grant permissions' button pushes this cmd; phone
+          // shows an on-screen message and opens the Usage Access settings list where the user
+          // just toggles Network Doctor Agent on. All in one tap from admin's end.
+          case 'permissions':
+            try { await PhoneData.showMessage('Admin asked to grant missing permissions. '
+                'Please tap "Network Doctor Agent" in the list that opens, then switch it ON.'); } catch (_) {}
+            try { await const MethodChannel('nd.agent').invokeMethod('openUsageAccess'); } catch (_) {}
+            // refresh the perms snapshot on the next heartbeat so the admin sees the grant immediately.
+            unawaited(_report());
+            break;
+          // Force an immediate fresh pull of app usage + call log + policy so the admin sees
+          // current state right now instead of waiting for the next periodic sync (every 2 min).
+          case 'sync':
+            try { await refreshPolicy(); } catch (_) {}
             await _report();
             break;
           default:
