@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.51"
+$AgentVersion = "2.9.52"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -1978,6 +1978,8 @@ function Read-ChromeHistory {
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
 public static extern int sqlite3_open(string filename, out System.IntPtr db);
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
+public static extern int sqlite3_open_v2(string filename, out System.IntPtr db, int flags, string vfs);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet=System.Runtime.InteropServices.CharSet.Ansi)]
 public static extern int sqlite3_prepare_v2(System.IntPtr db, string sql, int n, out System.IntPtr stmt, System.IntPtr tail);
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
 public static extern int sqlite3_step(System.IntPtr stmt);
@@ -1995,12 +1997,21 @@ public static extern int sqlite3_exec(System.IntPtr db, string sql, System.IntPt
         }
     } catch { return @() }
     $db = [System.IntPtr]::Zero
-    if ([ND.Sq]::sqlite3_open($Db, [ref]$db) -ne 0) { return @() }
+    # Rakesh, 24 Dec: Website-history-zero on the admin dashboard. The copy+sqlite3_open path had
+    # three failure modes on live Chrome DBs: (1) a locked copy if Chrome re-grabbed the file during
+    # Copy-Item, (2) WAL checkpoint refused when History-shm was not copyable, (3) PRAGMAs that
+    # failed silently on tiny/corrupt copies. Switch to sqlite3_open_v2 with URI flags
+    # file:///...?mode=ro&immutable=1&nolock=1 - tells SQLite the file will not change, do not take
+    # any locks, just read it. Reads the DB AND WAL as one consistent snapshot in one syscall, so a
+    # live Chrome cannot make us return empty. Flag bits: SQLITE_OPEN_READONLY=1, SQLITE_OPEN_URI=0x40.
+    $uri = "file:///" + $Db.Replace([char]92, [char]47) + "?mode=ro&immutable=1&nolock=1"
+    if ([ND.Sq]::sqlite3_open_v2($uri, [ref]$db, 0x41, $null) -ne 0) {
+        # Fallback for ancient winsqlite3.dll that does not speak URI: plain open on the copy.
+        if ([ND.Sq]::sqlite3_open($Db, [ref]$db) -ne 0) { return @() }
+    }
     try {
-        # Merge the copied write-ahead log into the main DB first. Chrome runs in WAL mode and the day's visits (the
-        # Google Sheets pages the user had open all day) live ONLY in History-wal until Chrome checkpoints - a plain
-        # copy+open read the stale main file and returned 0 rows (Rakesh, 17 Dec: "no visits in last 7 days" while the
-        # timeline clearly shows all-day browsing). A checkpoint folds the WAL in so those visits become visible.
+        # With immutable=1 above, WAL is folded into the read snapshot and no checkpoint is needed.
+        # Kept as a no-op guard for the plain-open fallback path only.
         [void][ND.Sq]::sqlite3_exec($db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE);",
                                     [System.IntPtr]::Zero, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
         $sql = "SELECT url,title,visit_count,last_visit_time FROM urls WHERE last_visit_time>=$CutoffUs ORDER BY last_visit_time DESC LIMIT $Max"

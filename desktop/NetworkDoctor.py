@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.107"
+VERSION = "9.108"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4170,6 +4170,11 @@ class App(tk.Tk):
                    command=lambda: (self._livepcs_fix_one(_sel_pc(), "fix-security", "Security clean") if _sel_pc() else None)).pack(side="left", padx=6)
         ttk.Button(bar, text="Fix everything + update agents",
                    command=self._livepcs_fix_everything).pack(side="left", padx=6)
+        # Rakesh, 24 Dec: Diagnose showed 15+ PCs 'not reporting' for days/weeks - Fix+Update can't
+        # reach them because they're offline. New button fires a WoL packet at each stale PC's last
+        # known MAC, then queues an update so when they wake they pull 2.9.52 at once.
+        ttk.Button(bar, text="Wake stale PCs (WoL) + queue update",
+                   command=self._wake_stale_and_update).pack(side="left", padx=6)
         ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
         fill()
@@ -4862,6 +4867,49 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         return ""
+
+    def _wake_stale_and_update(self):
+        """Rakesh, 24 Dec: Diagnose window shows 15+ PCs 'not reporting' for days with old agents
+        (2.3.0, 2.7.8 ... 2.9.50). Fix-everything+update can't reach them because they're offline
+        or asleep. This fires WoL at the last-known MAC of each stale PC (sleeping Dell/HP office
+        boxes nearly all have WoL enabled by default), then queues an agent update so the moment
+        they wake they pull the latest 2.9.52 instead of running their old code. Non-reporting PCs
+        with no WoL support will still need a physical visit; they're listed in the status line."""
+        from tkinter import messagebox
+        def work():
+            try:
+                return EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+            except Exception:
+                return []
+        def after(rows):
+            stale = [r for r in (rows or []) if not (r.get("reporting") or "").lower().startswith("yes")]
+            if not stale:
+                messagebox.showinfo(APP, "No stale PCs - every PC is currently reporting.")
+                return
+            woken, unreachable = 0, []
+            for r in stale:
+                ip = (r.get("ip") or "").strip()
+                nm = (r.get("pc") or "").strip()
+                try:
+                    if self._wake_pc(ip, nm):
+                        woken += 1
+                    else:
+                        unreachable.append(nm or ip)
+                    # Queue an update for this PC so when it comes online, its next check-in pulls 2.9.52.
+                    if nm:
+                        self.queue_agent_want(nm, "update-agent", True)
+                except Exception:
+                    unreachable.append(nm or ip)
+            msg = ("Sent WoL to %d of %d stale PC(s) and queued the agent update for all.\n\n"
+                   "Woken PCs will install agent 2.9.52 on their first boot." % (woken, len(stale)))
+            if unreachable:
+                tail = ", ".join(unreachable[:8]) + (" ..." if len(unreachable) > 8 else "")
+                msg += ("\n\n%d PC(s) have no known MAC (never scanned on the LAN, or roaming): "
+                        "%s. These need a physical check / power-on." % (len(unreachable), tail))
+            messagebox.showinfo(APP, msg)
+            self.var_status.set("WoL sent to %d stale PC(s); update queued." % woken)
+        self.var_status.set("Checking the fleet... (you can keep using the app)")
+        self._run_bg(work, done=after)
 
     def _wake_pc(self, ip, name=None):
         """Send a Wake-on-LAN magic packet to a (probably sleeping) PC so it wakes and then self-updates / runs the
