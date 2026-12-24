@@ -100,6 +100,11 @@ TOOLS = [
         },
     },
     {
+        "name": "app_health",
+        "description": "Get the full diagnostic snapshot of this Network Doctor desktop app: versions, cloud reachability, stale PCs, open alerts, slow operations (last 24h of timings), and anything the watchdog flagged (blank data, screenshot gaps, agents stuck on old versions). Use this when the user asks 'why is X slow', 'what's wrong with the app', 'why is my fleet off', 'everything seems broken'. Returns the same report the 'Copy report for Claude' button produces.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "cloud_debug",
         "description": "Diagnose why a device isn't showing up. Returns raw cloud state: total reports, PCs/phones reporting, last post time, whether REPORT_KEY is configured. Use this when list_pcs or list_devices unexpectedly returns empty, or when the user asks 'why doesn't X show up'. Gives you ground truth about what the cloud has stored, so you can tell Rakesh the actual gap in one line instead of generic troubleshooting.",
         "input_schema": {
@@ -374,6 +379,13 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": str(e)})
 
+    def _tool_app_health(self, args):
+        try:
+            import nd_diag
+            return nd_diag.build_report(self.app)
+        except Exception as e:
+            return f"{{\"error\":\"app_health: {e}\"}}"
+
     def _tool_cloud_debug(self, args):
         dev = str(args.get("device_id", "")).strip()
         url = CLOUD_BASE + "/api/debug" + (f"?dev={dev}" if dev else "")
@@ -408,6 +420,7 @@ class ChatPage:
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)
+            if name == "app_health":      return self._tool_app_health(args)
             return json.dumps({"error": f"unknown tool: {name}"})
         except Exception as e:
             return json.dumps({"error": f"tool {name} threw: {e}"})

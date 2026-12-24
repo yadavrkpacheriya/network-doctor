@@ -27,6 +27,7 @@ from collections import Counter, deque
 
 import nd_chat
 import nd_core as core
+import nd_diag
 import nd_snapshot
 import nd_theme
 import nd_view
@@ -85,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.104"
+VERSION = "9.105"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -992,6 +993,11 @@ class App(tk.Tk):
         # Rakesh, 24 Dec: publish the LAN-known fleet to cloud every minute so admin-phone Chat tools
         # (list_pcs, run_pc_care) see every office PC - including those still on pre-2.9.51 agents that
         # only post to the local share. Single background thread, idle if no report_key is set.
+        # Diagnostics collector: records key timings + watches for stale-not-updated agents, cloud
+        # outages and blank data so the AI chat / 'Copy report for Claude' button can hand Claude
+        # the real state of the app without Rakesh typing anything (Rakesh, 24 Dec).
+        try: nd_diag.install_watchdog(self)
+        except Exception: pass
         threading.Thread(target=self._cloud_publish_loop, daemon=True).start()
 
     def _tab_devices(self):
@@ -2083,7 +2089,12 @@ class App(tk.Tk):
 
     def show_tab(self, name):
         """Opens a page by its key ('devices', 'usage', 't_guard'...); 'tools' opens the Security section."""
-        self.nav.select({"tools": "t_guard"}.get(name, name))
+        tgt = {"tools": "t_guard"}.get(name, name)
+        try: self.diag.start(f"open_tab:{tgt}")
+        except Exception: pass
+        self.nav.select(tgt)
+        try: self.after(50, lambda: self.diag.stop(f"open_tab:{tgt}"))
+        except Exception: pass
 
     def _net_mode_changed(self, mode):
         self._settings()["net_mode"] = mode
@@ -7038,6 +7049,10 @@ class App(tk.Tk):
         # restarts and reports. Fixes the common 'agent 2.9.48 stuck for 27h' case without hunting
         # for a terminal.
         qbar.add("Update agent on THIS PC now", self._force_update_local_agent)
+        # Rakesh, 24 Dec: 'simple copy paste it directly share with claude'. One tap -> markdown
+        # diagnostic report on the clipboard (versions, cloud health, stale fleet, timings, flagged
+        # issues from the last 24h). Paste into any new Claude chat and he has full context.
+        qbar.add("Copy report for Claude", self._copy_diag_to_clipboard)
         self.var_threat = tk.StringVar(value="Threat lists: loading...")
         ttk.Label(top, textvariable=self.var_threat).pack(anchor="w", padx=4, pady=(4, 0))
         # Simple / Full menu (Rakesh, 14 Dec: the store copy should be compact). Simple hides the advanced IT tabs
@@ -9101,6 +9116,22 @@ class App(tk.Tk):
             try: self._cloud_self_test()
             except Exception: pass
             _t.sleep(60)
+
+    def _copy_diag_to_clipboard(self):
+        """Build the Claude-ready diagnostic markdown and put it on the clipboard. Toast so Rakesh
+        knows it worked and can paste right into any chat."""
+        try:
+            text = nd_diag.build_report(self)
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.update()  # keeps the clipboard content after the app closes on some Tk versions
+            kb = len(text.encode('utf-8')) // 1024 or 1
+            self.var_status.set(f"Diagnostic report copied ({kb} KB). Paste into Claude.")
+            from tkinter import messagebox
+            messagebox.showinfo(APP, f"Diagnostic report copied to clipboard ({kb} KB).\n\n"
+                                "Open any Claude chat (claude.ai or the Chat (AI) tab here) and paste it.")
+        except Exception as e:
+            self.var_status.set(f"Could not copy report: {e}")
 
     def _force_update_local_agent(self):
         """Rakesh, 24 Dec: 'my own pc is showing stale'. The 'Fix everything + update agents' button

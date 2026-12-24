@@ -1,6 +1,7 @@
 NetworkDoctor.py
 nd_chat.py
 nd_core.py
+nd_diag.py
 nd_monitor.py
 nd_update.py
 nd_share.py
