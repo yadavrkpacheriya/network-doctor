@@ -452,6 +452,10 @@ class _PhonesScreenState extends State<PhonesScreen> {
             // Rakesh, 24 Dec evening (Phone details advance): Refresh forces a live roundtrip.
             // Update pushes 'Mode update' so a stuck 1.14.25 doesn't wait for the hourly cadence.
             _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026')),
+            // Rakesh, 24 Dec eve: 'gap between location and live location'. 15-min live window
+            // where the pin refreshes every 45 s - close to Google-share quality.
+            _actionChip(Icons.my_location_outlined, 'Live track 15 min',
+                () => _cmd(p, 'livetrack', ok: 'Live tracking started')),
             _actionChip(Icons.system_update, 'Update agent',
                 () => _cmd(p, 'update', ok: 'Update started')),
             // Rakesh, 24 Dec eve: phone still showing 'App usage/SMS permissions not granted'.
@@ -675,19 +679,38 @@ class _PhonesScreenState extends State<PhonesScreen> {
   /// (no map/name key needed - Nominatim is free). Cached by rounded lat/lon so we don't re-hit the API on each
   /// rebuild.
   Future<String> _placeName(double lat, double lon) async {
-    final key = '${lat.toStringAsFixed(3)},${lon.toStringAsFixed(3)}';
+    // Rakesh, 24 Dec eve: 'pin and name below have more than 10 km distance'. Root cause: zoom=16
+    // + 3-digit key rounding (~110 m granularity collapses to the same cached label) + picking the
+    // FIRST address field (suburb / village) that matched - which for a coord north of Narnaul
+    // returned 'Thali' (a village some km away) instead of the actual road + town the pin was on.
+    // Fixes: zoom=18 for precise street-level results, 4-digit key (~11 m), and build the label
+    // from the closest items first (road -> suburb -> town/city -> district) so the text reads
+    // 'Narnaul Road, Mahendragarh' not just 'Thali'.
+    final key = '${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)}';
     if (_nameCache.containsKey(key)) return _nameCache[key]!;
     try {
       final r = await http.get(
-        Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=16&addressdetails=1'),
+        Uri.parse('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lon&zoom=18&addressdetails=1'),
         headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (admin@pacheriya.com)'},
       ).timeout(const Duration(seconds: 8));
       if (r.statusCode == 200) {
         final j = jsonDecode(r.body) as Map<String, dynamic>;
         final a = (j['address'] as Map?) ?? const {};
-        final bits = [a['suburb'], a['neighbourhood'], a['village'], a['town'], a['city_district'], a['city'], a['state']]
-            .where((x) => x != null && '$x'.isNotEmpty).take(2).map((x) => '$x').toList();
-        final name = bits.isEmpty ? '${j['display_name'] ?? ''}'.split(',').take(2).join(',') : bits.join(', ');
+        // Build from narrowest-first: road or amenity, then the smallest named locality, then the
+        // administrative region. Skip duplicates (OSM often returns suburb==village==city_district).
+        final seen = <String>{};
+        final bits = <String>[];
+        for (final f in ['road', 'amenity', 'neighbourhood', 'suburb', 'hamlet', 'village',
+                         'town', 'city_district', 'city', 'county', 'state_district', 'state']) {
+          final v = a[f];
+          if (v == null) continue;
+          final s = '$v'.trim();
+          if (s.isEmpty || seen.contains(s.toLowerCase())) continue;
+          seen.add(s.toLowerCase());
+          bits.add(s);
+          if (bits.length >= 3) break;   // road, locality, district - keeps the label short but useful
+        }
+        final name = bits.isEmpty ? '${j['display_name'] ?? ''}'.split(',').take(3).join(',').trim() : bits.join(', ');
         _nameCache[key] = name;
         return name;
       }
@@ -733,11 +756,18 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
                 // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
                 // single host with HTTP/2 multiplexing so parallel fetches don't queue.
+                // Rakesh, 24 Dec eve: Google Maps screenshot shows the exact coord resolves to
+                // Pacheri Khurd + Sahad Rd + Shiv Mandir landmarks that Esri's tiles do not label.
+                // Switched to OpenStreetMap's standard tiles which carry the village names, road
+                // names, shops and temples in Hindi + English - same density of labels as Google
+                // Maps, no API key required. Proper UA + contact email satisfies OSM's tile policy.
                 TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
-                  tileProvider: NetworkTileProvider(),
+                  tileProvider: NetworkTileProvider(
+                    headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (admin@pacheriya.com)'},
+                  ),
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),

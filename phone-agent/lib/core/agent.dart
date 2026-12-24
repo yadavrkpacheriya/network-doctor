@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.30';
+const agentVersion = '1.14.31';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -271,6 +271,9 @@ class Agent {
   bool get needsAdmin => _policy.enabled && _policy.lockUninstall && !_adminOn;
   bool _adminOn = false;
   bool _batteryExempt = true;
+  // Rakesh, 24 Dec eve: live-tracking state. Null = off; set by the 'livetrack' cmd.
+  DateTime? _liveTrackUntil;
+  Timer? _liveTick;
   bool get needsBattery => !_batteryExempt; // on-phone UI prompts once to exempt from battery optimisation
   final List<List<String>> _events = []; // [isoTime, kind, detail] - app opens, blocks, arrive/leave
   Map<String, int> _usedTodaySec = {}; // package -> seconds today (refreshed each minute)
@@ -618,6 +621,24 @@ class Agent {
           case 'sync':
             try { await refreshPolicy(); } catch (_) {}
             await _report();
+            break;
+          // Rakesh, 24 Dec eve: 'there is a gap between location shown and live location' - admin
+          // showed 6h ago vs Google live-share's 4 min ago. New 'livetrack' cmd: for the next
+          // 15 min the agent reports a fresh fix every ~45 s, so the pin on admin moves in near
+          // real-time. Auto-stops after 15 min to protect battery - press again to extend.
+          case 'livetrack':
+            _liveTrackUntil = DateTime.now().add(const Duration(minutes: 15));
+            _liveTick ??= Timer.periodic(const Duration(seconds: 45), (t) async {
+              if (DateTime.now().isAfter(_liveTrackUntil ?? DateTime.now())) {
+                t.cancel(); _liveTick = null; _liveTrackUntil = null; return;
+              }
+              try {
+                final f = await currentFix();
+                if (f != null) { _last = f; _today.add(f); unawaited(_saveTrail()); }
+                await _report();
+              } catch (_) {}
+            });
+            reason = 'Live tracking: fresh fix every 45s for 15 min.';
             break;
           default:
             result = 'unknown'; reason = 'Agent $agentVersion does not know cmd "$cmd" - app probably sent a newer command.';
