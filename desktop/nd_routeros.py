@@ -580,8 +580,7 @@ class RouterOS:
                 add("nit", f"Router firmware is {ver}",
                     "Check WinBox > System > Packages > Check for Updates. Major-version "
                     "lag misses CVE fixes; update during a maintenance window.",
-                    "/system package update check-for-updates",
-                    "Check for RouterOS updates")
+                    "", "Open WinBox > System > Packages > Check for Updates")
         except Exception:
             pass
 
