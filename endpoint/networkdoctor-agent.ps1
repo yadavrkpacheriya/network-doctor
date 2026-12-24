@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.49"
+$AgentVersion = "2.9.50"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -2794,9 +2794,31 @@ function Want-PcCareRun {
     # mark it done (per standard Want() dedupe), and launch nd_pccare_run.ps1 with those options. Returns
     # $null when nothing is pending, else a hashtable {choice, startup, winget}.
     #
-    # The scan hits the share first (fast local file list), then whatever the app already batched into
-    # $script:WantMap on its last /api/agent-want?what=* fetch. No extra network calls per cycle.
+    # The scan hits THREE sources, in order:
+    #   1. the central share's want folder (fastest on a healthy office LAN)
+    #   2. whatever the app's last /api/agent-want?what=* fetch batched into $script:WantMap
+    #   3. (Rakesh, 24 Dec) the CLOUD /api/pc-cmd?pc=<pc> - lets the admin phone, when away from the office
+    #      LAN, queue a PC Care run that this agent picks up on its normal poll cycle without any admin PC
+    #      coordination. Authenticated with the same X-ND-Report key the agent already uses for reports.
     $candidates = @{}
+    # (3) Cloud pending wants. Only once per ~55s (same cadence as the app poll) so we don't spam Cloudflare.
+    if ($RepKey -and $RepUrls -and ($script:PcCmdAt -eq $null -or ([DateTime]::UtcNow - $script:PcCmdAt).TotalSeconds -ge 55)) {
+        $script:PcCmdAt = [DateTime]::UtcNow
+        foreach ($u in $RepUrls) {
+            try {
+                $body = Http-Get ("$u/api/pc-cmd?pc=" + [uri]::EscapeDataString($pc))
+                if ($null -eq $body) { continue }
+                $j = $body | ConvertFrom-Json
+                if ($j -and $j.pending) {
+                    foreach ($pcmd in @($j.pending)) {
+                        $what = "$($pcmd.what)"
+                        if ($what -like "pccare-run-*") { $candidates[$what] = "$($pcmd.at)" }
+                    }
+                }
+                break   # only one cloud base succeeds; the pop already deleted them
+            } catch { continue }
+        }
+    }
     if (Central-Up) {
         try {
             $root = Join-Path $Central "want"

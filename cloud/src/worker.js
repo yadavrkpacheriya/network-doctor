@@ -103,9 +103,15 @@ async function ensureSchema(env) {
     // (succeeded / failed-because-of-X) instead of just "delivered". Fix for the class of bug where an
     // admin tap shows success but nothing actually happened on the phone (Rakesh, 23 Dec).
     await env.DB.exec("CREATE TABLE IF NOT EXISTS cmd_results (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT, cmd TEXT, result TEXT, reason TEXT, at INTEGER)");
+    // pc_cmds: Rakesh, 24 Dec - he needs to control PCs from the admin phone without being on the office
+    // LAN. The desktop admin polls this table every 30s and injects any pending command into its local
+    // agent-want queue, so the existing PS agent sees it in its normal LAN poll. No new agent polling, no
+    // new tunnel, no change to the PS agent. One-shot pop semantics (DELETE after fetch).
+    await env.DB.exec("CREATE TABLE IF NOT EXISTS pc_cmds (id INTEGER PRIMARY KEY AUTOINCREMENT, pc TEXT, cmd TEXT, at INTEGER)");
     await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_reports_kind ON reports(kind)");
     await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_commands_device ON commands(device)");
     await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_cmd_results_device ON cmd_results(device,id)");
+    await env.DB.exec("CREATE INDEX IF NOT EXISTS idx_pc_cmds_pc ON pc_cmds(pc,id)");
     _schemaReady = true;
   } catch (e) { /* leave _schemaReady false so the next request retries */ }
 }
@@ -425,6 +431,62 @@ export default {
       if (p === "/api/cmd-history" && m === "GET") {
         if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
         return getCmdHistory(env, url);
+      }
+
+      // ---- PC command bridge: admin (phone) queues; desktop (IT PC) polls ----
+      // POST  /api/pc-cmd   body:{pc, what}     admin queues one 'what' (e.g. 'pccare-run-A-1-0') for a PC
+      // GET   /api/pc-cmd?pc=NAME               desktop pops every pending want for one PC (as it polls)
+      // GET   /api/pc-state                     admin lists every PC that has reported to cloud recently
+      if (p === "/api/pc-cmd" && m === "POST") {
+        if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
+        const b = await req.json().catch(() => ({}));
+        const pc = String(b.pc || "").trim();
+        const what = String(b.what || "").trim();
+        if (!pc || !what) return json({ error: "need pc+what" }, 400);
+        await env.DB.prepare("INSERT INTO pc_cmds (pc,cmd,at) VALUES (?,?,?)").bind(pc, what, Date.now()).run();
+        return json({ ok: true, queued: what, pc });
+      }
+      if (p === "/api/pc-cmd" && m === "GET") {
+        // Two legitimate callers, two auth paths:
+        //   1. the PS agent on the target PC itself - uses X-ND-Report (the same report key it already has
+        //      to post reports). Lets the agent poll cloud directly and pick up a command even when the
+        //      office LAN admin app isn't running. This is what makes 'run PC Care from Rakesh's phone
+        //      anywhere in the world' actually work end-to-end.
+        //   2. the IT PC's desktop admin - uses X-ND-User (same owner Google ID token the phone admin uses
+        //      when that is enabled). Kept as a parallel path for the LAN-coordinated case.
+        // Either passes. Pop-and-return semantics: each queued 'what' comes back once and is deleted.
+        if (!(agentOk(req, env) || await adminOk(req, env))) return json({ error: "sign in" }, 403);
+        const pc = (url.searchParams.get("pc") || "").trim();
+        if (!pc) return json({ error: "need pc" }, 400);
+        const rows = await env.DB.prepare("SELECT id,cmd,at FROM pc_cmds WHERE pc=? ORDER BY id").bind(pc).all();
+        const list = rows.results || [];
+        if (list.length) await env.DB.prepare("DELETE FROM pc_cmds WHERE pc=?").bind(pc).run();
+        return json({ pending: list.map((c) => ({ what: c.cmd, at: c.at })) });
+      }
+      if (p === "/api/pc-state" && m === "GET") {
+        if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
+        const rows = await env.DB.prepare(
+          "SELECT device,body,updated FROM reports WHERE kind='pc' AND device != '_meta'").all();
+        const pcs = [];
+        for (const r of (rows.results || [])) {
+          const data = jsonParse(r.body) || {};
+          // The phone agent also posts kind='pc' reports (name 'pc-<dev>.json'); skip those - we want ONLY
+          // Windows PC agents here. Phone reports carry kind='phone' inside the body.
+          if (String(data.kind || "").toLowerCase() === "phone") continue;
+          pcs.push({
+            name: data.pc || r.device,
+            user: data.user || "",
+            ip: data.ip || "",
+            version: data.ver || data.agent || "",
+            last_seen: data.when || data.time || "",
+            battery: data.battery,
+            os: data.os || "",
+            _mtime: r.updated || 0,
+          });
+        }
+        pcs.sort((a, b) => (b._mtime || 0) - (a._mtime || 0));
+        pcs.forEach((p) => delete p._mtime);
+        return json({ pcs });
       }
       // ---- helper chatbot (ndcloud.pacheriya.com/helper) ----
       // The key stays in the browser; Claude is called with tool-use so it can actually DO things in

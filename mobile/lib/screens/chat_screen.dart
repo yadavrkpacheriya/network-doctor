@@ -138,6 +138,33 @@ class _ChatScreenState extends State<ChatScreen> {
     return jsonEncode(result ?? {'error': 'send failed'});
   }
 
+  /// List every Windows PC that has reported to cloud recently. Pulls from the new /api/pc-state.
+  Future<String> _toolListPcs(Map args) async {
+    final r = await http.get(Uri.parse('${Cloud.url}/api/pc-state'), headers: Cloud.authHeaders());
+    if (r.statusCode != 200) return '{"error":"pc-state failed ${r.statusCode}"}';
+    return r.body;
+  }
+
+  /// Queue a PC Care run on a PC. Cloud pushes it; the PS agent on that PC polls cloud every ~55s and
+  /// launches the same choice its local PC Care tab would. 'choice' is A (run all), B (slow), C (disk),
+  /// D (winget), etc. startup and winget are booleans.
+  Future<String> _toolRunPcCare(Map args) async {
+    final pc = '${args['pc'] ?? ''}'.trim();
+    final choice = '${args['choice'] ?? 'A'}'.trim().toUpperCase();
+    final startup = args['startup'] == true || args['startup'] == 'true';
+    final winget = args['winget'] == true || args['winget'] == 'true';
+    if (pc.isEmpty) return '{"error":"pc required"}';
+    if (!RegExp(r'^[A-Z]$').hasMatch(choice)) return '{"error":"choice must be A-Z"}';
+    final what = 'pccare-run-$choice-${startup ? 1 : 0}-${winget ? 1 : 0}';
+    final r = await http.post(
+      Uri.parse('${Cloud.url}/api/pc-cmd'),
+      headers: {...Cloud.authHeaders(), 'content-type': 'application/json'},
+      body: jsonEncode({'pc': pc, 'what': what}),
+    );
+    if (r.statusCode != 200) return '{"error":"queue failed ${r.statusCode}: ${r.body}"}';
+    return r.body;
+  }
+
   Future<String> _toolFleetSummary(Map args) async {
     final r = await http.get(Uri.parse('${Cloud.url}/api/state'), headers: Cloud.authHeaders());
     if (r.statusCode != 200) return '{"error":"state fetch failed"}';
@@ -170,6 +197,8 @@ class _ChatScreenState extends State<ChatScreen> {
         case 'device_details': return await _toolDeviceDetails(args);
         case 'send_command': return await _toolSendCommand(args);
         case 'fleet_summary': return await _toolFleetSummary(args);
+        case 'list_pcs': return await _toolListPcs(args);
+        case 'run_pc_care': return await _toolRunPcCare(args);
       }
       return '{"error":"unknown tool: $name"}';
     } catch (e) {
@@ -210,6 +239,25 @@ class _ChatScreenState extends State<ChatScreen> {
       'description': 'Quick aggregate: total phones, how many online in last 10 min, how many low on battery, how many with missing perms.',
       'input_schema': {'type': 'object', 'properties': {}},
     },
+    {
+      'name': 'list_pcs',
+      'description': 'List every Windows PC in the fleet that has reported to cloud recently. Includes name, user, ip, agent version, last_seen, battery, os. Use when the user asks about any PC (not a phone) - e.g. "which PCs are online", "show me khusboo-pc", "any PCs with low battery".',
+      'input_schema': {'type': 'object', 'properties': {}},
+    },
+    {
+      'name': 'run_pc_care',
+      'description': 'Queue a PC Care action on a specific Windows PC. The PC agent will pick it up within ~55s and launch the same action its local PC Care tab would. Choices: A=RUN ALL repairs, B=Slow PC fix, C=Disk check, D=Apps & drivers update. Set winget=true to also update apps, startup=true to switch off common non-essential startup apps.',
+      'input_schema': {
+        'type': 'object',
+        'properties': {
+          'pc': {'type': 'string', 'description': 'PC hostname (COMPUTERNAME on that PC, e.g. KHUSBOO-PC)'},
+          'choice': {'type': 'string', 'description': 'Single letter A-Z'},
+          'startup': {'type': 'boolean', 'description': 'Optional: turn off non-essential startup apps'},
+          'winget': {'type': 'boolean', 'description': 'Optional: update all apps with winget'},
+        },
+        'required': ['pc', 'choice'],
+      },
+    },
   ];
 
   Future<void> _send() async {
@@ -239,10 +287,14 @@ class _ChatScreenState extends State<ChatScreen> {
             'model': 'claude-sonnet-5-6',
             'max_tokens': 1024,
             'system': 'You are the Network Doctor admin assistant. The user is Rakesh, IT & ERP executive at Fanair. '
-                'You can read the fleet of phones and send remote commands via tools. Be concise and factual. '
+                'You control a fleet of PHONES (Android, via list_devices/device_details/send_command) AND '
+                'Windows PCs (via list_pcs/run_pc_care). '
+                'When he says "phone" use the phone tools; "PC" or "computer" use the PC tools; a bare hostname '
+                'like KHUSBOO-PC is a PC. '
                 'When asked about "the home phone" or "Rakeshs phone", use list_devices first to find the id. '
+                'For PCs, use list_pcs first to confirm the hostname before run_pc_care. '
                 'For destructive-looking requests (lock, ring without reason) do what is asked; do not nag. '
-                'If a command is queued, say so and give the device id used.',
+                'If a command is queued, say so and give the device id / PC hostname used.',
             'tools': _tools,
             'messages': _apiMsgs,
           }),
@@ -370,8 +422,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final examples = [
       'Which phones are offline right now?',
       'Lock Phone-A9SCX',
-      'Ring every phone with low battery',
-      'What permissions are missing on the home phone?',
+      'Which PCs reported in the last hour?',
+      'Run full repair on KHUSBOO-PC',
       'Summarise the fleet',
     ];
     return SingleChildScrollView(
