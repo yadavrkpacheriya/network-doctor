@@ -61,17 +61,26 @@ def main():
     print("manifest patched")
 
     # Drop our Kotlin (MethodChannel MainActivity, block screen, safe-DNS VPN) into the generated package path.
+    # Rakesh, 24 Dec: 1.14.26 CI failed because android_src was stale (frozen at 1.7.0) and overwrote the
+    # android/ dir's actively-maintained .kt files on every CI run. The committed android/ files are now
+    # the source of truth; android_src only fills in what's missing (the legacy parental enforcement natives
+    # BlockActivity, BootReceiver, SafeDnsVpnService that haven't needed changes since 1.7.0).
     srcdir = Path("android_src")
     dst_dir = Path("android/app/src/main/kotlin/com/pacheriya/nd_agent")
     if srcdir.exists():
         dst_dir.mkdir(parents=True, exist_ok=True)
+        installed = []
         for kt in srcdir.glob("*.kt"):
-            (dst_dir / kt.name).write_text(kt.read_text(encoding="utf-8"), encoding="utf-8")
+            dst = dst_dir / kt.name
+            if dst.exists():
+                continue   # the committed android/ copy wins
+            dst.write_text(kt.read_text(encoding="utf-8"), encoding="utf-8")
+            installed.append(kt.name)
         # remove any MainActivity the template generated under a different org path, so there is only one
         for p in Path("android/app/src/main/kotlin").rglob("MainActivity.kt"):
             if p.resolve() != (dst_dir / "MainActivity.kt").resolve():
                 p.unlink()
-        print("kotlin installed:", ", ".join(sorted(k.name for k in srcdir.glob("*.kt"))))
+        print("kotlin installed (missing only):", ", ".join(sorted(installed)) if installed else "(all already present)")
         # Device-admin policy xml -> res/xml/device_admin.xml
         axml = srcdir / "res_xml" / "device_admin.xml"
         if axml.exists():
