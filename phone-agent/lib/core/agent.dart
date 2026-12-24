@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.31';
+const agentVersion = '1.14.32';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -614,6 +614,16 @@ class Agent {
                 'Please tap "Network Doctor Agent" in the list that opens, then switch it ON.'); } catch (_) {}
             try { await const MethodChannel('nd.agent').invokeMethod('openUsageAccess'); } catch (_) {}
             // refresh the perms snapshot on the next heartbeat so the admin sees the grant immediately.
+            unawaited(_report());
+            break;
+          // Rakesh, 25 Dec 00:24: 'No screen check yet' still showing after toggling Screen check
+          // ON. Android's MediaProjection consent prompt only shows if the agent explicitly asks
+          // for it - toggling the policy flag just enables it. This cmd pokes the prompt NOW so
+          // the user just taps Allow once, and screenshots start on the next shoot tick.
+          case 'enable_screenshots':
+            try { await PhoneData.showMessage('Tap ALLOW on the next prompt to enable screen check. '
+                'This is a one-time Android permission.'); } catch (_) {}
+            try { await PhoneData.captureConsent(); } catch (_) {}
             unawaited(_report());
             break;
           // Force an immediate fresh pull of app usage + call log + policy so the admin sees

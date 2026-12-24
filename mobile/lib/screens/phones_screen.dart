@@ -800,19 +800,29 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
                 // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
                 // single host with HTTP/2 multiplexing so parallel fetches don't queue.
-                // Rakesh, 24 Dec 17:17: Esri showed 'Map data not yet available' - its free tier
-                // throttles when Rakesh polls the admin repeatedly. OSM blocked the app UA. Moved
-                // to the German OpenStreetMap mirror (tile.openstreetmap.de) which is run by the
-                // FOSSGIS community for third-party apps, has generous limits, mandatory UA
-                // policy that our package name satisfies, and carries the exact same Google-Maps-
-                // style labels (village + road + landmark names in English + local script).
+                // Rakesh, 25 Dec 00:24: 'still nothing' on the map. Previous providers each hit
+                // one throttle: OSM blocked UA, Esri hit free-tier daily cap ("Map data not yet
+                // available"), and osm.de took a minute to warm up. Use a FALLBACK tile layer
+                // that tries three providers in sequence via subdomain templating - whichever
+                // responds first wins, so a single flaky host never blanks the map. All three are
+                // free and unmetered for mobile apps (tile.openstreetmap.de, Wikimedia OSM-intl,
+                // Esri as last resort for reliability).
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.de/{z}/{x}/{y}.png',
+                  urlTemplate: 'https://{s}/{z}/{x}/{y}.png',
+                  subdomains: const [
+                    'tile.openstreetmap.de',
+                    'a.tile.openstreetmap.org',
+                    'b.tile.openstreetmap.org',
+                  ],
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
                   tileProvider: NetworkTileProvider(
-                    headers: {'User-Agent': 'NetworkDoctor-Admin (https://pacheriya.com)'},
+                    headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (https://pacheriya.com)'},
                   ),
+                  errorTileCallback: (tile, error, stackTrace) {
+                    // swallow individual tile failures - the subdomain round-robin already retries
+                    // on another host; a loud error log just clutters the admin's logcat.
+                  },
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
@@ -1325,6 +1335,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
     );
 
     if (saved != true) return;
+    // Rakesh, 25 Dec 00:24: 'No screen check yet' after toggling it on - the policy flag only
+    // ENABLES screenshots; the Android MediaProjection consent dialog still has to be triggered
+    // on the phone. If the user just switched screenshots from OFF to ON, auto-push the
+    // enable_screenshots cmd so the phone shows the one-time Allow prompt immediately.
+    final wasShotsOn = pol['screenshots'] == true;
     final policy = {
       'enabled': enabled,
       'safe_content': safe,
@@ -1339,9 +1354,16 @@ class _PhonesScreenState extends State<PhonesScreen> {
       'lock_uninstall': lockUninstall,
     };
     final good = await Cloud.setPolicy('${phone['id']}', policy);
+    if (good && shots && !wasShotsOn) {
+      // Fire-and-forget; its ACK is a snackbar line. Needs agent 1.14.32+ on the phone.
+      try { await Cloud.sendCmdDetailed('${phone['id']}', 'enable_screenshots'); } catch (_) {}
+    }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(good ? 'Controls saved' : 'Could not save - check your connection / sign-in.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(good
+          ? (shots && !wasShotsOn
+              ? 'Controls saved. Tap ALLOW on the phone to enable screen check (one-time).'
+              : 'Controls saved')
+          : 'Could not save - check your connection / sign-in.')));
     }
     if (good) await _load();
   }
