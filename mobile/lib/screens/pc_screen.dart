@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:network_info_plus/network_info_plus.dart';
 
+import '../net/cloud.dart';
 import '../net/model.dart';
 import '../net/notify.dart';
 import '../net/pc_link.dart';
@@ -94,11 +97,37 @@ class _PairViewState extends State<PairView> {
   List<FoundPc> _found = [];
   bool _searching = false;
   String _msg = '';
+  // Rakesh, 24 Dec: 'rakesh pc is my own it pc ... its latest data should be available there'. The PC
+  // app's cloud publisher (desktop 9.101+) uploads every known PC's report to cloud every ~60s. The
+  // admin app now reads the same /api/pc-state so his whole fleet is visible from anywhere on Earth,
+  // not just when his phone is on the office Wi-Fi. Pairing stays the way to get the rich live LAN
+  // dashboard; this list is the quick-glance "is my fleet alive" view.
+  List<Map<String, dynamic>> _cloudPcs = [];
+  bool _cloudLoading = true;
 
   @override
   void initState() {
     super.initState();
     _search();
+    _loadCloudPcs();
+  }
+
+  Future<void> _loadCloudPcs() async {
+    try {
+      final r = await http.get(Uri.parse('${Cloud.url}/api/pc-state'), headers: Cloud.authHeaders());
+      if (r.statusCode != 200) {
+        if (mounted) setState(() { _cloudPcs = []; _cloudLoading = false; });
+        return;
+      }
+      final body = jsonDecode(r.body) as Map;
+      final pcs = (body['pcs'] as List?) ?? [];
+      if (mounted) setState(() {
+        _cloudPcs = [for (final p in pcs) Map<String, dynamic>.from(p as Map)];
+        _cloudLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _cloudLoading = false);
+    }
   }
 
   Future<void> _search() async {
@@ -236,7 +265,75 @@ class _PairViewState extends State<PairView> {
           FilledButton.icon(onPressed: _searching ? null : _search, icon: const Icon(Icons.search), label: const Text('Search again')),
           OutlinedButton.icon(onPressed: _manual, icon: const Icon(Icons.edit), label: const Text('Enter PC address')),
         ]),
+        // --- Cloud fleet: every PC that has reported to cloud recently (works anywhere) ---
+        const SizedBox(height: 24),
+        Row(children: [
+          Icon(Icons.cloud, size: 20, color: Colors.blue.shade700),
+          const SizedBox(width: 6),
+          Text('Fleet reporting to cloud', style: t.titleMedium),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh, size: 20),
+            onPressed: () { setState(() => _cloudLoading = true); _loadCloudPcs(); },
+          ),
+        ]),
+        const SizedBox(height: 4),
+        const Text('Every PC your desktop app has reported to the cloud recently. Works from anywhere on the internet, '
+            'not just the office Wi-Fi. For deep live monitoring of one PC (bandwidth, ports, alerts) pair above.',
+            style: TextStyle(fontSize: 12, color: Colors.black54)),
+        const SizedBox(height: 8),
+        if (_cloudLoading) const LinearProgressIndicator()
+        else if (_cloudPcs.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: Colors.orange.shade50, borderRadius: BorderRadius.circular(6)),
+            child: const Text(
+              'No PCs in cloud yet. Your desktop app needs to be on v9.101+ with a report_key set - '
+              'it then publishes every known PC every minute. Check About -> Updates on the PC.',
+              style: TextStyle(fontSize: 12),
+            ),
+          )
+        else
+          for (final p in _cloudPcs) _cloudPcTile(p),
       ]),
+    );
+  }
+
+  Widget _cloudPcTile(Map<String, dynamic> p) {
+    final name = '${p['name'] ?? '?'}';
+    final user = '${p['user'] ?? ''}';
+    final ip = '${p['ip'] ?? ''}';
+    final version = '${p['version'] ?? ''}';
+    final last = '${p['last_seen'] ?? ''}';
+    String ago = '';
+    try {
+      final t = DateTime.tryParse(last);
+      if (t != null) {
+        final m = DateTime.now().difference(t.toLocal()).inMinutes;
+        if (m < 1) ago = 'now';
+        else if (m < 60) ago = '$m min ago';
+        else if (m < 60 * 24) ago = '${(m / 60).round()} h ago';
+        else ago = '${(m / 1440).round()} d ago';
+      }
+    } catch (_) {}
+    final online = ago == 'now' || ago.endsWith('min ago');
+    return Card(
+      child: ListTile(
+        dense: true,
+        leading: CircleAvatar(
+          radius: 14,
+          backgroundColor: online ? Colors.green.shade100 : Colors.grey.shade300,
+          child: Icon(Icons.computer, size: 16, color: online ? Colors.green.shade800 : Colors.grey.shade700),
+        ),
+        title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text([
+          if (user.isNotEmpty) user,
+          if (ip.isNotEmpty) ip,
+          if (version.isNotEmpty) 'agent $version',
+          if (ago.isNotEmpty) ago,
+        ].join(' · '), style: const TextStyle(fontSize: 11)),
+      ),
     );
   }
 }

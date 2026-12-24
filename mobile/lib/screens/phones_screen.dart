@@ -396,7 +396,10 @@ class _PhonesScreenState extends State<PhonesScreen> {
           // remote actions
           Wrap(spacing: 6, children: [
             _actionChip(Icons.my_location, 'Locate now', () => _cmd(p, 'locate', ok: 'Locating\u2026')),
-            _actionChip(Icons.screenshot_monitor, 'Screenshot', () => _cmd(p, 'shoot', ok: 'Screenshot requested')),
+            // Rakesh, 24 Dec: 'no screenshot are available'. Split into Take + View so he can grab a new
+            // shot or browse what's already uploaded without hunting through Parental controls.
+            _actionChip(Icons.screenshot_monitor, 'Take shot', () => _takeAndView(p)),
+            _actionChip(Icons.photo_library_outlined, 'View shots', () => _viewShot(p)),
             _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
             _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
             _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
@@ -920,6 +923,17 @@ class _PhonesScreenState extends State<PhonesScreen> {
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open Maps')));
     }
+  }
+
+  /// Take & view: queue a 'shoot' command AND auto-open the gallery after ~15s so Rakesh never has to
+  /// come back later to see the result. If MediaProjection consent hasn't been granted on the phone yet,
+  /// the phone pops Android's consent dialog on receipt - at which point this gallery just stays empty
+  /// until the family taps Allow, then the next shoot works. Snackbar tells him what happened.
+  Future<void> _takeAndView(Map<String, dynamic> phone) async {
+    await _cmd(phone, 'shoot', ok: 'Shot requested - opening gallery in 15 s');
+    await Future.delayed(const Duration(seconds: 15));
+    if (!mounted) return;
+    await _viewShot(phone);
   }
 
   Future<void> _viewShot(Map<String, dynamic> phone) async {
