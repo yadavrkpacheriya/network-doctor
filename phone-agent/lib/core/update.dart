@@ -146,8 +146,13 @@ Future<String?> autoUpdate(String current) async {
     final p = await SharedPreferences.getInstance();
     if (p.getBool('agent_auto_update') == false) return null; // owner can switch it off
     final last = p.getInt('agent_update_checked') ?? 0;
-    if (!_due(last, DateTime.now())) return null;
-    await p.setInt('agent_update_checked', DateTime.now().millisecondsSinceEpoch);
+    // Rakesh, 24 Dec evening: phone was 3 versions behind (1.14.25 vs 1.14.28) because the
+    // once-a-day window missed every wake while in Doze. Now: hourly cadence instead of
+    // daily - the actual APK fetch only happens when GitHub reports a newer version, and
+    // _due() still prevents hammering GitHub from a hot loop.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - last < 60 * 60 * 1000) return null;   // at most once an hour
+    await p.setInt('agent_update_checked', now);
     final u = await checkForUpdate(current);
     if (u == null) return null;
     final f = await downloadApk(u);

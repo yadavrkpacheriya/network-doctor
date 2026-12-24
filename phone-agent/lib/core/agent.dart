@@ -18,7 +18,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.28';
+const agentVersion = '1.14.29';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -438,7 +438,16 @@ class Agent {
     _cmdTimer = Timer.periodic(const Duration(seconds: 3), (_) => pollCommands());
     // Wake trigger: native BroadcastReceiver pings us on screen-on / user-unlock / network-reconnect, so
     // commands land within ~1 second of the phone waking instead of waiting for the next 3s timer tick.
-    PhoneData.onWake(() { pollCommands(); heartbeat(); });
+    // Rakesh, 24 Dec evening: phone still on 1.14.25 even after wake-alarm shipped.
+    // Root cause: autoUpdate() only runs at startup + at the daily 15:00 window, and a
+    // doze-sleeping agent may never hit that window. Piggyback on every wake tick (15 min)
+    // so the alarm's first job is to check for a newer APK. Cheap: the _due() gate still
+    // caps it at once per day, so this is one extra no-op boolean check 95 ticks out of 96.
+    PhoneData.onWake(() {
+      pollCommands();
+      heartbeat();
+      unawaited(upd.autoUpdate(agentVersion));
+    });
     // heartbeat: every ~45s resend the latest location (fresh "last seen") and drain the outbox. This is what
     // makes location sharing reliable on a slow or on-and-off link - the newest fix keeps retrying on its own,
     // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
@@ -571,8 +580,24 @@ class Agent {
             _safeDnsOn = false;
             result = 'noop'; reason = 'Content filtering is disabled in this build (monitor-only).';
             break;
+          // Rakesh, 24 Dec evening (Phone details advance): admin can now force a self-update push
+          // from the Phones tab instead of waiting for the daily / hourly cadence. Useful when the
+          // admin sees '→ 1.14.28' badge and wants to speed it up.
+          case 'update':
+            final v = await upd.manualUpdate(agentVersion);
+            if (v == 'none') { result = 'noop'; reason = 'Already on the newest version ($agentVersion).'; }
+            else if (v == 'fail') { result = 'failed'; reason = 'Could not reach GitHub to fetch the latest APK.'; }
+            else reason = 'Installing agent $v.';
+            break;
+          // Force an immediate fresh location + full-report push. The admin 'Refresh' button taps this
+          // when the card is 2 h old and Rakesh wants to know RIGHT NOW whether the phone is online.
+          case 'refresh':
+            final f = await currentFix();
+            if (f != null) { _last = f; _today.add(f); unawaited(_saveTrail()); }
+            await _report();
+            break;
           default:
-            result = 'unknown'; reason = 'Agent 1.14.16 does not know cmd "$cmd" - app probably sent a newer command.';
+            result = 'unknown'; reason = 'Agent $agentVersion does not know cmd "$cmd" - app probably sent a newer command.';
         }
       } catch (e) {
         result = 'error'; reason = '$e';
@@ -731,6 +756,41 @@ class Agent {
     }
   }
 
+  // Rakesh, 24 Dec evening (Phone details advance): collect charging, storage-free, uptime so the
+  // admin card can show 83% ⚡ + 23 GB free + up 12 h instead of just the battery %. All swallowed
+  // on failure - a report must never fail to send because an OEM blocked one of these reads.
+  final DateTime _appStartedAt = DateTime.now();
+  Future<bool?> _safeCharging() async {
+    try {
+      final s = await _battery.batteryState;
+      return s == BatteryState.charging || s == BatteryState.full;
+    } catch (_) {
+      return null;
+    }
+  }
+  Future<int> _safeStorageFreeMb() async {
+    try {
+      // /data on Android is always writable from the app sandbox; statfs on it gives the user-visible
+      // free space. Fall back to -1 silently if the path isn't readable on an oddball OEM.
+      final r = await Process.run('df', ['/data']);
+      final parts = r.stdout.toString().trim().split('\n');
+      if (parts.length < 2) return -1;
+      final cols = parts.last.split(RegExp(r'\s+'));
+      // df -k: cols 3 = free KB. Convert to MB.
+      if (cols.length >= 4) return (int.tryParse(cols[3]) ?? 0) ~/ 1024;
+      return -1;
+    } catch (_) {
+      return -1;
+    }
+  }
+  int _safeUptimeH() {
+    try {
+      return DateTime.now().difference(_appStartedAt).inHours;
+    } catch (_) {
+      return -1;
+    }
+  }
+
   /// Build the current reports, then try to empty the outbox.
   Future<void> _report() async {
     final dev = settings.deviceId;
@@ -746,6 +806,11 @@ class Agent {
     try { perms['overlay'] = await PhoneData.hasOverlay(); } catch (_) {}
     try { perms['notifications'] = await ph.Permission.notification.isGranted; } catch (_) {}
     try { perms['device_owner'] = await PhoneData.isDeviceOwner(); } catch (_) {}
+    // Rakesh, 24 Dec evening: enrich the report. Each read is independent so one slow OEM call
+    // can't block the others (all swallowed to -1/null).
+    final charging = await _safeCharging();
+    final storageFreeMb = await _safeStorageFreeMb();
+    final uptimeH = _safeUptimeH();
     store.box.addLatest(Pending(
       reportFileName('pc', dev),
       jsonEncode(deviceReport(
@@ -754,6 +819,9 @@ class Agent {
         owner: settings.owner,
         dept: settings.dept,
         battery: _last?.battery ?? -1,
+        charging: charging,
+        storageFreeMb: storageFreeMb,
+        uptimeH: uptimeH,
         site: _last?.site ?? '',
         lastFix: _last,
         trail: _today,

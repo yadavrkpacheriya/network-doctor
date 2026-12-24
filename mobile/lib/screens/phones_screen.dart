@@ -320,11 +320,60 @@ class _PhonesScreenState extends State<PhonesScreen> {
               ]),
             ),
             if (battery >= 0)
-              Text('$battery%', style: TextStyle(color: battery <= 20 ? Colors.red : Colors.black54)),
+              // Rakesh, 24 Dec evening: battery pill now shows charging status (⚡) when the phone
+              // reports charging=true, so a quick glance tells you the device isn't about to die.
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Text('$battery%', style: TextStyle(color: battery <= 20 ? Colors.red : Colors.black54)),
+                if (p['charging'] == true)
+                  const Padding(padding: EdgeInsets.only(left: 2),
+                      child: Icon(Icons.bolt, size: 14, color: Colors.green)),
+              ]),
           ]),
           const SizedBox(height: 6),
           Text(site.isEmpty ? 'Away from every saved site' : 'At $site',
               style: TextStyle(color: site.isEmpty ? Colors.orange.shade800 : Colors.green.shade800)),
+          // Rakesh, 24 Dec evening (Phone details advance): chip row with model/OS/storage/uptime.
+          // Every chip is conditional - missing field = chip hidden, so older agents still render.
+          () {
+            final chips = <Widget>[];
+            Widget chip(IconData icon, String text, {Color? color}) => Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: (color ?? Colors.blueGrey).withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(icon, size: 11, color: color ?? Colors.blueGrey),
+                    const SizedBox(width: 3),
+                    Text(text, style: TextStyle(fontSize: 10, color: color ?? Colors.black87)),
+                  ]),
+                );
+            final model = (p['model'] ?? '').toString();
+            final os = (p['os'] ?? '').toString();
+            if (model.isNotEmpty) chips.add(chip(Icons.smartphone, model));
+            if (os.isNotEmpty) chips.add(chip(Icons.android, os));
+            final storageMb = (p['storage_free_mb'] as num?)?.toInt() ?? -1;
+            if (storageMb >= 0) {
+              final gb = (storageMb / 1024).toStringAsFixed(1);
+              chips.add(chip(Icons.sd_storage, '$gb GB free',
+                  color: storageMb < 1024 ? Colors.red : null));
+            }
+            final uptimeH = (p['uptime_h'] as num?)?.toInt() ?? -1;
+            if (uptimeH >= 0) {
+              final s = uptimeH < 24 ? 'up ${uptimeH}h' : 'up ${(uptimeH / 24).round()}d';
+              chips.add(chip(Icons.timer, s));
+            }
+            final lat = (p['latency_ms'] as num?)?.toInt() ?? -1;
+            if (lat >= 0) {
+              chips.add(chip(Icons.network_check, '${lat}ms',
+                  color: lat > 2000 ? Colors.orange : Colors.green));
+            }
+            if (chips.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(spacing: 4, runSpacing: 4, children: chips),
+            );
+          }(),
           if (missing.isNotEmpty) ...[
             const SizedBox(height: 6),
             Container(
@@ -400,6 +449,11 @@ class _PhonesScreenState extends State<PhonesScreen> {
             // shot or browse what's already uploaded without hunting through Parental controls.
             _actionChip(Icons.screenshot_monitor, 'Take shot', () => _takeAndView(p)),
             _actionChip(Icons.photo_library_outlined, 'View shots', () => _viewShot(p)),
+            // Rakesh, 24 Dec evening (Phone details advance): Refresh forces a live roundtrip.
+            // Update pushes 'Mode update' so a stuck 1.14.25 doesn't wait for the hourly cadence.
+            _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026')),
+            _actionChip(Icons.system_update, 'Update agent',
+                () => _cmd(p, 'update', ok: 'Update started')),
             _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
             _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
             _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
@@ -669,16 +723,16 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 maxZoom: 18,
               ),
               children: [
-                // Rakesh, 24 Dec: 'Map is not readable'. Tiles were a grey void. tile.openstreetmap.org
-                // enforces a strict User-Agent policy and refuses generic/short identifiers with 403; on his
-                // network it was also sometimes rate-limited. CartoDB's positron tiles are CDN-backed, OSM
-                // data under a proper CC-BY license, no UA gatekeeping, served fast worldwide. Three
-                // numbered subdomains spread the load so parallel tile fetches don't queue up.
+                // Rakesh, 24 Dec evening: 'API KEY REQUIRED' watermark on every tile. CartoDB started
+                // demanding an API key for anonymous tile access. Switched to Esri World Street Map
+                // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
+                // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
+                // single host with HTTP/2 multiplexing so parallel fetches don't queue.
                 TileLayer(
-                  urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-                  subdomains: const ['a', 'b', 'c'],
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
+                  tileProvider: NetworkTileProvider(),
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),

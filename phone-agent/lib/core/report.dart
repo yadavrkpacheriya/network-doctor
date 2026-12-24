@@ -40,6 +40,10 @@ Map<String, dynamic> deviceReport({
   String owner = '',
   String dept = '',
   int battery = -1,
+  bool? charging,              // Rakesh, 24 Dec: Phone details advance - 83% ⚡ when plugged in
+  int storageFreeMb = -1,      //                 shows if a device is nearly full
+  int uptimeH = -1,            //                 "up for 12 h" gives context on how long it's been on
+  int lastContactLatencyMs = -1, // round-trip to the admin cloud - a '12 s' chip vs '2 min' tells Rakesh the link quality
   Fix? lastFix,
   String site = '',
   List<Fix> trail = const [],
@@ -63,6 +67,10 @@ Map<String, dynamic> deviceReport({
     'owner': owner,
     'dept': dept,
     'battery': battery,
+    if (charging != null) 'charging': charging,
+    if (storageFreeMb >= 0) 'storage_free_mb': storageFreeMb,
+    if (uptimeH >= 0) 'uptime_h': uptimeH,
+    if (lastContactLatencyMs >= 0) 'latency_ms': lastContactLatencyMs,
     'site': site,
     if (lastFix != null) ...{
       'lat': lastFix.lat,
