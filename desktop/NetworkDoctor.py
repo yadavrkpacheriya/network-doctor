@@ -85,7 +85,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.103"
+VERSION = "9.104"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -7032,6 +7032,12 @@ class App(tk.Tk):
         qbar.add("Update threat lists", lambda: threading.Thread(
             target=self.reload_threats, args=(True,), daemon=True).start())
         qbar.add("Reset dismissed issues", self._reset_dismissed_issues)
+        # Rakesh, 24 Dec: 'my own pc is showing stale'. One-click force-update for the PS agent on
+        # THIS PC - launches networkdoctor-agent.ps1 -Mode update which pulls the latest from
+        # /api/agent-dist (served by this very admin app over its own LAN port), replaces the ps1,
+        # restarts and reports. Fixes the common 'agent 2.9.48 stuck for 27h' case without hunting
+        # for a terminal.
+        qbar.add("Update agent on THIS PC now", self._force_update_local_agent)
         self.var_threat = tk.StringVar(value="Threat lists: loading...")
         ttk.Label(top, textvariable=self.var_threat).pack(anchor="w", padx=4, pady=(4, 0))
         # Simple / Full menu (Rakesh, 14 Dec: the store copy should be compact). Simple hides the advanced IT tabs
@@ -9095,6 +9101,57 @@ class App(tk.Tk):
             try: self._cloud_self_test()
             except Exception: pass
             _t.sleep(60)
+
+    def _force_update_local_agent(self):
+        """Rakesh, 24 Dec: 'my own pc is showing stale'. The 'Fix everything + update agents' button
+        tries the whole fleet; this one targets the PS agent on THIS admin PC specifically, for the
+        case where the local agent has fallen behind (RAKESH-IT stale 27h on agent 2.9.48 while the
+        rest of the fleet moved on). Runs the agent's own -Mode update path which fetches
+        /api/agent-dist from this admin, replaces the installed .ps1, restarts and reports.
+
+        Shows the result in a dialog so you know whether it worked without digging through the agent
+        folder. Entirely harmless if the agent is already current."""
+        import subprocess, os, threading, tkinter.messagebox as mb
+        candidates = [
+            os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "NetworkDoctor", "networkdoctor-agent.ps1"),
+            os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "NetworkDoctor", "agent", "networkdoctor-agent.ps1"),
+        ]
+        agent = next((p for p in candidates if os.path.exists(p)), "")
+        if not agent:
+            mb.showinfo(APP, "Could not find the PS agent on this PC. Install it from 'Fix everything + update agents' "
+                        "first, then come back and press this button.")
+            return
+        self.var_status.set("Updating the agent on this PC... this takes ~20 seconds.")
+
+        def _run():
+            try:
+                r = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", agent, "-Mode", "update"],
+                    capture_output=True, text=True, timeout=120,
+                    creationflags=0x08000000 if core.IS_WIN else 0,
+                )
+                # Read back the version from the (possibly replaced) agent file.
+                ver = "unknown"
+                try:
+                    with open(agent, encoding="utf-8-sig", errors="replace") as fh:
+                        for line in fh:
+                            if '$AgentVersion' in line and '=' in line:
+                                import re as _re
+                                m = _re.search(r'"([0-9.]+)"', line)
+                                if m: ver = m.group(1); break
+                except Exception:
+                    pass
+                self.after(0, lambda: mb.showinfo(
+                    APP,
+                    f"Local agent is now version {ver}.\n\n"
+                    f"Exit code: {r.returncode}\n"
+                    f"(it may take 1-2 minutes for the new version to appear in the Computers list)"))
+                self.var_status.set(f"Local agent updated to {ver}")
+            except Exception as e:
+                self.after(0, lambda: mb.showerror(APP, f"Update failed: {e}"))
+                self.var_status.set("Local agent update failed")
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def _cloud_self_test(self):
         """Rakesh, 24 Dec: 'Fix all these types of issues in the app'. Runs once a minute after startup to

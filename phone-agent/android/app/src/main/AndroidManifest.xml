@@ -8,6 +8,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <!-- MediaProjection screenshot: required on Android 14+ for the capture service to run. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- Exact alarm for the doze-piercing WakeAlarmReceiver. Granted-by-default on Android 12-13 for
+         apps that use it for user-facing scheduling; on 14+ Google tightened this and some OEMs
+         require the user to allow it in Settings. SCHEDULE_EXACT_ALARM is the one; USE_EXACT_ALARM
+         is the no-prompt variant for narrow cases we can't claim. The receiver falls back to the
+         doze-aware setAndAllowWhileIdle if the exact variant is denied. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
@@ -65,6 +71,14 @@
         <!-- Silent-install result receiver (PackageInstaller commit target). Required so the OS accepts the commit. -->
         <receiver
             android:name=".SilentInstallResult"
+            android:exported="false" />
+
+        <!-- Doze-piercing wake-up: AlarmManager.setExactAndAllowWhileIdle fires every ~15 min even when the
+             phone is in deep doze (screen off, Realme OEM-kill) and nothing else can execute. The receiver
+             calls MainActivity.pingWake() which hands off to Dart's onWake callback -> pollCommands +
+             heartbeat. Reschedules itself after each fire since setExactAndAllowWhileIdle is one-shot. -->
+        <receiver
+            android:name=".WakeAlarmReceiver"
             android:exported="false" />
 
         <!-- MediaProjection screenshot plumbing. The activity is invisible and only used to catch the

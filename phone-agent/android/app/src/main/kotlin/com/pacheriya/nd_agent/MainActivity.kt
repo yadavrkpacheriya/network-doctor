@@ -77,6 +77,11 @@ class MainActivity : FlutterActivity() {
             }
             try { applicationContext.registerReceiver(screenReceiver, f) } catch (_: Exception) {}
         }
+        // Rakesh, 24 Dec: 'solve the agent stale issues'. Kick the doze-piercing AlarmManager watchdog
+        // now. It fires every ~15 min even when the Dart isolate has been suspended (Realme's favourite
+        // kill), re-waking the agent from its coldest state. Runs once per process start; the receiver
+        // chains the next fire itself so it keeps going even after the app is killed.
+        try { WakeAlarmReceiver.schedule(applicationContext) } catch (_: Exception) {}
         ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
