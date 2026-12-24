@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.50"
+$AgentVersion = "2.9.51"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -21,7 +21,7 @@ $MinCopyKB = 1
 # remote PC whose setup file carried only the office LAN address still reports home over the internet. Office PCs
 # keep using the fast LAN URL first (it stays first in the list); this is only tried when the LAN URL can't be
 # reached (Rakesh, 16 Dec: director PCs set up by USB/AnyDesk never got the public URL). Empty = no built-in fallback.
-$PublicReportUrl = "https://nd.pacheriya.com"
+$PublicReportUrl = "https://ndcloud.pacheriya.com"
 # ====================================================================================
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -113,7 +113,7 @@ if ($Mode -eq "stream") {
     $rl = @(Get-Content -LiteralPath $rf -TotalCount 2)
     if ($rl.Count -lt 2) { exit }
     $urls = @(($rl[0].Trim() -split '\s*,\s*') | Where-Object { $_ -match '^https?://[A-Za-z0-9_.\-]+(:\d+)?$' })
-    $pub  = "https://nd.pacheriya.com"
+    $pub  = "https://ndcloud.pacheriya.com"
     if ($pub -and ($urls -notcontains $pub)) { $urls = @($urls) + $pub }
     $key  = $rl[1].Trim()
     $pc   = $env:COMPUTERNAME

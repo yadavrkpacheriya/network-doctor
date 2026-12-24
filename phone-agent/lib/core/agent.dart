@@ -18,7 +18,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.23';
+const agentVersion = '1.14.24';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -179,18 +179,20 @@ class Sender {
   /// action actually failed silently (Rakesh, 23 Dec - 10 stop-rings shown as "sent" while the siren kept
   /// playing was exactly this blind-spot).
   Future<void> reportCommandResult(String dev, String cmd, String result, String reason) async {
-    final body = jsonEncode({'dev': dev, 'cmd': cmd, 'result': result, 'reason': reason});
+    // Same safe-id normalization as all other routes - admin writes cmd_results against the safe id
+    // in /api/state join, so result-posts under the raw id would never surface in the admin's chip row.
+    final body = jsonEncode({'dev': safeDeviceId(dev.trim()), 'cmd': cmd, 'result': result, 'reason': reason});
     try { await _post('/api/phone-cmd-result', utf8.encode(body), 'application/json'); } catch (_) {}
   }
 
   /// Upload one screenshot (raw JPEG). Marked slow so it never starves the small location reports.
   Future<bool> sendShot(List<int> jpeg) =>
-      _post('/api/phone-shot?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}', jpeg, 'image/jpeg',
+      _post('/api/phone-shot?dev=${Uri.encodeQueryComponent(safeDeviceId(settings.deviceId.trim()))}', jpeg, 'image/jpeg',
           slow: true);
 
   /// Fetch and clear the pending remote commands for this phone. The PC pops them, so each runs once.
   Future<List<Map<String, dynamic>>> fetchCommands() async {
-    final body = await _get('/api/phone-cmd?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    final body = await _get('/api/phone-cmd?dev=${Uri.encodeQueryComponent(safeDeviceId(settings.deviceId.trim()))}');
     if (body == null) return const [];
     try {
       final j = jsonDecode(body);
@@ -205,7 +207,13 @@ class Sender {
   /// Fetch this phone's parental/screen-time policy. Returns null on any failure (keep the last policy running -
   /// a dropped connection must not quietly lift a child's controls; they keep working fully offline).
   Future<Policy?> fetchPolicy() async {
-    final body = await _get('/api/phone-policy?dev=${Uri.encodeQueryComponent(settings.deviceId.trim())}');
+    // Rakesh, 24 Dec: 'parental controls are not updating ... got reset automatically'. Root cause: admin
+    // saves policy keyed by the SAFE device id (what /api/state returns), but this agent was fetching by
+    // the RAW settings.deviceId - so a phone whose raw id had a space or apostrophe never matched the
+    // row the admin wrote, got {} back, and _serverPolicy stayed empty. The phone then kept falling back
+    // to _localPolicy (the old values), and the admin's refresh showed the old values - looking like a
+    // 'reset'. Normalizing here matches both sides to safeDeviceId().
+    final body = await _get('/api/phone-policy?dev=${Uri.encodeQueryComponent(safeDeviceId(settings.deviceId.trim()))}');
     if (body == null) return null;
     try {
       final j = jsonDecode(body);
