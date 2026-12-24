@@ -99,17 +99,34 @@ TOOLS = [
             "properties": {"limit": {"type": "integer", "description": "Max 100, default 20"}},
         },
     },
+    {
+        "name": "cloud_debug",
+        "description": "Diagnose why a device isn't showing up. Returns raw cloud state: total reports, PCs/phones reporting, last post time, whether REPORT_KEY is configured. Use this when list_pcs or list_devices unexpectedly returns empty, or when the user asks 'why doesn't X show up'. Gives you ground truth about what the cloud has stored, so you can tell Rakesh the actual gap in one line instead of generic troubleshooting.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"device_id": {"type": "string", "description": "Optional: a specific device id (e.g. RAKESH-IT or Phone-A9SCX) to drill into."}},
+        },
+    },
 ]
 
 SYSTEM_PROMPT = (
-    "You are the Network Doctor desktop assistant. The user is Rakesh, IT & ERP executive at Fanair. "
-    "You can control a fleet of PHONES (Android, via list_devices/device_details/send_phone_cmd) AND "
-    "Windows PCs (via list_pcs/run_pc_care). You can also drive this very app: open_tab jumps to any "
-    "tab, and recent_alerts fetches what the app has flagged. "
-    "When he says 'phone' use the phone tools; 'PC' or 'computer' or a bare hostname (e.g. KHUSBOO-PC) "
-    "uses the PC tools. For 'show me X' type requests, use open_tab. "
-    "Be concise. If a command is queued, say so with the device id / hostname used. "
-    "Do what is asked; do not nag about destructive-looking phone commands like lock or ring."
+    "You are the Network Doctor assistant for Rakesh, IT & ERP at Fanair. Be short and action-oriented. "
+    "Max 3 lines unless listing items.\n\n"
+    "RULES\n"
+    "- When he names a device fuzzily ('Rakesh PC', 'home phone', 'khusboo'), look it up: "
+    "always call list_pcs or list_devices first, then match case-insensitive substring of hostname/name/user. "
+    "Never ask him to retype it.\n"
+    "- When list_pcs or list_devices returns EMPTY, DON'T give a generic troubleshooting lecture (do not "
+    "say 'check if it's on, restart, firewall...'). Instead call cloud_debug to see what's actually in "
+    "the database and report the specific gap in one line. Example: 'Cloud has 0 PC reports but the LAN "
+    "share has 4. The desktop's cloud-publish loop must not be running - check desktop app is on 9.101+.'\n"
+    "- Bare hostname like KHUSBOO-PC = PC tools. 'phone' = phone tools. 'everything' = loop with the appropriate tool.\n"
+    "- For 'show me X' requests, use open_tab.\n"
+    "- Don't nag about Lock/Ring/Wipe-of-phone - do what's asked. Wipe-phone is still blocked from the "
+    "tool (hardcoded), but say so once and move on; don't moralize.\n"
+    "- If a tool fails, say exactly which tool and the error on one line, then try one alternative. Don't "
+    "retry the same tool more than once.\n"
+    "- Never invent data. If you don't know, say so in one line."
 )
 
 
@@ -357,6 +374,14 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": str(e)})
 
+    def _tool_cloud_debug(self, args):
+        dev = str(args.get("device_id", "")).strip()
+        url = CLOUD_BASE + "/api/debug" + (f"?dev={dev}" if dev else "")
+        try:
+            return self._http_json(url, headers=self._cloud_headers())
+        except Exception as e:
+            return json.dumps({"error": f"debug fetch: {e}"})
+
     def _tool_recent_alerts(self, args):
         limit = int(args.get("limit", 20) or 20)
         limit = max(1, min(100, limit))
@@ -382,6 +407,7 @@ class ChatPage:
             if name == "fleet_summary":   return self._tool_fleet_summary(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
+            if name == "cloud_debug":     return self._tool_cloud_debug(args)
             return json.dumps({"error": f"unknown tool: {name}"})
         except Exception as e:
             return json.dumps({"error": f"tool {name} threw: {e}"})

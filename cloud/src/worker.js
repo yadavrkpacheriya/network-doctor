@@ -63,8 +63,22 @@ function parseName(name) {
   return { kind: m[1], dev: m[2], ok: KINDS.includes(m[1]) };
 }
 
+// Normalize a device id the same way the phone's safeDeviceId() does: letters/digits/dot/dash/underscore,
+// first char must be alphanumeric, max 63 chars. Rakesh, 24 Dec: before this, the admin and phone agent
+// could key the same device under slightly different strings (one with spaces/apostrophes, one without)
+// and the policy / commands / shots for that device would never match - parental controls looked like
+// they 'reset on their own'. Normalizing server-side means any client (admin, phone, desktop bridge)
+// can pass either form and they land in the same row.
+function normDev(raw) {
+  let s = String(raw || "").replace(/['\u2019]/g, "").replace(/[^A-Za-z0-9_.\-]+/g, "_").replace(/_+/g, "_");
+  while (s.length && !/^[A-Za-z0-9]/.test(s)) s = s.slice(1);
+  if (!s) return "";
+  if (s.length > 63) s = s.slice(0, 63);
+  return s;
+}
+
 function devParam(url) {
-  return (url.searchParams.get("dev") || "").trim();
+  return normDev(url.searchParams.get("dev") || "");
 }
 
 function parseCsv(text) {
@@ -247,7 +261,7 @@ async function getPolicy(env, url) {
 }
 async function setPolicy(req, env) {
   const b = await req.json().catch(() => ({}));
-  const dev = String(b.dev || "").trim();
+  const dev = normDev(b.dev);
   const pol = b.policy || b; // accept {dev, policy:{...}} or the policy fields alongside dev
   if (!dev) return json({ error: "no dev" }, 400);
   const clean = { ...pol }; delete clean.dev; delete clean.action;
@@ -271,7 +285,7 @@ async function getCmds(env, url) {
 // Agent posts here after running a command so the admin can see the real outcome.
 async function putCmdResult(req, env) {
   const b = await req.json().catch(() => ({}));
-  const dev = String(b.dev || "").trim();
+  const dev = normDev(b.dev);
   const cmd = String(b.cmd || "").trim();
   const result = String(b.result || "").trim().toLowerCase(); // ok / failed / error / noop
   const reason = String(b.reason || "").slice(0, 300);
@@ -296,7 +310,7 @@ async function getCmdHistory(env, url) {
 
 async function addCmd(req, env) {
   const b = await req.json().catch(() => ({}));
-  const dev = String(b.dev || "").trim(), cmd = String(b.cmd || "").trim(), arg = String(b.arg || "");
+  const dev = normDev(b.dev), cmd = String(b.cmd || "").trim(), arg = String(b.arg || "");
   if (!dev || !cmd) return json({ error: "bad request" }, 400);
   // Dedupe: if the SAME cmd+arg was queued or executed for this device in the last 60 seconds, skip. No
   // more "tapped 10 times, 10 queued" (Rakesh, 23 Dec). One tap per minute per cmd+arg is the ceiling.
@@ -501,7 +515,7 @@ export default {
       if (p === "/api/pc-cmd" && m === "POST") {
         if (!(await adminOk(req, env))) return json({ error: "sign in" }, 403);
         const b = await req.json().catch(() => ({}));
-        const pc = String(b.pc || "").trim();
+        const pc = String(b.pc || "").trim().toUpperCase(); // Windows hostnames are case-insensitive; store upper
         const what = String(b.what || "").trim();
         if (!pc || !what) return json({ error: "need pc+what" }, 400);
         await env.DB.prepare("INSERT INTO pc_cmds (pc,cmd,at) VALUES (?,?,?)").bind(pc, what, Date.now()).run();
@@ -517,7 +531,7 @@ export default {
         //      when that is enabled). Kept as a parallel path for the LAN-coordinated case.
         // Either passes. Pop-and-return semantics: each queued 'what' comes back once and is deleted.
         if (!(agentOk(req, env) || await adminOk(req, env))) return json({ error: "sign in" }, 403);
-        const pc = (url.searchParams.get("pc") || "").trim();
+        const pc = (url.searchParams.get("pc") || "").trim().toUpperCase();
         if (!pc) return json({ error: "need pc" }, 400);
         const rows = await env.DB.prepare("SELECT id,cmd,at FROM pc_cmds WHERE pc=? ORDER BY id").bind(pc).all();
         const list = rows.results || [];

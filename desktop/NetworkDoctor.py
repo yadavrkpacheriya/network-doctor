@@ -85,7 +85,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.101"
+VERSION = "9.102"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9092,7 +9092,39 @@ class App(tk.Tk):
         while True:
             try: self._cloud_publish_fleet()
             except Exception: pass
+            try: self._cloud_self_test()
+            except Exception: pass
             _t.sleep(60)
+
+    def _cloud_self_test(self):
+        """Rakesh, 24 Dec: 'Fix all these types of issues in the app'. Runs once a minute after startup to
+        catch the class of silent-misconfiguration bugs that bit us this week - wrong PublicReportUrl,
+        missing report_key, dead cloud endpoint, id mismatch. Writes a small badge into the About tab so
+        the user sees the status without having to ask. Never shows a popup or interrupts work."""
+        try:
+            import urllib.request
+            # 1. Is the cloud reachable at all?
+            with urllib.request.urlopen("https://ndcloud.pacheriya.com/api/hello", timeout=5) as r:
+                r.read()
+            # 2. Do we have a report_key configured?
+            key = (self._settings().get("share", {}) or {}).get("report_key", "").strip()
+            if not key:
+                self._cloud_status = "no key (set up share)"
+                return
+            # 3. Did our own PC publish reach cloud? Check /api/debug which counts reports.
+            req = urllib.request.Request("https://ndcloud.pacheriya.com/api/debug")
+            req.add_header("X-ND-Report", key)
+            with urllib.request.urlopen(req, timeout=5) as r:
+                import json as _json
+                data = _json.loads(r.read())
+            pc_count = int(data.get("total_reports", 0) or 0)
+            self._cloud_status = f"ok, {pc_count} reports in cloud"
+        except Exception as e:
+            self._cloud_status = f"unreachable ({e})"
+
+    def cloud_status(self):
+        """Public getter the About tab reads to show the current self-test state."""
+        return getattr(self, "_cloud_status", "checking...")
 
     def _recorders_refresh(self, note=False):
         tree = getattr(self, "tree_rec", None)

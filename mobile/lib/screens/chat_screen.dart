@@ -165,6 +165,20 @@ class _ChatScreenState extends State<ChatScreen> {
     return r.body;
   }
 
+  /// Returns raw cloud diagnostic state — total reports, how many PCs/phones reporting, last-post time,
+  /// whether REPORT_KEY is set. The AI calls this when a device unexpectedly isn't in list_pcs /
+  /// list_devices, instead of giving the user a generic troubleshooting lecture.
+  Future<String> _toolCloudDebug(Map args) async {
+    final dev = '${args['device_id'] ?? ''}'.trim();
+    final url = '${Cloud.url}/api/debug${dev.isEmpty ? '' : '?dev=$dev'}';
+    try {
+      final r = await http.get(Uri.parse(url), headers: Cloud.authHeaders());
+      return r.body;
+    } catch (e) {
+      return '{"error":"debug fetch: $e"}';
+    }
+  }
+
   Future<String> _toolFleetSummary(Map args) async {
     final r = await http.get(Uri.parse('${Cloud.url}/api/state'), headers: Cloud.authHeaders());
     if (r.statusCode != 200) return '{"error":"state fetch failed"}';
@@ -199,6 +213,7 @@ class _ChatScreenState extends State<ChatScreen> {
         case 'fleet_summary': return await _toolFleetSummary(args);
         case 'list_pcs': return await _toolListPcs(args);
         case 'run_pc_care': return await _toolRunPcCare(args);
+        case 'cloud_debug': return await _toolCloudDebug(args);
       }
       return '{"error":"unknown tool: $name"}';
     } catch (e) {
@@ -245,6 +260,14 @@ class _ChatScreenState extends State<ChatScreen> {
       'input_schema': {'type': 'object', 'properties': {}},
     },
     {
+      'name': 'cloud_debug',
+      'description': 'Diagnose why a device isn\'t showing up. Returns raw cloud state: total reports, PCs/phones reporting, last post time, whether REPORT_KEY is configured. Use when list_pcs or list_devices unexpectedly returns empty or is missing a specific device.',
+      'input_schema': {
+        'type': 'object',
+        'properties': {'device_id': {'type': 'string', 'description': 'Optional: drill into one device id'}},
+      },
+    },
+    {
       'name': 'run_pc_care',
       'description': 'Queue a PC Care action on a specific Windows PC. The PC agent will pick it up within ~55s and launch the same action its local PC Care tab would. Choices: A=RUN ALL repairs, B=Slow PC fix, C=Disk check, D=Apps & drivers update. Set winget=true to also update apps, startup=true to switch off common non-essential startup apps.',
       'input_schema': {
@@ -286,15 +309,19 @@ class _ChatScreenState extends State<ChatScreen> {
           body: jsonEncode({
             'model': 'claude-sonnet-5-6',
             'max_tokens': 1024,
-            'system': 'You are the Network Doctor admin assistant. The user is Rakesh, IT & ERP executive at Fanair. '
-                'You control a fleet of PHONES (Android, via list_devices/device_details/send_command) AND '
-                'Windows PCs (via list_pcs/run_pc_care). '
-                'When he says "phone" use the phone tools; "PC" or "computer" use the PC tools; a bare hostname '
-                'like KHUSBOO-PC is a PC. '
-                'When asked about "the home phone" or "Rakeshs phone", use list_devices first to find the id. '
-                'For PCs, use list_pcs first to confirm the hostname before run_pc_care. '
-                'For destructive-looking requests (lock, ring without reason) do what is asked; do not nag. '
-                'If a command is queued, say so and give the device id / PC hostname used.',
+            'system':
+                'You are the Network Doctor assistant for Rakesh, IT & ERP at Fanair. Be short and action-oriented. '
+                'Max 3 lines unless listing items.\n\n'
+                'RULES\n'
+                '- When he names a device fuzzily ("Rakesh PC", "home phone", "khusboo"), look it up: always call '
+                'list_pcs or list_devices first, then case-insensitive substring match on hostname/name/user. '
+                'Never ask him to retype it.\n'
+                '- When list_pcs or list_devices returns EMPTY, DON\'T give a generic troubleshooting lecture. '
+                'Call cloud_debug for ground truth and report the specific gap in one line.\n'
+                '- Bare hostname like KHUSBOO-PC = PC tools. "phone" = phone tools.\n'
+                '- Don\'t nag about Lock/Ring - do what\'s asked. Wipe is blocked (hardcoded); say so once, move on.\n'
+                '- If a tool fails, say which tool + error in one line, try one alternative, stop.\n'
+                '- Never invent data. If you don\'t know, say so.',
             'tools': _tools,
             'messages': _apiMsgs,
           }),
