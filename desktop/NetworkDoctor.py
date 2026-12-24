@@ -25,6 +25,7 @@ import time
 import webbrowser
 from collections import Counter, deque
 
+import nd_chat
 import nd_core as core
 import nd_snapshot
 import nd_theme
@@ -84,7 +85,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.97"
+VERSION = "9.98"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -983,6 +984,7 @@ class App(tk.Tk):
         self._tab_compliance()
         self._tab_alerts()
         self._tab_history()
+        self._tab_chat()
         self._tab_setup()
         self.nav.select("home")
         self.after(1500, self.nav.apply_mode)   # hide internet-only menus if Offline / auto-detected offline
@@ -1159,6 +1161,15 @@ class App(tk.Tk):
     def _tab_pccare(self):
         f = self.nav.page("pccare")
         self.pccare = nd_pccare.PCCarePage(self, f)
+
+    def _tab_chat(self):
+        """AI Chat: natural-language fleet control from inside the desktop app. Same tools as the mobile
+        admin's Chat tab PLUS two desktop-local ones (open_tab, recent_alerts). Rakesh, 24 Dec:
+        'add everything to mobile agent' + 'also update the pc app with chat ai so that i can do
+        eveything through that' - the chat tab IS the universal interface on both surfaces."""
+        f = self.nav.page("chat")
+        self._page_header(f, "chat", "Chat (AI)")
+        self.chat = nd_chat.ChatPage(self, f)
 
     def _tab_usage(self):
         f = self.nav.page("usage")

@@ -3759,6 +3759,10 @@ class AssistantTab:
 
 SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     ("home", "Home", "#334155", "#e2e8f0", [("home", "Overview")]),
+    # The AI Chat is its own top-level menu so Rakesh can reach it with one click (Rakesh, 24 Dec:
+    # 'add everything to mobile agent' + 'also update the pc app with chat ai so that i can do
+    # eveything through that'). It's the universal interface across phones and PCs.
+    ("chat_s", "Chat (AI)", "#7c3aed", "#ede9fe", [("chat", "Chat with the fleet")]),
     ("assist_s", "Assistant", "#0e7490", "#cffafe", [("assist", "Fix Assistant")]),
     # IP scan + the devices it finds + the asset register, in ONE section (Rakesh, 16 Dec: "scan and devices and
     # inventory is showing same data so merge them with all their data available"). The old separate Inventory

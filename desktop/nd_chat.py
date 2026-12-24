@@ -1,0 +1,452 @@
+"""
+AI Chat tab for the Network Doctor desktop app.
+
+Rakesh (24 Dec): "also update the pc app with chat ai so that i can do eveything through that".
+Mirrors the admin app's Chat screen so the PC app has the same natural-language fleet control.
+
+Design:
+- Calls Anthropic's /v1/messages directly from Python with the user's own API key, stored in the
+  desktop app's own settings file (self.app._save_settings / self._settings).
+- 6 tools: list_devices (phones via cloud), device_details, send_phone_cmd, fleet_summary,
+  list_pcs (new PC cloud state), run_pc_care (queue a PC Care action via cloud pc-cmd queue).
+- Also two desktop-local tools: open_tab (jump to any tab in the app) and recent_alerts (read the
+  alert log without leaving the chat). These only work in the desktop app because they touch the
+  local app directly; the mobile Chat screen has the fleet tools but can't drive another UI.
+- Model: claude-sonnet-5-6 (Anthropic routes it; good balance of latency and reasoning).
+- Conversation lives in memory for the app session; "New chat" button clears it.
+- Chat text + tool calls shown in a ScrolledText with coloured tags; plain prose so no HTML parsing.
+
+No new dependencies - uses urllib (stdlib) for the HTTP call.
+"""
+
+import json
+import threading
+import tkinter as tk
+import urllib.request
+import urllib.error
+from tkinter import ttk
+
+# ANTHROPIC_URL + CLOUD_BASE are constants so the chat works even if the app settings get wiped.
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+CLOUD_BASE = "https://ndcloud.pacheriya.com"
+MODEL = "claude-sonnet-5-6"
+
+# The tools Claude can call. Shared shape with mobile/lib/screens/chat_screen.dart so a change to
+# what the fleet exposes is made in both places. Keep descriptions short - they count toward every
+# API-call token budget.
+TOOLS = [
+    {
+        "name": "list_devices",
+        "description": "List every phone in the fleet (id, name, battery, agent, last_seen, perms, recent command results). Use first when the user asks about a phone.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "device_details",
+        "description": "Full report for one phone including trail, apps, calls, SMS, perms.",
+        "input_schema": {"type": "object", "properties": {"device_id": {"type": "string"}}, "required": ["device_id"]},
+    },
+    {
+        "name": "send_phone_cmd",
+        "description": "Queue a remote command on a phone. Commands: locate, lock, ring, stopring, message, shoot. wipe is blocked for safety.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "device_id": {"type": "string"},
+                "command": {"type": "string"},
+                "arg": {"type": "string", "description": "Optional, e.g. message text"},
+            },
+            "required": ["device_id", "command"],
+        },
+    },
+    {
+        "name": "list_pcs",
+        "description": "List every Windows PC that has reported to cloud recently (name, user, ip, agent version, last_seen, os).",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "run_pc_care",
+        "description": "Queue a PC Care action on a PC. Choices: A=RUN ALL repairs, B=Slow PC fix, C=Disk check, D=Apps & drivers update. Set winget=true to update apps, startup=true to switch off non-essential startup apps.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "pc": {"type": "string", "description": "PC hostname (COMPUTERNAME)"},
+                "choice": {"type": "string", "description": "Single letter A-Z"},
+                "startup": {"type": "boolean"},
+                "winget": {"type": "boolean"},
+            },
+            "required": ["pc", "choice"],
+        },
+    },
+    {
+        "name": "fleet_summary",
+        "description": "Quick aggregate: total phones, how many online, how many low on battery, how many missing perms.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "open_tab",
+        "description": "Switch the desktop app to a specific tab. Use when the user asks you to show them something in the app itself. Valid tabs: home, assist, devices, map, monitor, livepcs, usage, slow, bwplan, sweep, guests, pccare, rca, problems, checks, binding, commands, tools, inventory, cameras, computers, compliance, alerts, history, setup.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"tab": {"type": "string"}},
+            "required": ["tab"],
+        },
+    },
+    {
+        "name": "recent_alerts",
+        "description": "Return the last N alerts raised by this desktop app (default 20). Useful when the user asks 'what's wrong', 'what alerts are open', 'anything bad happened today'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "description": "Max 100, default 20"}},
+        },
+    },
+]
+
+SYSTEM_PROMPT = (
+    "You are the Network Doctor desktop assistant. The user is Rakesh, IT & ERP executive at Fanair. "
+    "You can control a fleet of PHONES (Android, via list_devices/device_details/send_phone_cmd) AND "
+    "Windows PCs (via list_pcs/run_pc_care). You can also drive this very app: open_tab jumps to any "
+    "tab, and recent_alerts fetches what the app has flagged. "
+    "When he says 'phone' use the phone tools; 'PC' or 'computer' or a bare hostname (e.g. KHUSBOO-PC) "
+    "uses the PC tools. For 'show me X' type requests, use open_tab. "
+    "Be concise. If a command is queued, say so with the device id / hostname used. "
+    "Do what is asked; do not nag about destructive-looking phone commands like lock or ring."
+)
+
+
+class ChatPage:
+    """One instance per app. Holds the UI, the conversation state, and the API key."""
+
+    def __init__(self, app, parent):
+        self.app = app
+        self.msgs_api = []     # list of {role, content} for the Anthropic API
+        self._sending = False
+
+        s = self.app._settings() if hasattr(self.app, "_settings") else {}
+        self.api_key = (s.get("claude_api_key") or "").strip()
+
+        # ------------------------------------------------------------------ top bar
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Label(
+            bar,
+            text=("Ask anything about the fleet, or tell it to do something. Works on phones "
+                  "(Lock/Ring/Locate/Message/Screenshot) and PCs (list, run PC Care)."),
+            wraplength=900, foreground="#344054", justify="left",
+        ).pack(side="left", fill="x", expand=True)
+        ttk.Button(bar, text="API key", command=self._prompt_key).pack(side="right", padx=4)
+        ttk.Button(bar, text="New chat", command=self._clear).pack(side="right")
+
+        # ------------------------------------------------------------------ transcript
+        trans = ttk.Frame(parent)
+        trans.pack(fill="both", expand=True)
+        sb = ttk.Scrollbar(trans)
+        sb.pack(side="right", fill="y")
+        self.txt = tk.Text(
+            trans, wrap="word", font=("Segoe UI", 10),
+            background="#f8fafc", foreground="#1f2937",
+            state="disabled", padx=14, pady=10, yscrollcommand=sb.set, borderwidth=0,
+        )
+        self.txt.pack(fill="both", expand=True)
+        sb.configure(command=self.txt.yview)
+        self.txt.tag_configure("user", foreground="#1d4ed8", font=("Segoe UI", 10, "bold"), spacing1=8)
+        self.txt.tag_configure("asst", foreground="#065f46", spacing1=6)
+        self.txt.tag_configure("tool", foreground="#6b7280", font=("Consolas", 9), spacing1=2)
+        self.txt.tag_configure("err",  foreground="#b91c1c", font=("Segoe UI", 10, "bold"))
+
+        # ------------------------------------------------------------------ input row
+        inp = ttk.Frame(parent)
+        inp.pack(fill="x", pady=(8, 0))
+        self.var_in = tk.StringVar()
+        self.ent = ttk.Entry(inp, textvariable=self.var_in)
+        self.ent.pack(side="left", fill="x", expand=True, ipady=4)
+        self.ent.bind("<Return>", lambda e: self._send())
+        self.b_send = ttk.Button(inp, text="Send", command=self._send)
+        self.b_send.pack(side="right", padx=(6, 0))
+
+        # ------------------------------------------------------------------ empty state hints
+        if not self.msgs_api:
+            self._append(
+                "tool",
+                "Try: 'which phones are offline', 'lock Phone-A9SCX', "
+                "'which PCs reported in the last hour', 'run full repair on KHUSBOO-PC', "
+                "'open PC Care tab', 'recent alerts'.\n",
+            )
+        if not self.api_key:
+            self._append("err", "No Claude API key set. Click 'API key' above to add one from platform.claude.com.\n")
+
+    # ------------------------------------------------------------------ settings helpers
+    def _prompt_key(self):
+        from tkinter import simpledialog
+        v = simpledialog.askstring(
+            "Claude API key",
+            "Paste your key from platform.claude.com -> API keys. Stored only on this PC.",
+            initialvalue=self.api_key, show="\u2022", parent=self.app,
+        )
+        if v is None:
+            return
+        self.api_key = v.strip()
+        try:
+            s = self.app._settings()
+            s["claude_api_key"] = self.api_key
+            self.app._save_settings()
+        except Exception:
+            pass
+        self._append("tool", "(API key saved on this PC)\n")
+
+    def _clear(self):
+        self.msgs_api = []
+        self.txt.configure(state="normal")
+        self.txt.delete("1.0", "end")
+        self.txt.configure(state="disabled")
+
+    # ------------------------------------------------------------------ transcript helpers
+    def _append(self, tag, text):
+        self.txt.configure(state="normal")
+        self.txt.insert("end", text, tag)
+        self.txt.see("end")
+        self.txt.configure(state="disabled")
+
+    # ------------------------------------------------------------------ send message
+    def _send(self):
+        if self._sending:
+            return
+        text = self.var_in.get().strip()
+        if not text:
+            return
+        if not self.api_key:
+            self._prompt_key()
+            if not self.api_key:
+                return
+        self.var_in.set("")
+        self._append("user", "You:  ")
+        self._append("asst", text + "\n")
+        self.msgs_api.append({"role": "user", "content": text})
+        self._sending = True
+        self.b_send.configure(state="disabled")
+        self._append("tool", "(thinking...)\n")
+        threading.Thread(target=self._run, daemon=True).start()
+
+    # ------------------------------------------------------------------ tool implementations
+    def _http_json(self, url, headers=None, method="GET", body=None, timeout=20):
+        req = urllib.request.Request(url, method=method)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        if body is not None:
+            req.data = body.encode("utf-8") if isinstance(body, str) else body
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", errors="replace")
+
+    def _cloud_headers(self):
+        # The desktop doesn't carry a Google ID token (that's the mobile sign-in). For now we auth
+        # with REPORT_KEY which the desktop already knows, as a fallback. Admin-only endpoints that
+        # don't accept agent auth won't work here yet; that's a separate piece.
+        s = self.app._settings() if hasattr(self.app, "_settings") else {}
+        key = (s.get("public_report_key") or s.get("report_key") or "").strip()
+        return {"X-ND-Report": key} if key else {}
+
+    def _tool_list_devices(self, args):
+        try:
+            return self._http_json(CLOUD_BASE + "/api/state", headers=self._cloud_headers())
+        except Exception as e:
+            return json.dumps({"error": f"state fetch: {e}"})
+
+    def _tool_device_details(self, args):
+        dev = str(args.get("device_id", "")).strip()
+        if not dev:
+            return '{"error":"device_id required"}'
+        try:
+            body = self._http_json(CLOUD_BASE + "/api/state", headers=self._cloud_headers())
+            data = json.loads(body)
+            for p in data.get("phones", []):
+                if str(p.get("id")) == dev or str(p.get("name")) == dev:
+                    return json.dumps(p)
+            return json.dumps({"error": f"device not found: {dev}"})
+        except Exception as e:
+            return json.dumps({"error": f"details fetch: {e}"})
+
+    def _tool_send_phone_cmd(self, args):
+        dev = str(args.get("device_id", "")).strip()
+        cmd = str(args.get("command", "")).strip()
+        arg = str(args.get("arg", "")).strip()
+        if not dev or not cmd:
+            return '{"error":"device_id and command required"}'
+        if cmd == "wipe":
+            return '{"error":"wipe cannot be sent from chat; use the Wipe button on the phone card for safety."}'
+        try:
+            body = json.dumps({"dev": dev, "cmd": cmd, "arg": arg})
+            r = self._http_json(
+                CLOUD_BASE + "/api/phone-cmd", method="POST",
+                headers={**self._cloud_headers(), "content-type": "application/json"},
+                body=body,
+            )
+            return r
+        except Exception as e:
+            return json.dumps({"error": f"send failed: {e}"})
+
+    def _tool_list_pcs(self, args):
+        try:
+            return self._http_json(CLOUD_BASE + "/api/pc-state", headers=self._cloud_headers())
+        except Exception as e:
+            return json.dumps({"error": f"pc-state fetch: {e}"})
+
+    def _tool_run_pc_care(self, args):
+        pc = str(args.get("pc", "")).strip()
+        choice = str(args.get("choice", "A")).strip().upper()
+        startup = bool(args.get("startup"))
+        winget = bool(args.get("winget"))
+        if not pc:
+            return '{"error":"pc required"}'
+        if not (len(choice) == 1 and "A" <= choice <= "Z"):
+            return '{"error":"choice must be a single letter A-Z"}'
+        what = f"pccare-run-{choice}-{1 if startup else 0}-{1 if winget else 0}"
+        # Also inject into local agent-want so a PC on this LAN picks it up without waiting for the cloud poll.
+        try:
+            self.app.queue_agent_want(pc, what)
+        except Exception:
+            pass
+        try:
+            body = json.dumps({"pc": pc, "what": what})
+            r = self._http_json(
+                CLOUD_BASE + "/api/pc-cmd", method="POST",
+                headers={**self._cloud_headers(), "content-type": "application/json"},
+                body=body,
+            )
+            return r
+        except Exception as e:
+            # Even if cloud queueing failed, the LAN queue above still ran.
+            return json.dumps({"ok": True, "lan_only": True, "note": f"cloud queue failed ({e}), LAN agent-want queued"})
+
+    def _tool_fleet_summary(self, args):
+        try:
+            data = json.loads(self._http_json(CLOUD_BASE + "/api/state", headers=self._cloud_headers()))
+            phones = data.get("phones", []) or []
+            import time as _t
+            now_ms = int(_t.time() * 1000)
+            online = low_bat = missing_perms = 0
+            for p in phones:
+                ls = p.get("last_seen", "")
+                try:
+                    import datetime as _d
+                    dt = _d.datetime.fromisoformat(ls.replace("Z", "+00:00"))
+                    if (now_ms - int(dt.timestamp() * 1000)) < 10 * 60 * 1000:
+                        online += 1
+                except Exception:
+                    pass
+                b = p.get("battery", -1)
+                if isinstance(b, (int, float)) and 0 < b < 20:
+                    low_bat += 1
+                perms = p.get("perms") or {}
+                if any(v is False for v in perms.values()):
+                    missing_perms += 1
+            return json.dumps({
+                "total_phones": len(phones),
+                "online_last_10min": online,
+                "low_battery_under_20pct": low_bat,
+                "phones_with_missing_perms": missing_perms,
+            })
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_open_tab(self, args):
+        tab = str(args.get("tab", "")).strip().lower()
+        if not tab:
+            return '{"error":"tab required"}'
+        try:
+            self.app.after(0, lambda: self.app.show_tab(tab))
+            return json.dumps({"ok": True, "opened": tab})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_recent_alerts(self, args):
+        limit = int(args.get("limit", 20) or 20)
+        limit = max(1, min(100, limit))
+        try:
+            items = self.app.alert_log.recent(limit) if hasattr(self.app, "alert_log") else []
+            slim = [
+                {"when": x.get("when"), "sev": x.get("sev"), "text": x.get("text"),
+                 "pc": x.get("pc"), "status": x.get("status")}
+                for x in items
+            ]
+            return json.dumps({"alerts": slim})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    # ------------------------------------------------------------------ dispatch
+    def _run_tool(self, name, args):
+        try:
+            if name == "list_devices":    return self._tool_list_devices(args)
+            if name == "device_details":  return self._tool_device_details(args)
+            if name == "send_phone_cmd":  return self._tool_send_phone_cmd(args)
+            if name == "list_pcs":        return self._tool_list_pcs(args)
+            if name == "run_pc_care":     return self._tool_run_pc_care(args)
+            if name == "fleet_summary":   return self._tool_fleet_summary(args)
+            if name == "open_tab":        return self._tool_open_tab(args)
+            if name == "recent_alerts":   return self._tool_recent_alerts(args)
+            return json.dumps({"error": f"unknown tool: {name}"})
+        except Exception as e:
+            return json.dumps({"error": f"tool {name} threw: {e}"})
+
+    # ------------------------------------------------------------------ conversation loop
+    def _run(self):
+        try:
+            for _round in range(5):
+                payload = {
+                    "model": MODEL,
+                    "max_tokens": 1024,
+                    "system": SYSTEM_PROMPT,
+                    "tools": TOOLS,
+                    "messages": self.msgs_api,
+                }
+                try:
+                    resp_text = self._http_json(
+                        ANTHROPIC_URL, method="POST",
+                        headers={
+                            "x-api-key": self.api_key,
+                            "anthropic-version": "2023-06-01",
+                            "content-type": "application/json",
+                        },
+                        body=json.dumps(payload), timeout=60,
+                    )
+                except urllib.error.HTTPError as e:
+                    body = ""
+                    try: body = e.read().decode("utf-8", errors="replace")
+                    except Exception: pass
+                    self.app.after(0, lambda m=f"API error {e.code}: {body[:400]}\n": self._append("err", m))
+                    return
+                except Exception as e:
+                    self.app.after(0, lambda m=f"Network error: {e}\n": self._append("err", m))
+                    return
+                resp = json.loads(resp_text)
+                content = resp.get("content", []) or []
+                self.msgs_api.append({"role": "assistant", "content": content})
+                # Dispatch: collect text + tool calls
+                tool_calls = []
+                text_parts = []
+                for b in content:
+                    if isinstance(b, dict):
+                        if b.get("type") == "text":
+                            text_parts.append(b.get("text", ""))
+                        if b.get("type") == "tool_use":
+                            tool_calls.append(b)
+                if text_parts:
+                    out = "Claude:  " + "\n".join(text_parts) + "\n"
+                    self.app.after(0, lambda m=out: self._append("asst", m))
+                if not tool_calls:
+                    break
+                # Run each tool and feed results back
+                tool_results = []
+                for tc in tool_calls:
+                    name = tc.get("name", "")
+                    args = tc.get("input", {}) or {}
+                    short = json.dumps(args) if args else ""
+                    self.app.after(0, lambda m=f"  tool: {name}({short})\n": self._append("tool", m))
+                    out = self._run_tool(name, args)
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tc.get("id"),
+                        "content": out,
+                    })
+                self.msgs_api.append({"role": "user", "content": tool_results})
+        finally:
+            self._sending = False
+            self.app.after(0, lambda: self.b_send.configure(state="normal"))
