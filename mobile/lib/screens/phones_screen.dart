@@ -172,7 +172,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
   /// One-time cloud setup: the cloud address and your Google Web client id (from cloud/README.md). No secret.
   Future<void> _cloudSetup() async {
     await Cloud.load();
-    final urlC = TextEditingController(text: Cloud.url.isEmpty ? 'https://nd.pacheriya.com' : Cloud.url);
+    final urlC = TextEditingController(text: Cloud.url.isEmpty ? 'https://ndcloud.pacheriya.com' : Cloud.url);
     final cidC = TextEditingController(text: Cloud.webClientId);
     final ok = await showDialog<bool>(
       context: context,
@@ -183,7 +183,7 @@ class _PhonesScreenState extends State<PhonesScreen> {
               style: TextStyle(fontSize: 13)),
           const SizedBox(height: 10),
           TextField(controller: urlC,
-              decoration: const InputDecoration(labelText: 'Cloud address', hintText: 'https://nd.pacheriya.com')),
+              decoration: const InputDecoration(labelText: 'Cloud address', hintText: 'https://ndcloud.pacheriya.com')),
           TextField(controller: cidC,
               decoration: const InputDecoration(labelText: 'Google Web client id', hintText: 'xxxxx.apps.googleusercontent.com')),
         ]),

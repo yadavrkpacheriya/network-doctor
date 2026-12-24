@@ -124,7 +124,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         title: const Text('Office details'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            _f(server, 'Office address', 'https://nd.pacheriya.com'),
+            _f(server, 'Office address', 'https://ndcloud.pacheriya.com'),
             _f(lan, 'Office Wi-Fi address (optional)', 'http://192.168.0.70:8787 - works with no internet'),
             _f(key, 'Report key', 'from Network Doctor on the IT PC'),
             _f(device, 'Phone name', 'Sales phone 1'),
