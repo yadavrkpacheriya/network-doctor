@@ -481,55 +481,84 @@ class _PhonesScreenState extends State<PhonesScreen> {
             const SizedBox(height: 8),
           ],
           if (_people(p).isNotEmpty) ...[
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: EdgeInsets.zero,
-              title: const Text('People & numbers', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              subtitle: Text('Who calls/texts most — tap a name for all their calls. '
-                  '${_people(p).where((e) => e['unknown'] == true).length} unknown, '
-                  '${_people(p).where((e) => e['unknown'] != true).length} saved',
-                  style: const TextStyle(fontSize: 11, color: Colors.black45)),
-              children: [
-                for (final e in _people(p).take(60))
-                  InkWell(
-                    onTap: () => _personDetail(e),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(children: [
-                        Icon(e['unknown'] == true ? Icons.help_outline : Icons.person,
-                            size: 16, color: e['unknown'] == true ? Colors.deepOrange : Colors.green),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                              e['unknown'] == true ? '${e['number']}  (not in contacts)' : '${e['name']}',
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  color: e['unknown'] == true ? Colors.deepOrange : null,
-                                  fontWeight: ((e['calls'] as int) + (e['texts'] as int)) >= 10 || e['unknown'] == true
-                                      ? FontWeight.w600
-                                      : FontWeight.normal)),
-                        ),
-                        if (((e['calls'] as int) + (e['texts'] as int)) >= 10)
-                          Container(
-                            margin: const EdgeInsets.only(right: 6),
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                            decoration: BoxDecoration(
-                                color: Colors.amber.shade200, borderRadius: BorderRadius.circular(8)),
-                            child: const Text('a lot', style: TextStyle(fontSize: 10)),
-                          ),
-                        Text('${e['calls']}📞 ${e['texts']}✉',
-                            style: const TextStyle(fontSize: 11, color: Colors.black54)),
-                      ]),
+            // Rakesh, 24 Dec 17:17: 'saved contacts name and number both shown, properly
+            // categorised and manageable'. Split into 4 collapsible groups by category:
+            // Saved (green, shown first), Personal (orange - unknown mobile numbers),
+            // Service/OTP (grey - DLT alphanumeric sender IDs like ADAirtelS, JXICICITS),
+            // Short code (light grey - bank IVR / gateway 3-6 digit).
+            () {
+              final people = _people(p);
+              Widget group(String cat, String title, IconData icon, Color color) {
+                final rows = people.where((e) => e['category'] == cat).toList();
+                if (rows.isEmpty) return const SizedBox.shrink();
+                return ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: EdgeInsets.zero,
+                  initiallyExpanded: cat == 'saved' || cat == 'personal',
+                  title: Row(children: [
+                    Icon(icon, size: 16, color: color),
+                    const SizedBox(width: 6),
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: color.withOpacity(0.15), borderRadius: BorderRadius.circular(8)),
+                      child: Text('${rows.length}', style: TextStyle(fontSize: 11, color: color)),
                     ),
-                  ),
+                  ]),
+                  children: [
+                    for (final e in rows.take(60))
+                      InkWell(
+                        onTap: () => _personDetail(e),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(children: [
+                            Icon(icon, size: 14, color: color),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                // show NAME on top line, NUMBER on second line (for saved) -
+                                // Rakesh wants both. Personal/service shows the id/number only.
+                                Text(cat == 'saved' ? '${e['name']}' : '${e['number']}',
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: ((e['calls'] as int) + (e['texts'] as int)) >= 10
+                                            ? FontWeight.w600
+                                            : FontWeight.normal)),
+                                if (cat == 'saved')
+                                  Text('${e['number']}',
+                                      style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                              ]),
+                            ),
+                            if (((e['calls'] as int) + (e['texts'] as int)) >= 10)
+                              Container(
+                                margin: const EdgeInsets.only(right: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(color: Colors.amber.shade200, borderRadius: BorderRadius.circular(8)),
+                                child: const Text('a lot', style: TextStyle(fontSize: 10)),
+                              ),
+                            Text('${e['calls']}📞 ${e['texts']}✉',
+                                style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                          ]),
+                        ),
+                      ),
+                  ],
+                );
+              }
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                group('saved', 'Saved contacts', Icons.person, Colors.green),
+                group('personal', 'Personal numbers (not saved)', Icons.help_outline, Colors.deepOrange),
+                group('service', 'Service / OTP (bank, UPI, carrier)', Icons.sms_outlined, Colors.blueGrey),
+                group('short', 'Short codes', Icons.dialpad, Colors.grey),
                 const Padding(
                   padding: EdgeInsets.only(top: 4),
-                  child: Text('Sorted by who contacts most. Green = saved contact, orange = not saved. '
-                      '"a lot" = 10+ calls/texts in the window. Tap a row for every call with its time and length.',
+                  child: Text('Each group sorted by who contacts most. '
+                      'Service/OTP are DLT sender IDs (JX-, AD-, VM- codes used by banks/carriers). '
+                      'Tap a row for all calls/texts with time and length.',
                       style: TextStyle(fontSize: 11, color: Colors.black45)),
                 ),
-              ],
-            ),
+              ]);
+            }(),
           ],
           if (appList.isNotEmpty) ...[
             const Text('Apps used (time · data)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
@@ -771,25 +800,19 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
                 // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
                 // single host with HTTP/2 multiplexing so parallel fetches don't queue.
-                // Rakesh, 24 Dec 17:03: OSM tiles returned BLANK gray on his network (osm.org
-                // policy blocks app-shaped UAs). Back to Esri World Street Map (reliable, no key,
-                // served from a CDN that does not block) PLUS Esri's free Reference labels layer
-                // which adds village/road/landmark names in English + regional scripts - so the
-                // tiles render AND the labels now match what Google Maps shows for the same coord.
+                // Rakesh, 24 Dec 17:17: Esri showed 'Map data not yet available' - its free tier
+                // throttles when Rakesh polls the admin repeatedly. OSM blocked the app UA. Moved
+                // to the German OpenStreetMap mirror (tile.openstreetmap.de) which is run by the
+                // FOSSGIS community for third-party apps, has generous limits, mandatory UA
+                // policy that our package name satisfies, and carries the exact same Google-Maps-
+                // style labels (village + road + landmark names in English + local script).
                 TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                  urlTemplate: 'https://tile.openstreetmap.de/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
-                  tileProvider: NetworkTileProvider(),
-                ),
-                // Additional labels overlay: village names, hamlet names, road refs, shop/temple
-                // POIs. Transparent raster that sits over the street tiles, so blank areas get
-                // place labels without hiding the roads underneath.
-                TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-                  userAgentPackageName: 'com.pacheriya.networkdoctor',
-                  maxZoom: 19,
-                  tileProvider: NetworkTileProvider(),
+                  tileProvider: NetworkTileProvider(
+                    headers: {'User-Agent': 'NetworkDoctor-Admin (https://pacheriya.com)'},
+                  ),
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
@@ -874,6 +897,28 @@ class _PhonesScreenState extends State<PhonesScreen> {
   /// Merge the call + SMS detail rows into one list per number: saved contact name (a known friend) or
   /// "unknown" (not in the phone's contacts), with how many calls/texts. Unknown numbers float to the top so a
   /// stranger contacting the child is the first thing seen. Metadata only - no message text is ever here.
+  /// Rakesh, 24 Dec 17:17: 'saved contacts name and number both should be shown, properly
+  /// categorised and manageable'. Classify each sender so the UI can group them instead of
+  /// dumping 60 cryptic bank/OTP sender IDs as 'New number'. Returns one of:
+  ///   'saved'    - number is in the phone's address book (name present)
+  ///   'service'  - DLT alphanumeric sender (JX-, AD-, VM-, CP-, BT- prefixed codes like
+  ///                ADAirtelS, JXICICITS, CPCREDWLS - banks, OTP, UPI, carriers)
+  ///   'short'    - 3-6 digit short code (bank IVR, SMS gateways)
+  ///   'personal' - 10-13 digit Indian mobile/landline not in contacts
+  String _categorize(String num, String savedName) {
+    if (savedName.isNotEmpty) return 'saved';
+    final s = num.replaceAll(RegExp(r'[\s\-]'), '');
+    // Pure digits with + prefix allowed
+    final digitsOnly = RegExp(r'^\+?\d+$').hasMatch(s);
+    if (digitsOnly) {
+      final n = s.replaceAll('+', '');
+      if (n.length <= 6) return 'short';   // 'JK-12345', bank IVR short codes
+      return 'personal';                   // 10+ digit mobile/landline
+    }
+    // Has letters - DLT sender ID (TRAI format: 2-letter prefix + 6 chars, like VM-AMAZON)
+    return 'service';
+  }
+
   List<Map<String, dynamic>> _people(Map<String, dynamic> p) {
     final by = <String, Map<String, dynamic>>{};
     void add(dynamic row, bool isCall) {
@@ -889,11 +934,13 @@ class _PhonesScreenState extends State<PhonesScreen> {
             'secs': 0,
             'last': '',
             'unknown': name.isEmpty,
+            'category': _categorize(numStr, name),
             'rows': <Map<String, dynamic>>[],
           });
       if (name.isNotEmpty && '${e['name']}'.isEmpty) {
         e['name'] = name;
         e['unknown'] = false;
+        e['category'] = 'saved';
       }
       e[isCall ? 'calls' : 'texts'] = (e[isCall ? 'calls' : 'texts'] as int) + 1;
       e['secs'] = (e['secs'] as int) + (((row['seconds'] ?? 0) as num).toInt());
