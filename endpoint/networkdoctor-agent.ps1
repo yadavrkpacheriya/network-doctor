@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.53"
+$AgentVersion = "2.9.54"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -452,7 +452,11 @@ function Invoke-AutoUpdate-OnRun {
             if (-not $body -or $body.Length -lt 4000) { return }                                    # never a truncated file
             if ($body -notmatch '\$AgentVersion\s*=\s*"' + [regex]::Escape($remote) + '"') { return }
             Set-Content -LiteralPath $AgentFileEarly -Value $body -Encoding UTF8
-            foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
+            # 2.9.54 (Rakesh, 25 Dec 14:19: "all pc agent should update itself more better with all functions"):
+            # the auto-update now pulls EVERY shipped companion script, not just the three that happened to be
+            # listed. nd-breach-fix.ps1 and nd-evidence.ps1 used to go stale because they weren't in the list.
+            foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd",
+                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1")) {
                 try {
                     $wc3 = New-Object System.Net.WebClient; $wc3.Headers.Add("X-ND-Report", $RepKey)
                     $t = $wc3.DownloadString($u + "/api/agent-dist?f=" + $extra)
@@ -2771,7 +2775,9 @@ function Central-Up {
 }
 function Want-FromApp($what) {
     if (-not $RepKey -or -not $RepUrls) { return "" }
-    if ($script:WantBatch -ne $false -and ([DateTime]::UtcNow - $script:WantAt).TotalSeconds -ge 55) {
+    # 2.9.54 (Rakesh, 25 Dec 14:19: "cmd sync live"): drop batch poll from 55s to 15s so admin commands
+    # reach the PC within ~15s, not ~55s. Cheap: one tiny JSON GET per PC per 15s.
+    if ($script:WantBatch -ne $false -and ([DateTime]::UtcNow - $script:WantAt).TotalSeconds -ge 15) {
         $script:WantAt = [DateTime]::UtcNow
         foreach ($u in $RepUrls) {
             $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=*")
@@ -2790,7 +2796,7 @@ function Want-FromApp($what) {
     if ($script:WantBatch -eq $true) { return "$($script:WantMap[$what])" }
     if ($script:WantBatch -eq $null) { return "" }                      # app not reached yet: try again next minute
     $one = $script:WantOne[$what]
-    if ($one -and ([DateTime]::UtcNow - $one.at).TotalSeconds -lt 55) { return $one.when }
+    if ($one -and ([DateTime]::UtcNow - $one.at).TotalSeconds -lt 15) { return $one.when }
     $when = ""
     foreach ($u in $RepUrls) {
         $body = Http-Get ("$u/api/agent-want?pc=" + [uri]::EscapeDataString($pc) + "&what=" + [uri]::EscapeDataString($what))
@@ -2813,7 +2819,7 @@ function Want-PcCareRun {
     #      coordination. Authenticated with the same X-ND-Report key the agent already uses for reports.
     $candidates = @{}
     # (3) Cloud pending wants. Only once per ~55s (same cadence as the app poll) so we don't spam Cloudflare.
-    if ($RepKey -and $RepUrls -and ($script:PcCmdAt -eq $null -or ([DateTime]::UtcNow - $script:PcCmdAt).TotalSeconds -ge 55)) {
+    if ($RepKey -and $RepUrls -and ($script:PcCmdAt -eq $null -or ([DateTime]::UtcNow - $script:PcCmdAt).TotalSeconds -ge 15)) {
         $script:PcCmdAt = [DateTime]::UtcNow
         foreach ($u in $RepUrls) {
             try {
@@ -4976,7 +4982,11 @@ function Update-Self {
                         Copy-Item -LiteralPath $src -Destination (Join-Path $DST "networkdoctor-agent.ps1") -Force
                         # Everything else Network Doctor published - named one by one on purpose: only files this
                         # agent is meant to run, never anything that happens to be sitting in the share.
-                        foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
+                        # 2.9.54 (Rakesh, 25 Dec 14:19: "all pc agent should update itself more better with all functions"):
+            # the auto-update now pulls EVERY shipped companion script, not just the three that happened to be
+            # listed. nd-breach-fix.ps1 and nd-evidence.ps1 used to go stale because they weren't in the list.
+            foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd",
+                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1")) {
                             $f = Join-Path $dist $extra
                             if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
                         }

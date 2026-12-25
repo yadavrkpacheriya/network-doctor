@@ -447,12 +447,23 @@ class MainActivity : FlutterActivity() {
 
     // Try to open the OEM's "auto-start / startup manager" screen directly. These intents are UNDOCUMENTED and
     // change across OEM versions - every try is wrapped and we fall back to the app's standard Settings page
-    // so the user can still find the toggle themselves.
+    // so the user can still find the toggle themselves. 1.133.2 (Rakesh, 25 Dec 14:19: "no realme setup for
+    // battery and usage uninterrupted ... allowed all except that"): added full Realme/OPPO UI 4-5 OPlus-branded
+    // packages (com.oplus.*) which replaced com.coloros.* on newer builds; most Realme phones from 2023+ ship
+    // these. Ordered newest-first so a modern Realme opens the right page on the first try.
     private fun openOemAutoStart(): Boolean {
         val candidates = when (oem()) {
             "realme", "oppo" -> listOf(
+                // Realme UI 4+ / OPPO ColorOS 13+ (OPlus-branded packages)
+                ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"),
+                ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+                ComponentName("com.oplus.safecenter", "com.oplus.safecenter.startupmanager.ui.StartupManagerListActivity"),
+                // Realme UI 2-3 / ColorOS 11-12
                 ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
                 ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+                // Realme-branded (some early Realme UI 1 phones)
+                ComponentName("com.realme.securitycheck", "com.realme.securitycheck.startupapp.StartupAppListActivity"),
+                // Old OPPO
                 ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")
             )
             "xiaomi" -> listOf(
@@ -480,12 +491,23 @@ class MainActivity : FlutterActivity() {
         openAppSettings(); return false
     }
 
-    // Open OEM battery-manager screens directly. Same best-effort logic as openOemAutoStart.
+    // Open OEM battery-manager screens directly. Same best-effort logic as openOemAutoStart. 1.133.2 adds the
+    // OPlus (Realme UI 4+, ColorOS 13+) packages Rakesh needs on his Realme setup. Realme hides 'App Battery
+    // Management -> No restriction' three taps deep under com.oplus.battery; this deep-links straight there.
     private fun openOemBattery(): Boolean {
         val candidates = when (oem()) {
             "realme", "oppo" -> listOf(
+                // Realme UI 4+ / ColorOS 13+ (OPlus): the "App Battery Management" screen - this is the one
+                // you have to allow 'Allow background activity' + 'Allow auto-launch' on, otherwise the phone
+                // kills background scheduling the moment you close the app.
+                ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity"),
+                ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"),
+                ComponentName("com.oplus.battery", "com.oplus.battery.setting.AppUsageActivity"),
+                ComponentName("com.oplus.safecenter", "com.oplus.privacypermissionsentry.PermissionTopActivity"),
+                // Realme UI 2-3 / ColorOS 11-12 (OPPO Guard)
                 ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity"),
-                ComponentName("com.coloros.safecenter", "com.coloros.privacypermissionsentry.PermissionTopActivity")
+                ComponentName("com.coloros.safecenter", "com.coloros.privacypermissionsentry.PermissionTopActivity"),
+                ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerConsumptionActivity")
             )
             "xiaomi" -> listOf(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
             else -> emptyList()
