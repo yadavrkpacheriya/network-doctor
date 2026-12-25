@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.128"
+VERSION = "9.129"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -14026,6 +14026,37 @@ class App(tk.Tk):
         e["autofix"] = "trying"
         self._apply_router_fix(e, "ip_conflict", f"Give {ip} permanently to {name}", cmd, undo, c, mac=pmac, ip=ip)
 
+    def _diagnose_down_cameras(self, gone):
+        """9.129 (Rakesh, 25 Dec 16:05 - 'other cameras on same switch work, find the real culprit').
+        Returns one line per offline camera: name, why it's down, what to do. Uses the router's
+        bridge-host and ARP tables - no SNMP, no SSH, no login needed. The key value: when peers on
+        the SAME bridge port are still up, we say so and point the blame at this camera's own
+        cable/power, not the switch."""
+        try:
+            c = self.router_client(ask=False)
+        except Exception:
+            return []
+        if not c:
+            return []
+        out = []
+        try:
+            with c:
+                for g in gone[:10]:  # cap at 10 to keep the alert readable
+                    mac = (g.get("mac") or "").upper()
+                    if not mac:
+                        continue
+                    try:
+                        d = c.diagnose_down_device(mac)
+                    except Exception:
+                        continue
+                    if not d.get("diagnosis"):
+                        continue
+                    label = f"{g.get('name') or g.get('ip') or mac} ({g.get('ip', '')})"
+                    out.append(f"{label}: {d['diagnosis']}  ACTION: {d['action']}")
+        except Exception:
+            pass
+        return out
+
     def _flush_stale_arp_for_conflict(self, e, ip, umacs):
         """9.127 (Rakesh, 25 Dec 15:28): .96 IP conflict firing daily because one of the MACs has
         MOVED off .96 but still gratuitous-ARPs for it from its stale cache. The router reservation
@@ -15480,6 +15511,16 @@ class App(tk.Tk):
         txt = f"{len(gone)} permanent device(s) stopped answering since the last scan" \
             + (f" ({by})" if by else "") + \
             ": " + "; ".join(items[:4]) + (f" and {len(items) - 4} more" if len(items) > 4 else "")
+        # 9.129 (Rakesh, 25 Dec 16:05: "many cameras off but you can't find the reasons - other cameras
+        # on the same switch are working"): enrich the alert with per-device root cause using the
+        # router's own bridge-host and ARP tables. For each down camera, say WHY it is down - shared
+        # switch OK vs individual cable/power vs crashed firmware - and give the exact next action.
+        try:
+            diagnoses = self._diagnose_down_cameras(gone)
+            if diagnoses:
+                txt = txt + "\n\nROOT CAUSE for each:\n" + "\n".join(f"  - {d}" for d in diagnoses)
+        except Exception:
+            pass
         self._health_log("Full scan", "info", txt)
         self._record_alert("warning", txt, "Full scan")
         if self.mon:

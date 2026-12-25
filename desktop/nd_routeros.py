@@ -677,6 +677,88 @@ class RouterOS:
             pass
         return out
 
+    def diagnose_down_device(self, mac, same_switch_peers_macs=None):
+        """9.129 (Rakesh, 25 Dec 16:05: 'many cameras off but you cant find reason - other cameras
+        on the same switch work, find the real culprit'). Root-cause triage for a single offline
+        device, using only data the MikroTik already has. Returns a dict:
+          {
+            'mac_still_seen': bool,     # /interface/bridge/host shows this MAC right now
+            'bridge_port': str,         # on-interface where the MAC was last seen (ether5 etc.)
+            'peers_up_on_port': [MAC],  # other MACs still visible on that same bridge port
+            'last_seen_ago': str,       # '12m', '3d', '' if never seen
+            'arp_still': bool,          # /ip/arp has it (powered but not responding)
+            'diagnosis': str,           # plain-English root cause
+            'action': str,              # concrete fix step
+          }
+        The key insight: if OTHER cameras on the same bridge port (same unmanaged switch) are up
+        and THIS one is not, the shared switch is fine; the fault is on THIS camera's cable from
+        the switch, this camera's power, or this camera itself. That's what Rakesh wanted the app
+        to say instead of a flat 'camera offline'."""
+        if not mac:
+            return {}
+        norm = mac.replace("-", ":").upper()
+        out = {"mac_still_seen": False, "bridge_port": "", "peers_up_on_port": [],
+               "last_seen_ago": "", "arp_still": False, "diagnosis": "", "action": ""}
+        hosts = []
+        try:
+            hosts = list(self.cmd("/interface/bridge/host/print"))
+        except Exception:
+            hosts = []
+        # Find the dead MAC's last known bridge port (even if not currently seen).
+        my_port = ""
+        for h in hosts:
+            if (h.get("mac-address") or "").upper() == norm:
+                my_port = h.get("on-interface", "") or h.get("interface", "") or ""
+                if not h.get("disabled") and h.get("age"):
+                    out["mac_still_seen"] = True
+                out["last_seen_ago"] = h.get("age", "") or ""
+                break
+        out["bridge_port"] = my_port
+        # Who else lives on that port right now? Those are the "same-switch peers".
+        if my_port:
+            peers = [(h.get("mac-address") or "").upper() for h in hosts
+                     if (h.get("on-interface") or h.get("interface") or "") == my_port
+                     and (h.get("mac-address") or "").upper() != norm]
+            out["peers_up_on_port"] = peers
+        # Is the IP still in ARP (device powered up, answering ARP, just not our scan)?
+        try:
+            for arp in self.cmd("/ip/arp/print"):
+                if (arp.get("mac-address") or "").upper() == norm:
+                    if arp.get("complete") != "false":
+                        out["arp_still"] = True
+                    break
+        except Exception:
+            pass
+        # Build the diagnosis + action from these facts.
+        if out["mac_still_seen"] and out["arp_still"]:
+            out["diagnosis"] = ("Camera is POWERED and the router still sees its MAC + IP - but the "
+                               "camera software stopped answering pings / RTSP. Likely a crashed "
+                               "firmware or a stuck service, not a hardware/cable fault.")
+            out["action"] = "Power-cycle just this camera (unplug and replug PoE, or press reset). If it comes back, the camera firmware is flaky."
+        elif out["mac_still_seen"]:
+            out["diagnosis"] = ("Camera is POWERED (router sees its MAC) but has no IP in ARP. "
+                               "DHCP probably refused its request or the camera booted without an IP.")
+            out["action"] = "Open the camera's web page by its old IP (or NVR's camera list). If unreachable, factory-reset the camera; its IP config is lost."
+        elif out["peers_up_on_port"]:
+            n_peers = len(out["peers_up_on_port"])
+            out["diagnosis"] = (f"The switch on bridge port '{my_port}' is FINE - {n_peers} other "
+                               f"device(s) on the same switch are still up. The fault is on THIS "
+                               f"camera itself (dead PSU / dead camera / water / over-temp) OR the "
+                               f"cable from that switch to this camera. Not a switch-wide outage.")
+            out["action"] = ("Check THIS camera's power cable and PoE jack at the switch. Swap this "
+                            "camera's RJ45 with a known-working port on the same switch - if it "
+                            "comes back, the original port or cable is dead. Otherwise the camera "
+                            "needs replacement.")
+        elif my_port:
+            out["diagnosis"] = (f"No device on bridge port '{my_port}' is answering right now - the "
+                               f"entire switch or its trunk cable to the router may be down.")
+            out["action"] = f"Check the uplink cable from this switch to the main router port {my_port}, and the switch's power."
+        else:
+            out["diagnosis"] = ("Router has no recent record of this MAC on any port - the camera is "
+                               "fully off or its cable is disconnected at BOTH ends.")
+            out["action"] = "Check the camera's power first; if the LED is on, replace the cable from camera to switch."
+        return out
+
     def neighbors(self):
         """CDP + LLDP neighbor discovery (Rakesh, 25 Dec - the Cisco/Vendor-X video). Returns the
         rows the router sees on each port: what's connected, which vendor, model, port on the
