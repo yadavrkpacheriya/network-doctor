@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.14.33';
+const agentVersion = '1.14.34';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -879,6 +879,14 @@ class Agent {
     final charging = await _safeCharging();
     final storageFreeMb = await _safeStorageFreeMb();
     final uptimeH = _safeUptimeH();
+    // Rakesh, 25 Dec 09:17: 'buttons listed but do nothing on old agents'. Report the exact
+     // cmd set THIS build handles. Admin reads this and hides/greys any action not listed, so
+     // a 1.14.16 phone no longer shows (then fails) a Live-track button. The set below must
+     // match the case: arms in pollCommands() exactly.
+    const myCaps = [
+      'locate', 'shoot', 'lock', 'ring', 'stopring', 'wipe', 'message',
+      'update', 'refresh', 'sync', 'permissions', 'enable_screenshots', 'livetrack',
+    ];
     store.box.addLatest(Pending(
       reportFileName('pc', dev),
       jsonEncode(deviceReport(
@@ -894,6 +902,7 @@ class Agent {
         lastFix: _last,
         trail: _today,
         perms: perms,
+        caps: myCaps,
       )),
     ));
     if (_today.isNotEmpty) {

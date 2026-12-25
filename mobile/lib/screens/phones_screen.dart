@@ -444,47 +444,53 @@ class _PhonesScreenState extends State<PhonesScreen> {
           if ((p['lat'] is num) && (p['lon'] is num)) _mapForPhone(p),
           // remote actions
           Wrap(spacing: 6, children: [
-            _actionChip(Icons.my_location, 'Locate now', () => _cmd(p, 'locate', ok: 'Locating\u2026')),
-            // Rakesh, 24 Dec: 'no screenshot are available'. Split into Take + View so he can grab a new
-            // shot or browse what's already uploaded without hunting through Parental controls.
-            _actionChip(Icons.screenshot_monitor, 'Take shot', () => _takeAndView(p)),
-            _actionChip(Icons.photo_library_outlined, 'View shots', () => _viewShot(p)),
-            // Rakesh, 24 Dec evening (Phone details advance): Refresh forces a live roundtrip.
-            // Update pushes 'Mode update' so a stuck 1.14.25 doesn't wait for the hourly cadence.
-            _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026')),
-            // Rakesh, 25 Dec 00:38: 'usage record and phone and message history are not available'.
-            // Sync pulls app usage + calls + SMS + policy + fresh location in one go, so after
-            // granting permissions the admin can see history within seconds instead of waiting
-            // for the next 15-min collection tick.
-            _actionChip(Icons.sync, 'Sync all now', () => _cmd(p, 'sync', ok: 'Pulling usage + history\u2026')),
-            // Rakesh, 24 Dec eve: 'gap between location and live location'. 15-min live window
-            // where the pin refreshes every 45 s - close to Google-share quality.
+            _actionChip(Icons.my_location, 'Locate now', () => _cmd(p, 'locate', ok: 'Locating\u2026'),
+                phone: p, capability: 'locate', needsAgent: '1.14.0'),
+            _actionChip(Icons.screenshot_monitor, 'Take shot', () => _takeAndView(p),
+                phone: p, capability: 'shoot', needsAgent: '1.14.0'),
+            _actionChip(Icons.photo_library_outlined, 'View shots', () => _viewShot(p),
+                phone: p, capability: 'shoot', needsAgent: '1.14.0'),
+            _actionChip(Icons.refresh, 'Refresh', () => _cmd(p, 'refresh', ok: 'Refreshing\u2026'),
+                phone: p, capability: 'refresh', needsAgent: '1.14.29'),
+            _actionChip(Icons.sync, 'Sync all now', () => _cmd(p, 'sync', ok: 'Pulling usage + history\u2026'),
+                phone: p, capability: 'sync', needsAgent: '1.14.30'),
             _actionChip(Icons.my_location_outlined, 'Live track 15 min',
-                () => _cmd(p, 'livetrack', ok: 'Live tracking started')),
-            _actionChip(Icons.system_update, 'Update agent',
-                () => _updateAgentSmart(p)),
-            // Rakesh, 24 Dec eve: phone still showing 'App usage/SMS permissions not granted'.
-            // One-tap push that opens the Usage-Access settings on the phone with an on-screen
-            // instruction - no more walking over to the phone to grant perms.
+                () => _cmd(p, 'livetrack', ok: 'Live tracking started'),
+                phone: p, capability: 'livetrack', needsAgent: '1.14.31'),
+            // 'Update agent' is always available - the smart updater detects too-old agents
+            // and shows the manual-install GitHub link for them.
+            _actionChip(Icons.system_update, 'Update agent', () => _updateAgentSmart(p)),
             _actionChip(Icons.lock_open, 'Grant permissions',
-                () => _cmd(p, 'permissions', ok: 'Opened on phone')),
-            _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent')),
-            _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing')),
-            _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped')),
-            _actionChip(Icons.message, 'Message', () => _sendMessage(p)),
-            _actionChip(Icons.delete_forever, 'Wipe', () => _wipe(p)),
+                () => _cmd(p, 'permissions', ok: 'Opened on phone'),
+                phone: p, capability: 'permissions', needsAgent: '1.14.30'),
+            _actionChip(Icons.lock, 'Lock now', () => _cmd(p, 'lock', ok: 'Lock sent'),
+                phone: p, capability: 'lock', needsAgent: '1.14.0'),
+            _actionChip(Icons.volume_up, 'Ring', () => _cmd(p, 'ring', ok: 'Ringing'),
+                phone: p, capability: 'ring', needsAgent: '1.14.0'),
+            _actionChip(Icons.notifications_off, 'Stop ring', () => _cmd(p, 'stopring', ok: 'Stopped'),
+                phone: p, capability: 'stopring', needsAgent: '1.14.0'),
+            _actionChip(Icons.message, 'Message', () => _sendMessage(p),
+                phone: p, capability: 'message', needsAgent: '1.14.0'),
+            _actionChip(Icons.delete_forever, 'Wipe', () => _wipe(p),
+                phone: p, capability: 'wipe', needsAgent: '1.14.0'),
           ]),
           const Divider(),
-          if (calls.isNotEmpty) ...[
-            const Text('Calls & messages (count only)',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-            Text(
-                'In ${calls['calls_in'] ?? 0} · Out ${calls['calls_out'] ?? 0} · '
-                'Missed ${calls['calls_missed'] ?? 0} · Talk ${_time(((calls['call_seconds'] ?? 0) as num).toInt())}\n'
-                'SMS in ${calls['sms_in'] ?? 0} · out ${calls['sms_out'] ?? 0}',
-                style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 8),
-          ],
+          // Rakesh, 25 Dec 09:17: 'buttons and sections listed but data never arrives'. Every
+          // data section now has a status that tells you WHY it's empty: perm missing / agent
+          // too old / just stale / fresh. No more guessing if it's a bug or configuration.
+          _dataSection(
+            title: 'Calls & messages (count only)',
+            hasData: calls.isNotEmpty,
+            data: calls.isNotEmpty
+                ? Text(
+                    'In ${calls['calls_in'] ?? 0} · Out ${calls['calls_out'] ?? 0} · '
+                    'Missed ${calls['calls_missed'] ?? 0} · Talk ${_time(((calls['call_seconds'] ?? 0) as num).toInt())}\n'
+                    'SMS in ${calls['sms_in'] ?? 0} · out ${calls['sms_out'] ?? 0}',
+                    style: const TextStyle(fontSize: 12))
+                : null,
+            emptyReason: _reasonForMissing(p, needs: ['call_log', 'sms'],
+                feature: 'Call & SMS counts'),
+          ),
           if (_people(p).isNotEmpty) ...[
             // Rakesh, 24 Dec 17:17: 'saved contacts name and number both shown, properly
             // categorised and manageable'. Split into 4 collapsible groups by category:
@@ -565,8 +571,13 @@ class _PhonesScreenState extends State<PhonesScreen> {
               ]);
             }(),
           ],
+          _dataSection(
+            title: 'Apps used (time · data)',
+            hasData: appList.isNotEmpty,
+            emptyReason: _reasonForMissing(p, needs: ['usage_access'], feature: 'App usage'),
+            data: null,
+          ),
           if (appList.isNotEmpty) ...[
-            const Text('Apps used (time · data)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
             for (final a in appList.take(8))
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
@@ -624,12 +635,103 @@ class _PhonesScreenState extends State<PhonesScreen> {
     );
   }
 
-  Widget _actionChip(IconData icon, String label, VoidCallback onTap) => ActionChip(
+  /// Rakesh, 25 Dec 09:17: 'buttons listed but do nothing'. Every action chip now takes a
+  /// capability name. If the phone's reported caps list doesn't include it, the chip renders
+  /// disabled with a tooltip showing which agent version adds the feature - no more tapping
+  /// Grant permissions on a 1.14.16 phone just to get 'unknown cmd' back.
+  Widget _actionChip(IconData icon, String label, VoidCallback onTap,
+      {Map<String, dynamic>? phone, String? capability, String? needsAgent}) {
+    // Legacy call site without phone context: behave as before (always enabled).
+    final caps = (phone?['caps'] as List?)?.cast<String>() ?? const <String>[];
+    final hasCap = capability == null || caps.isEmpty || caps.contains(capability);
+    // caps==[] means an OLD agent that never sent the field. Treat core cmds as supported
+    // (locate/lock/ring have been in every version); gate only the newer ones so the chip
+    // still works for the commands those old agents did handle.
+    const alwaysThere = {'locate', 'lock', 'ring', 'stopring', 'wipe', 'message', 'shoot'};
+    final available = capability == null ||
+        caps.contains(capability) ||
+        (caps.isEmpty && alwaysThere.contains(capability));
+    if (available) {
+      return ActionChip(
         avatar: Icon(icon, size: 16),
         label: Text(label, style: const TextStyle(fontSize: 12)),
         onPressed: onTap,
         visualDensity: VisualDensity.compact,
       );
+    }
+    // Disabled form - honest about why. Tap shows the explainer snackbar.
+    return Tooltip(
+      message: 'Needs agent $needsAgent on this phone. Current: ${phone?['agent'] ?? '?'}',
+      child: ActionChip(
+        avatar: Icon(icon, size: 16, color: Colors.grey),
+        label: Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        backgroundColor: Colors.grey.shade200,
+        onPressed: () {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('"$label" needs agent $needsAgent. This phone is on ${phone?['agent'] ?? '?'} - tap "Update agent".')));
+        },
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+
+  Widget _actionChipLegacy(IconData icon, String label, VoidCallback onTap) =>
+      _actionChip(icon, label, onTap);
+  // kept for any call site I miss during the migration - same behaviour as the no-cap form.
+
+  /// Rakesh, 25 Dec 09:17: 'nothing works, features listed but empty'. Honest status for a
+  /// section: title, and either the data or a chip saying exactly WHY it is empty
+  /// (permission missing + name of it / agent too old / just stale / collection pending).
+  Widget _dataSection({required String title, required bool hasData,
+      Widget? data, required _MissingReason emptyReason}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: hasData ? Colors.green.shade100 : emptyReason.color.withOpacity(0.2),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(hasData ? 'Fresh' : emptyReason.label,
+                style: TextStyle(fontSize: 10,
+                    color: hasData ? Colors.green.shade900 : emptyReason.color)),
+          ),
+        ]),
+        if (hasData && data != null) data,
+        if (!hasData) Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(emptyReason.detail,
+              style: const TextStyle(fontSize: 11, color: Colors.black54)),
+        ),
+      ]),
+    );
+  }
+
+  _MissingReason _reasonForMissing(Map<String, dynamic> p,
+      {required List<String> needs, required String feature}) {
+    final perms = (p['perms'] as Map?) ?? const {};
+    final missing = needs.where((n) => perms[n] == false).toList();
+    if (missing.isNotEmpty) {
+      return _MissingReason(Colors.deepOrange, 'Permission',
+          '$feature needs: ${missing.join(", ")}. Open agent on phone → Controls → Permissions.');
+    }
+    // perms OK or unknown - the agent either hasn't sent a collection yet or is too old.
+    final agent = '${p['agent'] ?? ''}';
+    final mver = RegExp(r'^(\d+)\.(\d+)\.(\d+)').firstMatch(agent);
+    final tooOld = mver == null ||
+        int.parse(mver.group(2)!) < 14 ||
+        (int.parse(mver.group(2)!) == 14 && int.parse(mver.group(3)!) < 33);
+    if (tooOld && agent.isNotEmpty) {
+      return _MissingReason(Colors.red, 'Agent too old',
+          '$feature needs agent 1.14.33+. This phone runs $agent. Tap "Update agent".');
+    }
+    return _MissingReason(Colors.blueGrey, 'Collecting…',
+        '$feature pulled every 15 min. Tap "Sync all now" to force it now.');
+  }
 
   // Cache of the latest agent version from GitHub Releases (so we can show "update available" on stale phones).
   // Fetched lazily, once per app launch; a stale cache entry just means we show no hint, never a wrong hint.
@@ -1443,4 +1545,13 @@ class _ShotGalleryState extends State<_ShotGallery> {
       ),
     );
   }
+}
+
+/// Rakesh, 25 Dec 09:17: structured empty-state reason for honest UI. Colour + 2-word label +
+/// one-sentence detail so an empty section is self-explanatory.
+class _MissingReason {
+  final Color color;
+  final String label;
+  final String detail;
+  const _MissingReason(this.color, this.label, this.detail);
 }

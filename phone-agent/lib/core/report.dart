@@ -44,6 +44,10 @@ Map<String, dynamic> deviceReport({
   int storageFreeMb = -1,      //                 shows if a device is nearly full
   int uptimeH = -1,            //                 "up for 12 h" gives context on how long it's been on
   int lastContactLatencyMs = -1, // round-trip to the admin cloud - a '12 s' chip vs '2 min' tells Rakesh the link quality
+  List<String> caps = const [],  // Rakesh, 25 Dec 09:17: commands THIS agent version understands;
+                                 // admin uses this to hide buttons that would come back 'unknown cmd'.
+                                 // Current set: locate,shoot,lock,ring,stopring,wipe,message,
+                                 // update,refresh,sync,permissions,enable_screenshots,livetrack
   Fix? lastFix,
   String site = '',
   List<Fix> trail = const [],
@@ -71,6 +75,7 @@ Map<String, dynamic> deviceReport({
     if (storageFreeMb >= 0) 'storage_free_mb': storageFreeMb,
     if (uptimeH >= 0) 'uptime_h': uptimeH,
     if (lastContactLatencyMs >= 0) 'latency_ms': lastContactLatencyMs,
+    if (caps.isNotEmpty) 'caps': caps,
     'site': site,
     if (lastFix != null) ...{
       'lat': lastFix.lat,
