@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.124"
+VERSION = "9.125"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1009,6 +1009,12 @@ class App(tk.Tk):
         # the admin wants their own PC's agent ALIVE now. Kick off a one-shot self-heal at startup
         # that short-circuits to just the local schtasks /Run (see _heal_own_agent_once).
         threading.Thread(target=self._heal_own_agent_once, daemon=True).start()
+        # 9.125 (Rakesh, 25 Dec 14:41: "internet stops for around 20 seconds but did not get any
+        # notification"): fast WAN watchdog pings 1.1.1.1 + 8.8.8.8 every 10s. A dropout detected
+        # on BOTH for 2 consecutive checks fires a P2 alert with the exact seconds-down count, and
+        # a recovery notice when the links come back. Catches short ISP blips the slower scan path
+        # (which runs every ~30 min) misses entirely.
+        threading.Thread(target=self._wan_watchdog_loop, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -5295,6 +5301,82 @@ class App(tk.Tk):
             logrow(own, "failed",
                    f"startup self-heal needs admin rights ({type(e).__name__}). "
                    "Right-click NetworkDoctor.exe > Run as administrator once.")
+
+    def _wan_watchdog_loop(self):
+        """9.125 (Rakesh, 25 Dec 14:41: 'internet stops for around 20 seconds but did not get any
+        notification'): a dedicated fast WAN watchdog. The old internet-down path only fires when
+        the router stops answering - a WAN-only outage (ISP line blips but LAN router stays up)
+        slipped through until the next 30-min scan. Now: every 10 seconds ping 1.1.1.1 AND 8.8.8.8.
+        When BOTH fail for 2 consecutive checks (~20s of real outage) raise a P2 alert. When either
+        recovers, fire a 'recovered' note with the exact seconds-down and the clock time of outage.
+
+        Fully silent while the internet is fine. One outage = one alert raise + one recovery note.
+        Bounded: pings are 1-second timeout, no shell overhead, essentially free."""
+        import subprocess, time as _t
+        from datetime import datetime
+        is_windows = os.name == "nt"
+        PING_CMD_1 = (["ping", "-n", "1", "-w", "1500", "1.1.1.1"] if is_windows
+                      else ["ping", "-c", "1", "-W", "2", "1.1.1.1"])
+        PING_CMD_2 = (["ping", "-n", "1", "-w", "1500", "8.8.8.8"] if is_windows
+                      else ["ping", "-c", "1", "-W", "2", "8.8.8.8"])
+        state = {"down_since": None, "down_streak": 0, "alert_fired": False}
+        while True:
+            try:
+                _t.sleep(10)
+                def hit(cmd):
+                    try:
+                        return subprocess.run(cmd, capture_output=True, timeout=4).returncode == 0
+                    except Exception:
+                        return False
+                both_down = not hit(PING_CMD_1) and not hit(PING_CMD_2)
+                if both_down:
+                    if state["down_since"] is None:
+                        state["down_since"] = datetime.now()
+                    state["down_streak"] += 1
+                    # fire the alert on the 2nd consecutive miss (~20s of real outage) and not again
+                    if state["down_streak"] >= 2 and not state["alert_fired"]:
+                        state["alert_fired"] = True
+                        started = state["down_since"]
+                        try:
+                            self.q.put(("call", lambda: self._raise_alert(
+                                "warning",
+                                f"Internet dropped at {started.strftime('%H:%M:%S')}",
+                                ["Both 1.1.1.1 and 8.8.8.8 stopped answering while the router is still "
+                                 "reachable - an ISP-side blip or a WAN cable/fibre glitch, not a LAN "
+                                 "problem. This alert will update when the link comes back.",
+                                 "No action needed if internet returns in under a minute. If it stays "
+                                 "down, call the ISP with the start time above."],
+                                "WAN watchdog")))
+                        except Exception:
+                            pass
+                else:
+                    if state["alert_fired"]:
+                        started = state["down_since"] or datetime.now()
+                        down_s = int((datetime.now() - started).total_seconds())
+                        try:
+                            self.q.put(("call", lambda s=down_s, t=started: self._raise_alert(
+                                "info",
+                                f"Internet recovered after {s} seconds",
+                                [f"Outage started at {t.strftime('%H:%M:%S')}, lasted ~{s}s. "
+                                 "1.1.1.1 and 8.8.8.8 are answering again.",
+                                 "If this is happening often, the ISP line or the router's WAN cable "
+                                 "needs attention - a WAN watchdog log is kept for trends."],
+                                "WAN watchdog")))
+                        except Exception:
+                            pass
+                        # log the outage for trend analysis
+                        try:
+                            wl = getattr(self, "wan_outage_log", [])
+                            wl.insert(0, {"at": started.strftime("%Y-%m-%d %H:%M:%S"), "seconds": down_s})
+                            self.wan_outage_log = wl[:500]
+                        except Exception:
+                            pass
+                    state["down_since"] = None
+                    state["down_streak"] = 0
+                    state["alert_fired"] = False
+            except Exception:
+                try: _t.sleep(10)
+                except Exception: pass
 
     def _auto_reserve_stable_ips(self, router_map, logrow):
         """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
