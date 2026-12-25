@@ -1561,6 +1561,28 @@ class UsageTab:
                                        sr=True)
         self.tv_devs.bind("<Double-1>", self._pick_dev)
 
+        # 9.123 (Rakesh, 25 Dec 14:33: "there is no options to black list or white devices or
+        # websites in network"): right-click + a visible button bar on each list for one-tap block /
+        # allow. The underlying actions ('block' for devices, 'block_sites' for sites) already
+        # existed on the admin side - they just weren't reachable from this view, so a user seeing
+        # "V2251 - Instagram - 1.9 GB - 7h35" on this screen had to leave for Home > Block websites
+        # or Devices > right-click. Now it's inline.
+        self.tv_devs.bind("<Button-3>", self._dev_menu)
+        self.tv_sites.bind("<Button-3>", self._site_menu)
+        self.tv_apps.bind("<Button-3>", self._app_menu)
+        # visible action bar: a block/unblock pair on each list, so right-click is a shortcut, not
+        # the only way. Each row is created inside the corresponding sub-tab frame above.
+        for (frm, lbl, blk, unblk) in (
+            (f_devs, "Device",  self._block_dev,  self._unblock_dev),
+            (f_sites, "Website", self._block_site, self._unblock_site),
+            (f_apps, "App",     self._block_app,  self._unblock_site),  # app -> block its websites
+        ):
+            bar = ttk.Frame(frm); bar.pack(fill="x", padx=6, pady=(4, 6))
+            ttk.Button(bar, text=f"Block selected {lbl.lower()} (internet only; LAN stays)",
+                       command=blk).pack(side="left")
+            ttk.Button(bar, text="Allow (unblock)", command=unblk).pack(side="left", padx=(6, 0))
+            ttk.Label(bar, text="Right-click a row too", foreground="#9ca3af").pack(side="left", padx=10)
+
         # --- Time wasters: who spends the most ACTIVE TIME on personal/entertainment sites (online movies, reels,
         # games). These use little data so "Big downloads" misses them - but they are what one working person
         # notices in the person next to them (Rakesh, 15 Dec). Ranked worst-first by personal minutes for the
@@ -1827,6 +1849,148 @@ class UsageTab:
             key = sel[0][4:]
             self.var_dev.set(next((k for k, v in self.devkeys.items() if v == key), "All devices"))
             self.refresh()
+
+    # ---- 9.123 inline block / allow (Rakesh, 25 Dec 14:33) ---------------------------------
+    def _selected_dev_key(self):
+        """Returns the device-name key (as used in devkeys) for the current selection on tv_devs."""
+        sel = self.tv_devs.selection()
+        if not sel or not sel[0].startswith("dev:"):
+            return None
+        key = sel[0][4:]
+        return next((k for k, v in self.devkeys.items() if v == key), None)
+
+    def _dev_from_name(self, name):
+        """Match a Usage-tab device label back to a core device dict (for its mac/ip)."""
+        if not name:
+            return None
+        n = name.lower()
+        for d in (self.app.devices or []):
+            if (d.get("name") or "").lower() == n or (d.get("ip") or "") == name:
+                return d
+        return None
+
+    def _block_dev(self):
+        name = self._selected_dev_key()
+        d = self._dev_from_name(name)
+        if not d:
+            messagebox.showinfo(APP, "Select a device row first.")
+            return
+        if not messagebox.askyesno(APP, f"Block internet for {d.get('name') or d.get('ip')}?\n\n"
+                                        "The LAN stays - this only cuts its internet access.\n"
+                                        "Use 'Allow' later to restore."):
+            return
+        try:
+            self.app._remote_cmd("block", {"mac": d.get("mac"), "ip": d.get("ip"), "on": True})
+            messagebox.showinfo(APP, "Blocked. The device keeps the LAN but loses the internet.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Block failed: {e}")
+
+    def _unblock_dev(self):
+        name = self._selected_dev_key()
+        d = self._dev_from_name(name)
+        if not d:
+            messagebox.showinfo(APP, "Select a device row first.")
+            return
+        try:
+            self.app._remote_cmd("block", {"mac": d.get("mac"), "ip": d.get("ip"), "on": False})
+            messagebox.showinfo(APP, "Unblocked - internet restored.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Unblock failed: {e}")
+
+    def _selected_site_text(self):
+        sel = self.tv_sites.selection()
+        if not sel:
+            return None
+        # tv_sites first column is the website (label); the tv row text carries it
+        try:
+            return str(self.tv_sites.item(sel[0], "text") or "")
+        except Exception:
+            return None
+
+    def _block_site(self):
+        site = self._selected_site_text()
+        if not site:
+            messagebox.showinfo(APP, "Select a website row first.")
+            return
+        if not messagebox.askyesno(APP, f"Block '{site}' for the whole network?\n\n"
+                                        "Everyone on this Wi-Fi/LAN loses access to it until you 'Allow'."):
+            return
+        try:
+            self.app._remote_cmd("block_sites", {"sites": site, "groups": []})
+            messagebox.showinfo(APP, f"Blocked {site} on the router.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Block failed: {e}")
+
+    def _unblock_site(self):
+        # Unblock-one isn't exposed per-site; the admin action 'unblock_sites' clears the ND list.
+        # Offer that with a clear warning so a one-site mistake doesn't wipe the whole plan.
+        if not messagebox.askyesno(APP, "Unblock ALL websites the ND list currently blocks?\n\n"
+                                        "(Per-site unblock isn't supported yet - this clears the whole list; "
+                                        "re-add the ones you still want blocked from the Block websites page.)"):
+            return
+        try:
+            self.app._remote_cmd("unblock_sites", {})
+            messagebox.showinfo(APP, "All ND-blocked websites unblocked.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Unblock failed: {e}")
+
+    def _block_app(self):
+        sel = self.tv_apps.selection()
+        if not sel:
+            messagebox.showinfo(APP, "Select an app row first.")
+            return
+        try:
+            app_name = str(self.tv_apps.item(sel[0], "text") or "")
+        except Exception:
+            app_name = ""
+        if not app_name:
+            return
+        # Treat the app name as a site-family keyword - block_sites' groups pick up well-known ones
+        # (social/video/chat/shopping) or a bare domain. Guide the user if the app name doesn't match.
+        known = {"instagram": "instagram.com", "facebook": "facebook.com", "youtube": "youtube.com",
+                 "whatsapp": "whatsapp.com", "tiktok": "tiktok.com", "snapchat": "snapchat.com",
+                 "twitter": "twitter.com x.com", "reddit": "reddit.com", "netflix": "netflix.com",
+                 "hotstar": "hotstar.com", "amazon": "amazon.in amazon.com",
+                 "flipkart": "flipkart.com", "myntra": "myntra.com"}
+        sites = known.get(app_name.lower().strip(), app_name.lower().strip() + ".com")
+        if not messagebox.askyesno(APP, f"Block '{app_name}' network-wide?\n\nWill block: {sites}\n\n"
+                                        "Everyone on this Wi-Fi/LAN loses access until you 'Allow'."):
+            return
+        try:
+            self.app._remote_cmd("block_sites", {"sites": sites, "groups": []})
+            messagebox.showinfo(APP, f"Blocked {app_name} ({sites}) on the router.")
+        except Exception as e:
+            messagebox.showerror(APP, f"Block failed: {e}")
+
+    def _dev_menu(self, e):
+        try:
+            iid = self.tv_devs.identify_row(e.y)
+            if iid: self.tv_devs.selection_set(iid)
+            m = tk.Menu(self.tv_devs, tearoff=0)
+            m.add_command(label="Block internet for this device", command=self._block_dev)
+            m.add_command(label="Allow (unblock)", command=self._unblock_dev)
+            m.tk_popup(e.x_root, e.y_root)
+        except Exception: pass
+
+    def _site_menu(self, e):
+        try:
+            iid = self.tv_sites.identify_row(e.y)
+            if iid: self.tv_sites.selection_set(iid)
+            m = tk.Menu(self.tv_sites, tearoff=0)
+            m.add_command(label="Block this website (whole network)", command=self._block_site)
+            m.add_command(label="Allow (clear ND block list)", command=self._unblock_site)
+            m.tk_popup(e.x_root, e.y_root)
+        except Exception: pass
+
+    def _app_menu(self, e):
+        try:
+            iid = self.tv_apps.identify_row(e.y)
+            if iid: self.tv_apps.selection_set(iid)
+            m = tk.Menu(self.tv_apps, tearoff=0)
+            m.add_command(label="Block this app (block its known websites)", command=self._block_app)
+            m.add_command(label="Allow (clear ND block list)", command=self._unblock_site)
+            m.tk_popup(e.x_root, e.y_root)
+        except Exception: pass
 
     def departments(self):
         depts = {t.get("dept") for t in T.tags_of(self.app.db).values() if t.get("dept")}
