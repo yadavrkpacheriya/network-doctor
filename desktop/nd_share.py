@@ -342,21 +342,30 @@ class ShareServer:
                 snap["remote"] = getattr(self, "remote_addr", "") or ""
                 snap["remote_on"] = bool(getattr(self, "remote_enabled", False))
                 return self._send(h, 200, snap)
+            # 9.122: helper to build args dict carrying the owner's Google ID token when present,
+            # so EVERY auth-gated endpoint benefits from the one-Google-sign-in rule (not just /api/action).
+            def _auth_args(extra=None):
+                a = dict(extra or {})
+                a["_auth"] = h.headers.get("X-ND-User", "")
+                a["_ip"] = client
+                g = h.headers.get("X-ND-Owner-Google", "")
+                if g:
+                    a["_google"] = g
+                return a
             if path == "/api/threat-news" and method == "GET":
-                res = self.command_fn("threat_news", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})
+                res = self.command_fn("threat_news", _auth_args())
                 return self._send(h, 200, res if isinstance(res, dict) else {"items": []})
             if path == "/api/pc-report" and method == "GET":
                 # the phone asks for one PC's own report; the app reads it from the share (Rakesh, 1 Dec)
                 from urllib.parse import parse_qs, urlsplit
                 who = (parse_qs(urlsplit(h.path).query).get("pc") or [""])[0]
-                res = self.command_fn("pc_full_report", {"pc": who, "_auth": h.headers.get("X-ND-User", ""),
-                                                    "_ip": client})
+                res = self.command_fn("pc_full_report", _auth_args({"pc": who}))
                 if not isinstance(res, dict) or not res.get("ok"):
                     return self._send(h, 404, res if isinstance(res, dict) else {"error": "no report"})
                 return self._send_file(h, res.get("filename", "report.txt"), res.get("text", ""))
             if path == "/api/setup-cmd" and method == "GET":
                 # Download the 1-file agent setup (Setup-NetworkDoctor.cmd) on demand from the phone or another PC.
-                res = self.command_fn("setup_cmd", {"_auth": h.headers.get("X-ND-User", ""), "_ip": client})
+                res = self.command_fn("setup_cmd", _auth_args())
                 if not isinstance(res, dict) or not res.get("ok"):
                     return self._send(h, 500, res if isinstance(res, dict) else {"error": "build failed"})
                 return self._send_file(h, res.get("filename", "Setup-NetworkDoctor.cmd"),
@@ -375,6 +384,12 @@ class ShareServer:
                 if isinstance(args, dict):  # carry the signed-in user token to the command (role check + audit)
                     args["_auth"] = h.headers.get("X-ND-User", "")
                     args["_ip"] = client
+                    # 9.122 (Rakesh, 25 Dec 13:57): one Google sign-in on Phones tab should unlock the
+                    # whole app. Carry the owner's Google ID token to the command so _remote_cmd can
+                    # auto-mint an admin session on local-auth failure.
+                    g = h.headers.get("X-ND-Owner-Google", "")
+                    if g:
+                        args["_google"] = g
                 res = self.command_fn(str(req.get("action", "")), args)
                 if not isinstance(res, dict):
                     res = {"ok": True, "message": str(res)}

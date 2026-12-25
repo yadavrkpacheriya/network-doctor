@@ -1,3 +1,66 @@
+## One Google sign-in for the whole app + root-cause fix for self-sourced 4625 (25 Dec 14:01, 9.122 / mobile 1.133.0 / agent 2.9.53)
+
+Rakesh (25 Dec 13:57 + 14:01): "I already signed in through my email for the phone tab so it should
+sync with the full app and work properly everywhere without needing to sign in again and again"
++ screenshot of alert panel STILL showing P2 'failed logins from fe80::253f:fa41:521d:ba9e' every
+hour even after 9.121 cache + EUI-64 fallback. Root causes identified and fixed:
+
+ROOT CAUSE A - two independent auth systems:
+ - Mobile Phones tab uses Google sign-in (Cloud class) with X-ND-User header carrying a Google ID token
+   verified against a Cloudflare backend
+ - PC admin API uses local per-PC user accounts (nd_auth.py) with a different token header - also
+   X-ND-User but holding a different token value
+ The PC never knew about the Google sign-in, so the admin role had to be entered a second time.
+
+FIX:
+ - desktop/nd_auth.py: new Accounts.google_owner_login(id_token). Verifies the token via Google's
+   oauth2/tokeninfo endpoint (one HTTPS call, 1h cache), checks email in nd_owner.OWNER_ALLOW
+   (yadavrkpacheriya@gmail.com), mints a 30-day admin session tagged via='google'.
+ - desktop/nd_share.py: X-ND-Owner-Google header carries the Google ID token through to _remote_cmd
+   on /api/action + /api/threat-news + /api/pc-report + /api/setup-cmd (all auth-gated endpoints).
+ - desktop/NetworkDoctor.py _remote_cmd: on may() failure, if _google is present, call
+   google_owner_login and retry the role check. Transparent to the user.
+ - mobile/lib/net/pc_link.dart: _h(pc) adds X-ND-Owner-Google from Cloud._idToken whenever Cloud.signedIn.
+ Net effect: one Google sign-in on Phones tab silently unlocks admin on every PC the phone is paired
+ with. 'Please sign in - your sign-in on this PC has ended' banner goes away for the owner's phone.
+
+ROOT CAUSE B - self-sourced 4625 'from fe80::253f:fa41:521d:ba9e' keeps firing:
+ Windows uses privacy IPv6 addresses (RFC 4941) that do NOT embed the MAC, so EUI-64 reverse can
+ never decode them. And SMB between two LAN PCs on the same subnet is peer-to-peer via link-local -
+ the router is never involved, so its /ipv6/neighbor table doesn't see the source fe80:: either.
+ 9.121's cache + EUI-64 fallback therefore both fail on every privacy IPv6. Only the source PC
+ itself knows its own IPv6 addresses.
+
+FIX:
+ - endpoint/networkdoctor-agent.ps1 2.9.53: Send-Details now collects every IPv6 address Get-NetIPAddress
+   reports (link-local + privacy + permanent) and emits them as an `ipv6: [...]` field in pc-*.json.
+ - desktop/nd_endpoint.py: fleet_ipv6_set(folder, hours=48) walks all pc-*.json and returns the union
+   of every reported IPv6 across the fleet (48h sliding window).
+ - desktop/NetworkDoctor.py _is_self_sourced_4625: BEFORE the router lookup, match source against
+   fleet_ipv6_set() - exact match = self-sourced. This works for privacy IPv6, permanent IPv6, and
+   fe80:: alike.
+ - Also: on first call, auto-seed the local PC's OWN IPv6 addresses from psutil.net_if_addrs() into
+   the cache, so the admin PC (RAKESH-IT = source of almost every self-fleet 4625) is covered the
+   moment the app starts, before any pc-*.json has refreshed.
+ - Also: new settings["fleet_fe80_allowlist"] for one-click 'this is my IT PC - mute forever' tagging
+   (UI button TBD; the backend is live).
+
+TESTS: 2143 passed, 41 failed (41 baseline, 0 new).
+VERSIONS: desktop 9.121 -> 9.122, mobile 1.132.0 -> 1.133.0, agent 2.9.52 -> 2.9.53.
+
+DEPLOY: daily 15:00 IST picks up 9.122 on the admin PC. Mobile 1.133.0 via auto-update. Agent 2.9.53
+rolls out via the usual LAN self-update once 9.122 publishes agent-dist. For PCs the 4625 comes FROM
+(the admin PC itself), the auto-seed on-first-use covers them immediately with no agent update.
+
+STILL PENDING (next):
+ - Screenshot cadence 30-min gaps on PC agent
+ - "Working 0 min" in RDP sessions
+ - Screen-capture alternate (AccessibilityService path)
+ - .96 conflict DESKTOP-M4QT7AO vs LiteON 70:35:7B:F2:79:2F - needs device-side diagnosis
+   (one of them has a static IP outside DHCP range; admin can only detect and flag)
+
+---
+
 ## Daily-report cleanup + V2059-as-camera + mobile notifs 2.0 (25 Dec 13:49, 9.121 / mobile 1.132.0)
 
 Rakesh (25 Dec 12:27): dropped 12 days of daily reports (Dec 14-25) + screenshots asking "fix everything

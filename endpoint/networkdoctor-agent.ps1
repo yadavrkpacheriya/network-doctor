@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.52"
+$AgentVersion = "2.9.53"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4160,6 +4160,21 @@ function Send-Details {
             errors = [int64]((Get-NetAdapterStatistics -Name $a.Name).ReceivedPacketErrors);
             ip = ((Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).IPAddress -join ',') }
     }
+    # Every IPv6 address this PC currently owns on any interface - link-local (fe80::), privacy / temporary,
+    # permanent. The admin PC collects these across the fleet and matches against Windows Event 4625 "from
+    # <fe80::>" sources so a self-sourced SMB probe from this PC (Explorer peek, agent connectivity test,
+    # cached credential try against a remote share) never gets raised as a brute-force on the destination
+    # PC (Rakesh, 25 Dec 14:01 - "fix it and find the root cause so in future nothing can repeat"). Windows
+    # privacy IPv6 addresses don't embed the MAC, so EUI-64 reverse and router neighbor cache both fail;
+    # self-reporting is the only reliable path.
+    $ipv6 = @()
+    try {
+        $ipv6 = @(Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue |
+                  Where-Object { $_.AddressState -in 'Preferred','Tentative','Deprecated' } |
+                  ForEach-Object { ($_.IPAddress -split '%')[0].ToLower() } |
+                  Where-Object { $_ -and ($_ -notin '::','::1') } |
+                  Sort-Object -Unique)
+    } catch {}
     $cpuPct = [math]::Round((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average)
     $memPct = if ($osi.TotalVisibleMemorySize) {
         [math]::Round(100 * ($osi.TotalVisibleMemorySize - $osi.FreePhysicalMemory) / $osi.TotalVisibleMemorySize) }
@@ -4297,7 +4312,8 @@ function Send-Details {
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top; downloads=@($downloads) }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
-               last_care=[string]$script:LastCare; agent=$AgentVersion } | ConvertTo-Json -Depth 5
+               last_care=[string]$script:LastCare; agent=$AgentVersion;
+               ipv6=@($ipv6) } | ConvertTo-Json -Depth 5
     foreach ($d in Dirs) { [void](Write-Report $d "pc-$pc.json" $body $false $null) }
 }
 

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
+
+import 'cloud.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -443,8 +445,16 @@ class PcLink {
     return {'done': true, 'ok': false, 'text': 'The PC is still working on it - look again in a minute.'};
   }
 
-  static Map<String, String> _h(PairedPc pc) =>
-      {'X-ND-Token': pc.token, if (pc.userToken.isNotEmpty) 'X-ND-User': pc.userToken};
+  static Map<String, String> _h(PairedPc pc) => {
+        'X-ND-Token': pc.token,
+        if (pc.userToken.isNotEmpty) 'X-ND-User': pc.userToken,
+        // 9.122 / 1.133.0 (Rakesh, 25 Dec 13:57: "I already signed in through my email for the phone
+        // tab so it should sync with full app and work properly everywhere without needing to sign in
+        // again and again"): when Cloud has a verified Google ID token for the owner email, send it on
+        // every PC call. The PC (nd_auth.google_owner_login) auto-mints an admin session for the owner
+        // on local-token failure, so one Google sign-in on Phones tab unlocks the whole app.
+        if (Cloud.signedIn) 'X-ND-Owner-Google': Cloud.authHeaders()['X-ND-User'] ?? '',
+      };
 
   /// Set a phone's parental/screen-time policy on the PC (needs a signed-in Pro user). [policy] is the
   /// Policy.toJson() map from the agent's shared model.

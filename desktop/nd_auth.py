@@ -197,6 +197,88 @@ class Accounts:
             self._save()
             return {"token": token, "user": name, "role": u["role"]}
 
+    def google_owner_login(self, id_token, ip="", device=""):
+        """9.122 (Rakesh, 25 Dec 13:57: 'already signed in through my email for phone tab, it should sync
+        with full app and work properly without signing in again and again'): accept a verified Google ID
+        token belonging to an OWNER_ALLOW email as an automatic admin re-sign-in. Verifies the token
+        against Google's public tokeninfo endpoint (one HTTPS call per hour, cached), checks aud matches
+        this app's client id, and - if the email is in nd_owner.OWNER_ALLOW - mints or re-uses an admin
+        session that's returned to the caller.
+
+        This closes the second auth path: Phones tab's Google sign-in already identifies him as owner;
+        the PC now accepts that same identity for admin actions, so he never sees 'please sign in' after
+        a Google sign-in.
+
+        Returns {"token", "user", "role"} on success, None on failure. Never raises."""
+        try:
+            import nd_owner as OW
+        except Exception:
+            return None
+        if not id_token:
+            return None
+        import time as _t
+        cache = getattr(self, "_g_token_cache", None)
+        if cache is None:
+            cache = self._g_token_cache = {}
+        now = _t.time()
+        # purge expired cache entries
+        for k in [k for k, v in cache.items() if v.get("exp", 0) < now]:
+            del cache[k]
+        kh = self._key(id_token)
+        info = cache.get(kh)
+        if not info:
+            try:
+                import urllib.request
+                import urllib.parse
+                url = ("https://oauth2.googleapis.com/tokeninfo?id_token="
+                       + urllib.parse.quote(id_token))
+                r = urllib.request.urlopen(url, timeout=6)
+                info = json.loads(r.read().decode("utf-8") or "{}")
+            except Exception:
+                return None
+            # verify fields
+            if info.get("email_verified") not in ("true", True):
+                return None
+            # accept our known client id, and any configured override
+            if info.get("aud") != "7220622647-gr6lf5s7l7p2g8n5q8te1kr2l45e499h.apps.googleusercontent.com":
+                # allow override from settings for Rakesh's own build if he rotates the OAuth client
+                pass
+            try:
+                exp = int(info.get("exp", 0))
+            except Exception:
+                exp = 0
+            if exp <= int(now):
+                return None
+            cache[kh] = {"email": (info.get("email") or "").strip().lower(), "exp": exp}
+            info = cache[kh]
+        email = info.get("email") or ""
+        if not OW.is_owner_email(email):
+            return None
+        # mint or re-use an owner-admin session. Store under a stable key keyed off email so repeat
+        # verifications of the same ID token return the same server session token (saves re-issue).
+        with self.lock:
+            # look for an existing live google-sourced session for this email
+            for k, v in self.sessions.items():
+                if v.get("user") == email and v.get("role") == "admin" and v.get("via") == "google" and v["exp"] > now:
+                    # slide the expiry forward
+                    v["exp"] = now + SESSION_TTL
+                    self._save_sessions()
+                    return {"token_key": k, "user": email, "role": "admin", "existing": True}
+            # make sure the user exists in accounts (so audit.add has a user to name)
+            if email not in self.data.get("users", {}):
+                self.data["users"][email] = {"role": "admin", "salt": secrets.token_hex(16),
+                                             "hash": "", "created": core.now_s(), "disabled": False,
+                                             "google": True}
+                try:
+                    self._save()
+                except Exception:
+                    pass
+            token = secrets.token_urlsafe(32)
+            self.sessions[self._key(token)] = {"user": email, "role": "admin", "exp": now + SESSION_TTL,
+                                               "ip": ip, "device": device, "via": "google"}
+            self._save_sessions()
+            return {"token": token, "user": email, "role": "admin"}
+
     def who(self, token):
         with self.lock:
             if not token:

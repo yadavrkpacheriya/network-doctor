@@ -1374,6 +1374,32 @@ def _agent_ips(data):
     return out
 
 
+def fleet_ipv6_set(folder, hours=48, now=None):
+    """9.122 (Rakesh, 25 Dec 14:01 - 'fix it and find the root cause so in future nothing can repeat'):
+    return every IPv6 address every fleet agent has reported in the last `hours`, lower-cased and %-trimmed.
+    Used by _is_self_sourced_4625 to match a 4625 'from <fe80::>' source against a fleet-wide set - the
+    only reliable path for Windows PRIVACY IPv6 addresses (RFC 4941), which don't embed the MAC, which the
+    router's neighbor table may not see (SMB between two PCs on the same subnet is peer-to-peer and
+    doesn't involve the router), and which EUI-64 reverse can't decode. Each agent 2.9.53+ includes its
+    own IPv6 addresses in the pc-*.json 'ipv6' field."""
+    import time as _t
+    cutoff = (now or _t.time()) - hours * 3600
+    ips = set()
+    for path in _files(folder, "pc-*.json"):
+        try:
+            if os.path.getmtime(path) < cutoff:
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                data = _json.load(f)
+        except Exception:
+            continue
+        for one in (data.get("ipv6") if isinstance(data, dict) else None) or []:
+            s = str(one or "").strip().lower().split("%", 1)[0]
+            if s:
+                ips.add(s)
+    return ips
+
+
 def recent_agent_ips(folder, hours=48, now=None, min_version=None):
     """IPs of PCs whose agent reported within the last `hours` (their pc-*.json file is fresh) AND, when
     min_version is given, whose agent is at least that version. Used by auto-deploy to skip PCs that already

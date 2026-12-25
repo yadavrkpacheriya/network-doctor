@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.121"
+VERSION = "9.122"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -12623,6 +12623,25 @@ class App(tk.Tk):
             if not m:
                 return False
             source = m.group(4).strip().lower()
+            # 9.122: auto-seed the local PC's own IPv6 addresses (admin PC is almost always the SMB
+            # probe source for the fleet; see 'IT' account in the alerts). Done once per app run.
+            if not getattr(self, "_own_v6_seeded", False):
+                self._own_v6_seeded = True
+                try:
+                    import socket
+                    import psutil  # noqa
+                    for ifname, addrs in psutil.net_if_addrs().items():
+                        for ad in addrs:
+                            if ad.family == socket.AF_INET6:
+                                v6 = (ad.address or "").split("%", 1)[0].lower()
+                                if v6 and v6 not in ("::", "::1"):
+                                    cache_init = getattr(self, "_fleet_fe80_cache", None)
+                                    if cache_init is None:
+                                        cache_init = self._fleet_fe80_cache = {}
+                                    import time as _ti
+                                    cache_init[v6] = int(_ti.time())
+                except Exception:
+                    pass
             # 1) fe80:: cached from previous lookups (survives router neighbor expiry)
             cache = getattr(self, "_fleet_fe80_cache", None)
             if cache is None:
@@ -12635,6 +12654,21 @@ class App(tk.Tk):
                     del cache[k]
             if source.startswith("fe80::") and source in cache:
                 return True
+            # 9.122 (Rakesh, 25 Dec 14:01 - root cause of self-sourced 4625 still firing even with
+            # 9.121's EUI-64 fallback): Windows privacy IPv6 addresses (RFC 4941) don't embed the MAC,
+            # and SMB between two LAN PCs goes peer-to-peer so the router's /ipv6/neighbor table never
+            # sees the source. The only reliable fix is the fleet itself reporting every IPv6 address
+            # it owns. Each agent 2.9.53+ emits its own IPv6 list in pc-*.json 'ipv6'. Match against
+            # that union here BEFORE trying the router.
+            if source.startswith("fe80::") or source.startswith("2"):
+                try:
+                    folder = EP.default_dirs((self._settings() or {}).get("endpoint_dir") or "")
+                    fleet_v6 = EP.fleet_ipv6_set(folder, hours=48)
+                    if source in fleet_v6:
+                        cache[source] = now
+                        return True
+                except Exception:
+                    pass
             # fe80:: IPv6: ask the router for the MAC, then match against fleet inventory
             if source.startswith("fe80::") and hasattr(self, "router"):
                 try:
@@ -12668,6 +12702,13 @@ class App(tk.Tk):
                                     return True
                 except Exception:
                     pass
+            # 9.122: immediate-relief user allowlist for fe80:: sources that are KNOWN self-sourced.
+            # Rakesh can tag one fe80:: as 'this is my IT PC' and it is downgraded forever without
+            # waiting for every PC to upgrade to agent 2.9.53. Persisted in settings so it survives
+            # restarts. The 4625 panel will get a one-click "This is my own PC - mute forever" button.
+            allowlist = set(self._settings().get("fleet_fe80_allowlist", []) or [])
+            if source in allowlist:
+                return True
             # IPv4 source: match against fleet IPs
             if source.replace(".", "").isdigit():
                 for d in (self.devices or []):
@@ -15474,12 +15515,30 @@ class App(tk.Tk):
         a = args if isinstance(args, dict) else {}
         token = a.pop("_auth", "")
         ip = a.pop("_ip", "")
+        google = a.pop("_google", "")
         actor = None
         # "pro_login" is the owner proving himself with the activation secret - it is checked against that
         # secret on this PC, so it must NOT also need a user sign-in (it answered "please sign in" once Pro
         # accounts existed: Rakesh, 30 Nov - "asking for sign-in for activating Pro even after signed in").
         if name != "pro_login" and core.IS_PRO and getattr(self, "accounts", None) and self.accounts.has_users():
             ok, s = self.accounts.may(token, name)
+            # 9.122 (Rakesh, 25 Dec 13:57): if local-token auth failed and the request carries a Google
+            # ID token owned by the OWNER_ALLOW list, auto-mint an admin session and retry the role
+            # check against it. This is the "one Google sign-in for the whole app" rule: Phones tab's
+            # Google identity unlocks admin on the PC side too, no separate password prompt.
+            if not ok and google:
+                try:
+                    new = self.accounts.google_owner_login(google, ip=ip, device="mobile")
+                except Exception:
+                    new = None
+                if new:
+                    # mint path returns {token, user, role}; existing-session path returns {token_key,...}.
+                    # In both cases we have an admin session for this owner - call may() again on the fresh
+                    # token when we have one, otherwise honour the existing session directly.
+                    if new.get("token"):
+                        ok, s = self.accounts.may(new["token"], name)
+                    else:
+                        ok, s = True, {"user": new["user"], "role": new["role"]}
             if not ok:
                 return {"ok": False, "message": s, "login": "sign in" in str(s)}
             actor = s
