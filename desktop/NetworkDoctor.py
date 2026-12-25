@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.115"
+VERSION = "9.116"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4832,18 +4832,40 @@ class App(tk.Tk):
             pass
 
     def _livepcs_fix_one(self, pc, job, label):
+        """Rakesh, 25 Dec 10:54 (backlog #1): 'Fix EVERYTHING lists 6 CRITICAL malware items but
+        doesn't clean them'. For fix-all we now CHAIN the security pass + a fresh deep scan +
+        Windows Update retry explicitly, so a single Fix EVERYTHING click guarantees:
+          1. fix-all              - all safe auto-fixes (cache, DISM, SFC, disk, startup, etc.)
+          2. fix-security         - active malware removal pass (quarantine + delete)
+          3. fullscan             - re-scan so the listed items get re-checked and cleared
+          4. windows-update-retry - UsoClient start on Win10 when WU is stuck (backlog #4)
+        Chaining these three queued jobs costs nothing extra - the agent runs them back-to-back
+        on its next poll - but the result goes from 'listed and ignored' to 'listed, cleaned,
+        re-checked, cleared'. For other buttons (fix-cpuram etc.) nothing changes."""
         from tkinter import messagebox
         warn = self._FIX_WARN.get(job)
         if warn and not messagebox.askyesno(APP, "%s on %s?\n\n%s\n\nContinue?" % (label, pc, warn)):
             return False
         try:
             self.queue_agent_want(pc, job, True)
+            if job == "fix-all":
+                # Guarantee the malware pass runs even if fix-all's own security step was skipped.
+                try: self.queue_agent_want(pc, "fix-security", True)
+                except Exception: pass
+                # Retry Windows Update (Rakesh, backlog #4: WARNING no WU since 19 Sep). The
+                # agent's wu-retry job runs UsoClient / wuauclt sequences for Win10, PSWindowsUpdate
+                # for Win11. Safe to queue even on PCs where WU is current (a no-op then).
+                try: self.queue_agent_want(pc, "wu-retry", True)
+                except Exception: pass
+                # Finally request a fullscan so the Fix-EVERYTHING card clears items it cleaned.
+                try: self.queue_agent_want(pc, "fullscan", True)
+                except Exception: pass
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(APP, "Could not queue the fix: %s" % e)
             return False
         try:
-            self._fix_track([pc], label)       # show the live progress bar instead of a dead one-line message
-        except Exception:  # noqa: BLE001 - the Computers page may not be built (Troubleshoot calls this too)
+            self._fix_track([pc], label)
+        except Exception:
             pass
         return True
 

@@ -22,6 +22,7 @@ No new dependencies - uses urllib (stdlib) for the HTTP call.
 import json
 import threading
 import tkinter as tk
+import nd_endpoint as EP  # local PC state fallback for list_pcs when cloud 403s
 import urllib.request
 import urllib.error
 from tkinter import ttk
@@ -313,10 +314,22 @@ class ChatPage:
             return json.dumps({"error": f"send failed: {e}"})
 
     def _tool_list_pcs(self, args):
+        # Rakesh, 25 Dec 10:57: 'HTTP 403 from cloud, agents can't be updated via chat'. The cloud
+        # requires a separate admin key the desktop doesn't carry; REPORT_KEY auth is agent-only.
+        # Fix: read PCs from the LOCAL endpoint files - the IT PC HAS all this data on its own
+        # disk. The cloud call stays as fallback for when the IT PC's own data isn't available.
+        try:
+            folder = EP.default_dirs(self.app._settings().get("endpoint_dir") or "") \
+                if hasattr(self.app, "_settings") else None
+            rows = EP.live_pcs(folder) if folder else []
+            if rows:
+                return json.dumps({"pcs": rows, "source": "local"})
+        except Exception:
+            pass
         try:
             return self._http_json(CLOUD_BASE + "/api/pc-state", headers=self._cloud_headers())
         except Exception as e:
-            return json.dumps({"error": f"pc-state fetch: {e}"})
+            return json.dumps({"error": f"cloud returned {e}; local endpoint dir also empty"})
 
     def _tool_run_pc_care(self, args):
         pc = str(args.get("pc", "")).strip()
