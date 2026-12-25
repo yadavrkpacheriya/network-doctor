@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.129"
+VERSION = "9.130"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9271,6 +9271,30 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001 - router access is best-effort; never break the loop
             return
 
+    def _ever_reported_ips(self, folder):
+        """Returns the set of LAN IPs found in any pc-*.json in the reports folder. Used by
+        _auto_deploy_permanent to skip SMB-pushing PCs that already have an agent installed -
+        those get credential-free 'update-now' via agent-want instead, so Network Doctor stops
+        generating 4625 brute-force alerts about itself (Rakesh, 25 Dec 15:54)."""
+        import glob as _glob
+        import json as _json
+        ips = set()
+        try:
+            for p in _glob.glob(os.path.join(folder, "pc-*.json")):
+                try:
+                    with open(p, "r", encoding="utf-8") as _f:
+                        d = _json.load(_f)
+                    for a in (d.get("adapters") or []):
+                        for one in str((a or {}).get("ip") or "").split(","):
+                            one = one.strip()
+                            if one.startswith(("192.168.", "10.", "172.")):
+                                ips.add(one)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return ips
+
     def _auto_deploy_permanent(self):
         """Automatically install the agent on PERMANENT office PCs/laptops (seen across 5+ days), never on guest
         devices that appear for 1-3 days (Rakesh, 27 Nov: install on all permanent PCs by itself, not manually,
@@ -9304,32 +9328,11 @@ class App(tk.Tk):
         # those PCs - which the app then flagged as a brute-force attack on itself (Rakesh, 3 Dec). Remember the
         # dead ones in settings and skip them, so the hourly retries (and the false alerts) stop at the source.
         dead = set(self._settings().get("deploy_dead_share_ips") or [])
-        # 9.128 (Rakesh, 25 Dec 15:54: "both mukesh and store are not even working on the pc then how
-        # should they type wrong password"): Network Doctor's own deploy loop was the source of those
-        # 4625s. For ANY PC that has EVER checked in with a pc-*.json (even if currently stale),
-        # NEVER SMB-redeploy with Administrator credentials - the agent is already installed, just
-        # queue 'update-now' on the agent-want channel which needs no credentials and triggers no
-        # 4625 on the target. SMB deploy is reserved for PCs that have NEVER reported (truly agentless).
-        import glob as _glob
-        ever_reported = set()
-        try:
-            for p in _glob.glob(os.path.join(folder, "pc-*.json")):
-                try:
-                    with open(p, "r", encoding="utf-8") as _f:
-                        import json as _json
-                        d = _json.load(_f)
-                        for a in (d.get("adapters") or []):
-                            for one in str((a or {}).get("ip") or "").split(","):
-                                one = one.strip()
-                                if one.startswith(("192.168.", "10.", "172.")):
-                                    ever_reported.add(one)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        # 9.128: every PC that has EVER sent a pc-*.json gets update-now (credential-free), never
+        # SMB-pushed again (that was the source of the 4625 self-alerts).
+        ever_reported = self._ever_reported_ips(folder)
         # Targets: permanent PCs that are not covered, PLUS any PC still on an old agent that cannot self-update,
-        # minus the ones whose admin share we already know is dead, minus any PC that already has the agent
-        # installed (those get 'update-now' queued, no SMB).
+        # minus the ones whose admin share we already know is dead, minus any PC that already has the agent.
         todo = [t for t in perm
                 if t["ip"] not in covered and t["ip"] not in dead and t["ip"] not in ever_reported]
         stale_only = [t for t in (DP.windows_targets(devices) or [])
@@ -9337,8 +9340,7 @@ class App(tk.Tk):
                       and t["ip"] not in ever_reported
                       and t["ip"] not in {x["ip"] for x in todo}]
         todo += stale_only
-        # Queue update-now for every stale PC that HAS reported - this is the credential-free path
-        # that was supposed to be the only one for already-agentized PCs.
+        # Queue update-now for every stale PC that HAS reported (credential-free self-update path).
         try:
             for ip in list(ever_reported & stale):
                 for d in (devices or []):
