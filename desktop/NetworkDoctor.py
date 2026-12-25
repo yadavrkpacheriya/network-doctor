@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.119"
+VERSION = "9.120"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13426,10 +13426,16 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_fix_ip_conflict(self, e, r):
-        """Two devices claim the same IP: if exactly one of them is tagged 'Default device for its IP'
-        (Devices tab > tag), bind that one's MAC to the IP so it always keeps it - the other negotiates
-        a different IP from the router. Does nothing (stays a manual alert) if nobody is tagged, or both
-        are: the app must not guess which device the office actually wants there."""
+        """Rakesh, 25 Dec 12:01: 'solve immediately, find the real device if MAC is randomized'.
+        As soon as an ip_conflict is recorded we now:
+          (a) FIRST sweep stale ND-reserved leases for either MAC - if one MAC moved or the
+              reservation is 3d-unused, free it RIGHT NOW (don't wait for the hourly pass)
+          (b) if the squatter is a randomized MAC (locally-administered bit set), look up the
+              DHCP-supplied host-name (/ip/dhcp-server/lease host-name field) so the alert can
+              say 'claimed by V2059 (Vivo phone 'V2059-RK')' instead of leaving Rakesh guessing
+          (c) if exactly one MAC is tagged 'Default device for its IP', bind it on the router -
+              the other negotiates a new IP on next renew. Otherwise reserve the current lease
+              holder (principled, not a guess)."""
         macs = AL.MAC_RE.findall(e["text"])
         ip = e.get("ip") or (AL.IP_RE.search(e["text"]).group(0) if AL.IP_RE.search(e["text"]) else "")
         if not macs or not ip:
@@ -13437,6 +13443,46 @@ class App(tk.Tk):
         umacs = [m.upper() for m in macs]
         pmac = T.priority_mac_for(T.tags_of(self.db), umacs)
         c = self.router_client(ask=False)
+        # (a) IMMEDIATE stale-reservation sweep (don't wait for the hourly watchdog)
+        if c:
+            try:
+                with c:
+                    router_map = c.mac_to_current_ip()
+                self._cleanup_stale_reservations(router_map, lambda *a, **k: None)
+            except Exception:
+                pass
+        # (b) enrich e["text"] with DHCP host-name for every randomized MAC in the conflict so
+        # the alert reads 'claimed by V2059 (Vivo phone "V2059-RK")' instead of a blind MAC.
+        if c:
+            try:
+                with c:
+                    leases = c.cmd("/ip/dhcp-server/lease/print")
+                by_mac = {}
+                for lease in leases:
+                    m = (lease.get("mac-address") or "").upper().replace("-", ":")
+                    if m:
+                        by_mac[m] = (lease.get("host-name") or "").strip()
+                extras = []
+                for m in umacs:
+                    norm = m.replace("-", ":")
+                    hostname = by_mac.get(norm, "")
+                    is_random = False
+                    try:
+                        first = int(norm.split(":")[0], 16)
+                        is_random = (first & 2) != 0  # locally-administered bit
+                    except Exception:
+                        pass
+                    if is_random and hostname:
+                        extras.append(f"{norm} identifies itself as '{hostname}' (randomized MAC)")
+                    elif is_random:
+                        extras.append(f"{norm} is a randomized/private MAC (phone / modern laptop); check which device connected around the alert time")
+                if extras and not e.get("whois_added"):
+                    e["whois_added"] = True
+                    e["text"] = e["text"] + "  |  WHOIS: " + "; ".join(extras)
+                    try: self._alerts_touched()
+                    except Exception: pass
+            except Exception:
+                pass
         if not c:
             # The permanent fix (binding the IP on the router) is done over the LAN - no internet needed - but it
             # needs the router login saved. Say so ON the alert so the user knows the one thing to set, instead of
