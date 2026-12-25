@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.109"
+VERSION = "9.110"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4180,6 +4180,11 @@ class App(tk.Tk):
         # known MAC, then queues an update so when they wake they pull 2.9.52 at once.
         ttk.Button(bar, text="Wake stale PCs (WoL) + queue update",
                    command=self._wake_stale_and_update).pack(side="left", padx=6)
+        # Rakesh, 25 Dec 09:19 quality pass: 'stale and non-responsive agents are worst'. Promote
+        # the one-line installer right here, next to the stale list - the actual fix for PCs that
+        # WoL can't wake (laptops at home, powered off, no WoL support on the NIC).
+        ttk.Button(bar, text="Install line for stuck PCs",
+                   command=self._stale_fix_command).pack(side="left", padx=6)
         ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
         fill()

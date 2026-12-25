@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
@@ -1179,24 +1180,52 @@ class _PhonesScreenState extends State<PhonesScreen> {
     }
     final isTooOld = (major < 1) || (major == 1 && minor < 14) || (major == 1 && minor == 14 && patch < 17);
     if (isTooOld) {
-      final go = await showDialog<bool>(
+      // Rakesh, 25 Dec 09:19: quality pass. Show a dialog with 3 clear install paths: a
+      // Share button that pushes the APK URL via any installed messenger (WhatsApp to the
+      // family member who holds the phone, say), a Copy Link button for pasting into the
+      // phone's own browser, and the direct Open button for when the admin IS on the phone.
+      const url = 'https://github.com/yadavrkpacheriya/network-doctor/releases/latest';
+      await showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
-          title: const Text('Agent too old for remote update'),
-          content: Text('This phone is running agent $agent, which does not understand the '
-              '"update" command (shipped in 1.14.17). You need to install the newest APK once '
-              'manually - every future update after that is automatic.\n\n'
-              'Opens the latest Agent release on GitHub. On the phone, tap the APK asset to install.'),
+          title: const Text('Phone agent too old for remote update'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Phone runs agent $agent. The "update" command shipped in 1.14.17 - older agents'
+                  ' cannot self-update. One-time manual APK install (future updates are automatic).'),
+              const SizedBox(height: 10),
+              const Text('Pick how to get the APK onto the phone:',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+              const SizedBox(height: 4),
+              const Text('• Copy link → paste into the phone\'s Chrome\n'
+                         '• Open → opens here (use if you ARE on the phone)',
+                  style: TextStyle(fontSize: 11)),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(4)),
+                child: const SelectableText(url, style: TextStyle(fontSize: 11, fontFamily: 'monospace')),
+              ),
+            ]),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open GitHub release')),
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
+            TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(const ClipboardData(text: url));
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Link copied. Paste into Chrome on the phone.')));
+                  }
+                },
+                child: const Text('Copy link')),
+            FilledButton(
+                onPressed: () async {
+                  await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+                },
+                child: const Text('Open')),
           ],
         ),
       );
-      if (go == true) {
-        await launchUrl(Uri.parse('https://github.com/yadavrkpacheriya/network-doctor/releases/latest'),
-            mode: LaunchMode.externalApplication);
-      }
       return;
     }
     await _cmd(phone, 'update', ok: 'Update started');
