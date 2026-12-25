@@ -52,11 +52,43 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _loadKey();
+    _loadHistory();
   }
 
   Future<void> _loadKey() async {
     final p = await SharedPreferences.getInstance();
     setState(() => _apiKey = p.getString('nd_claude_key') ?? '');
+  }
+
+  /// Rakesh, 25 Dec 12:15: 'chat history is still missing'. Persist the last 200 messages to
+  /// SharedPreferences so reopening the app re-opens the same conversation. The old comment
+  /// said we skip persistence to avoid bloat - 200 short messages is well under 100 KB.
+  Future<void> _loadHistory() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('nd_chat_history') ?? '';
+      if (raw.isEmpty) return;
+      final list = jsonDecode(raw) as List;
+      setState(() {
+        for (final e in list) {
+          final m = Map<String, dynamic>.from(e as Map);
+          _msgs.add(_Msg(m['role'] as String, m['text'] as String));
+          // The API list is kept in step so follow-up turns have context.
+          if (m['role'] == 'user' || m['role'] == 'assistant') {
+            _apiMsgs.add({'role': m['role'], 'content': m['text']});
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveHistory() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final keep = _msgs.length > 200 ? _msgs.sublist(_msgs.length - 200) : _msgs;
+      await p.setString('nd_chat_history',
+          jsonEncode([for (final m in keep) {'role': m.role, 'text': m.text}]));
+    } catch (_) {}
   }
 
   Future<void> _saveKey(String k) async {
@@ -455,6 +487,7 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     } finally {
       setState(() => _sending = false);
+      await _saveHistory();  // persist after every send/response so reopening resumes the chat
     }
   }
 

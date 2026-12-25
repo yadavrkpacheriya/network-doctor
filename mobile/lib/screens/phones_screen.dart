@@ -914,18 +914,15 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // served from a CDN that does not throttle. Then Esri's Reference overlay layered
                 // on top keeps the Hindi/English place labels so Ramsar / Sahad Rd / Shiv Mandir
                 // are still readable on top of the satellite view.
+                // Rakesh, 25 Dec 12:15: 'satellite view is not in HD'. Esri World Imagery is low
+                // res in rural Rajasthan. Google Maps satellite tiles (lyrs=s,h = satellite +
+                // hybrid labels) are HD worldwide, no API key required for light use. Two subdomain
+                // mirrors for parallel fetches.
                 TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                  urlTemplate: 'https://mt{s}.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+                  subdomains: const ['0', '1', '2', '3'],
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
-                  maxZoom: 19,
-                  tileProvider: NetworkTileProvider(),
-                  errorTileCallback: (tile, error, stackTrace) {},
-                ),
-                // Labels overlay (transparent): village/road/landmark names on top of the imagery.
-                TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-                  userAgentPackageName: 'com.pacheriya.networkdoctor',
-                  maxZoom: 19,
+                  maxZoom: 20,
                   tileProvider: NetworkTileProvider(),
                   errorTileCallback: (tile, error, stackTrace) {},
                 ),
