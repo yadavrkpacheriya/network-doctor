@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.123"
+VERSION = "9.124"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1004,6 +1004,11 @@ class App(tk.Tk):
         # watchdog: every 10 min scan the live-pcs list; any PC stale > 1h BUT pingable gets an
         # auto SMB re-push + schtasks /Run - no user action, no admin click.
         threading.Thread(target=self._agent_revival_loop, daemon=True).start()
+        # 9.123 (Rakesh, 25 Dec 14:36: 'my own pc shows stale for 2 days while I am working on it'):
+        # the admin PC can't wait 10 min for the periodic revival pass - the GUI being open means
+        # the admin wants their own PC's agent ALIVE now. Kick off a one-shot self-heal at startup
+        # that short-circuits to just the local schtasks /Run (see _heal_own_agent_once).
+        threading.Thread(target=self._heal_own_agent_once, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -5234,6 +5239,63 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def _heal_own_agent_once(self):
+        """9.123 (Rakesh, 25 Dec 14:36): the admin PC should never show stale while its own GUI is
+        running. One-shot self-heal fired at app startup, ~30s after the GUI is up. Local-only path:
+        just /Run the scheduled task; if that fails, re-create it with the current bundled agent.
+        Silent on success (shows up in Diagnose > Watchdog log for audit)."""
+        import time as _tt, socket as _sk, subprocess, pathlib
+        _tt.sleep(30)  # let the GUI settle + let the usual scan read the own-PC state first
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        from datetime import datetime
+        def logrow(pc, result, detail):
+            self.watchdog_log.insert(0, {"at": datetime.now().strftime("%H:%M:%S"),
+                                         "pc": pc, "result": result, "detail": detail})
+            self.watchdog_log = self.watchdog_log[:200]
+        own = _sk.gethostname().upper()
+        # Only heal if the own PC is actually stale; don't disturb a healthy agent.
+        try:
+            rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+        except Exception:
+            rows = []
+        mine = next((r for r in rows if (r.get("pc") or "").upper() == own), None)
+        if mine:
+            try:
+                ls = mine.get("last_seen") or mine.get("newest") or ""
+                t = datetime.fromisoformat(ls.replace("Z", "+00:00").split("+")[0].strip())
+                age_m = (datetime.now() - t).total_seconds() / 60
+            except Exception:
+                age_m = 99999
+            if age_m <= 60:
+                return  # own PC is fresh, nothing to heal
+        task_name = "NetworkDoctor_Agent"
+        tr_cmd = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
+                  r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" -Mode background')
+        try:
+            rr = subprocess.run(["schtasks", "/Run", "/TN", task_name],
+                                capture_output=True, timeout=10, text=True)
+            if rr.returncode == 0:
+                logrow(own, "revived", "startup: local schtasks /Run")
+                return
+        except Exception:
+            pass
+        try:
+            from nd_agent import FILES as _FILES
+            payload = _FILES.get("networkdoctor-agent.ps1", "")
+            if payload:
+                dst = pathlib.Path(r"C:\ProgramData\NetworkDoctor\agent")
+                dst.mkdir(parents=True, exist_ok=True)
+                (dst / "networkdoctor-agent.ps1").write_text(payload, encoding="utf-8")
+            subprocess.run(["schtasks", "/Create", "/SC", "MINUTE", "/MO", "1",
+                            "/TN", task_name, "/TR", tr_cmd, "/F", "/RU", "SYSTEM"],
+                           capture_output=True, timeout=15, check=True)
+            subprocess.run(["schtasks", "/Run", "/TN", task_name], capture_output=True, timeout=10)
+            logrow(own, "revived", "startup: re-created NetworkDoctor_Agent task")
+        except Exception as e:
+            logrow(own, "failed",
+                   f"startup self-heal needs admin rights ({type(e).__name__}). "
+                   "Right-click NetworkDoctor.exe > Run as administrator once.")
+
     def _auto_reserve_stable_ips(self, router_map, logrow):
         """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
         'how to solve this type of issue permanently'. Prevent future conflicts by locking down
@@ -5552,6 +5614,64 @@ class App(tk.Tk):
                     except Exception:
                         return 99999
                 stale = [r for r in rows if age_min(r) > 60 and (r.get("pc") or "").strip()]
+
+                # 9.123 (Rakesh, 25 Dec 14:36: "my own pc which we are working on is showing stale
+                # for 2 days then how i am say that you are working and fixing apps and agents"):
+                # the admin PC (the one running NetworkDoctor.exe RIGHT NOW) should NEVER show
+                # stale - the GUI running means the machine is on, admin rights are available, and
+                # we can start/create the scheduled task locally with no network hop, no SMB, no
+                # credentials. Special-case own-PC before the generic revival path.
+                try:
+                    import socket as _sk
+                    own_name = _sk.gethostname().upper()
+                    own_stale = [r for r in stale if (r.get("pc") or "").upper() == own_name]
+                    if own_stale:
+                        task_name = "NetworkDoctor_Agent"
+                        tr_cmd = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
+                                  r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" '
+                                  r'-Mode background')
+                        # 1) try to just RUN the existing task - cheapest, works if the task exists but
+                        # hasn't fired recently (scheduler quirk, PC was sleeping, etc.)
+                        ran_ok = False
+                        try:
+                            rr = subprocess.run(["schtasks", "/Run", "/TN", task_name],
+                                                capture_output=True, timeout=10, text=True)
+                            ran_ok = (rr.returncode == 0)
+                            if ran_ok:
+                                logrow(own_name, "revived", "local schtasks /Run (admin PC self-heal)")
+                        except Exception:
+                            pass
+                        # 2) if that failed, (re-)create the task with the current agent payload and run it
+                        if not ran_ok:
+                            try:
+                                from nd_agent import FILES as _FILES
+                                payload_local = _FILES.get("networkdoctor-agent.ps1", "")
+                                if payload_local:
+                                    dst_dir = pathlib.Path(r"C:\ProgramData\NetworkDoctor\agent")
+                                    dst_dir.mkdir(parents=True, exist_ok=True)
+                                    (dst_dir / "networkdoctor-agent.ps1").write_text(
+                                        payload_local, encoding="utf-8")
+                            except Exception as e:
+                                logrow(own_name, "failed", f"could not write own agent script: {type(e).__name__}")
+                            try:
+                                subprocess.run(
+                                    ["schtasks", "/Create", "/SC", "MINUTE", "/MO", "1",
+                                     "/TN", task_name, "/TR", tr_cmd, "/F", "/RU", "SYSTEM"],
+                                    capture_output=True, timeout=15, check=True)
+                                subprocess.run(["schtasks", "/Run", "/TN", task_name],
+                                               capture_output=True, timeout=10)
+                                logrow(own_name, "revived", "re-created NetworkDoctor_Agent task locally")
+                                ran_ok = True
+                            except Exception as e:
+                                logrow(own_name, "failed",
+                                       f"could not create local task: {type(e).__name__}. "
+                                       "Run NetworkDoctor.exe as Administrator once to re-enable.")
+                        # drop the own-PC entry from the generic revival list so SMB-to-self isn't tried
+                        if ran_ok:
+                            stale = [r for r in stale if (r.get("pc") or "").upper() != own_name]
+                except Exception:
+                    pass
+
                 if not stale:
                     continue
                 try:
