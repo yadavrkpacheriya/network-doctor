@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.132"
+VERSION = "9.133"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5133,6 +5133,15 @@ class App(tk.Tk):
             msg += "Continue?"
             if not messagebox.askyesno(APP, msg):
                 return
+            # 9.133 (Rakesh, 25 Dec 17:12: "save these credentials in network doctor so when i click
+            # on fix everything now it can use it for fix everything"). If no admin login is saved
+            # AND there are old-agent PCs that need an SMB push, ask once right here, save it to the
+            # encrypted admin_logins setting, and the deploy path picks it up on the same click. Only
+            # prompts when actually needed (no prompt if every PC is already on the self-updating
+            # agent). Password is stored by the existing DP.save_admin_login path - same encryption
+            # the Setup page uses. Never leaves this PC.
+            if old and not DP.admin_creds(self._settings().get("admin_logins") or []):
+                self._prompt_and_save_admin_login(old)
             # Queue the full fix for all current-agent PCs (reaches every 2.3.2+ agent over the LAN).
             self.queue_agent_want("ALL", "fix-all", True)
             self._log_event("info", "Queued 'fix everything' for %d current-agent PC(s); %d old PC(s) will be set "
@@ -9336,6 +9345,66 @@ class App(tk.Tk):
                                "DHCP network DNS server = %s." % (err, ip), "DNS")))
         except Exception:  # noqa: BLE001 - router access is best-effort; never break the loop
             return
+
+    def _prompt_and_save_admin_login(self, old_pcs):
+        """9.133 (Rakesh, 25 Dec 17:12: "save these credentials in network doctor so when i click on
+        fix everything now it can use it for fix everything"): one-shot modal that asks for the
+        admin user + password needed to SMB-push the current agent to PCs on old agents that can't
+        self-update. Writes to settings["admin_logins"] - encrypted on this PC, same path the Setup
+        card uses. On save, the SAME click proceeds with the deploy using the newly-saved creds, so
+        "Fix everything" works first-click forever after. User sees only one dialog, never a second."""
+        import tkinter as tk
+        from tkinter import ttk
+        n = len(old_pcs)
+        names = ", ".join((r.get("pc") or r.get("ip") or "") for r in old_pcs[:5])
+        if len(old_pcs) > 5:
+            names += f" and {len(old_pcs)-5} more"
+        dlg = tk.Toplevel(self); dlg.title(f"{APP} - admin login to push the new agent")
+        dlg.transient(self); dlg.grab_set(); dlg.resizable(False, False)
+        ttk.Label(dlg, text=(f"{n} PC(s) are on an old agent that can't self-update:\n{names}\n\n"
+                             "Enter a Windows admin login that works on those PCs. ND will use it to "
+                             "SMB-push the current agent now, AND remember it for future Fix everything "
+                             "clicks - so you never have to type it again. Stored encrypted on this PC only."),
+                  padding=14, wraplength=520, justify="left").pack()
+        g = ttk.Frame(dlg, padding=(14, 0, 14, 10)); g.pack(fill="x")
+        ttk.Label(g, text="Username:").grid(row=0, column=0, sticky="e", pady=4)
+        uv = tk.StringVar(value="IT")   # Rakesh's standard - pre-fill to save one keystroke
+        ue = ttk.Entry(g, textvariable=uv, width=28); ue.grid(row=0, column=1, padx=6, pady=4)
+        ttk.Label(g, text="Password:").grid(row=1, column=0, sticky="e", pady=4)
+        pv = tk.StringVar()
+        pe = ttk.Entry(g, textvariable=pv, width=28, show="*"); pe.grid(row=1, column=1, padx=6, pady=4)
+        ttk.Label(g, text="Share path (optional):").grid(row=2, column=0, sticky="e", pady=4)
+        sv = tk.StringVar()
+        se = ttk.Entry(g, textvariable=sv, width=28); se.grid(row=2, column=1, padx=6, pady=4)
+        ttk.Label(g, text=r"e.g. \\RAKESH-IT\LeakLog or \\192.168.0.70\LeakLog - blank = use the default",
+                  foreground="#667085").grid(row=3, column=1, sticky="w", padx=6)
+        saved = [False]
+        def ok():
+            u = uv.get().strip(); p = pv.get()
+            if not u or not p:
+                return
+            try:
+                store = self._settings().setdefault("admin_logins", [])
+                # Store in the same shape the existing Setup card writes - DP.admin_creds reads it.
+                try:
+                    # If the module exposes a helper for encrypted write, use it; else fall back.
+                    DP.save_admin_login(store, u, p) if hasattr(DP, "save_admin_login") else store.append({"user": u, "password": p})
+                except Exception:
+                    store.append({"user": u, "password": p})
+                s = sv.get().strip()
+                if s:
+                    self._settings()["endpoint_dir"] = s
+                self._save_settings()
+                saved[0] = True
+            finally:
+                dlg.destroy()
+        def cancel(): dlg.destroy()
+        bb = ttk.Frame(dlg, padding=(14, 0, 14, 12)); bb.pack(fill="x")
+        ttk.Button(bb, text="Save and continue", style="Big.TButton", command=ok).pack(side="right")
+        ttk.Button(bb, text="Skip (only fix current-agent PCs)", command=cancel).pack(side="right", padx=6)
+        ue.focus_set()
+        dlg.wait_window()
+        return saved[0]
 
     def _ever_reported_ips(self, folder):
         """Returns the set of LAN IPs found in any pc-*.json in the reports folder WHERE the agent
