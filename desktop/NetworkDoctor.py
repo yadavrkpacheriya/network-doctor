@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.127"
+VERSION = "9.128"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9304,13 +9304,50 @@ class App(tk.Tk):
         # those PCs - which the app then flagged as a brute-force attack on itself (Rakesh, 3 Dec). Remember the
         # dead ones in settings and skip them, so the hourly retries (and the false alerts) stop at the source.
         dead = set(self._settings().get("deploy_dead_share_ips") or [])
+        # 9.128 (Rakesh, 25 Dec 15:54: "both mukesh and store are not even working on the pc then how
+        # should they type wrong password"): Network Doctor's own deploy loop was the source of those
+        # 4625s. For ANY PC that has EVER checked in with a pc-*.json (even if currently stale),
+        # NEVER SMB-redeploy with Administrator credentials - the agent is already installed, just
+        # queue 'update-now' on the agent-want channel which needs no credentials and triggers no
+        # 4625 on the target. SMB deploy is reserved for PCs that have NEVER reported (truly agentless).
+        import glob as _glob
+        ever_reported = set()
+        try:
+            for p in _glob.glob(os.path.join(folder, "pc-*.json")):
+                try:
+                    with open(p, "r", encoding="utf-8") as _f:
+                        import json as _json
+                        d = _json.load(_f)
+                        for a in (d.get("adapters") or []):
+                            for one in str((a or {}).get("ip") or "").split(","):
+                                one = one.strip()
+                                if one.startswith(("192.168.", "10.", "172.")):
+                                    ever_reported.add(one)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         # Targets: permanent PCs that are not covered, PLUS any PC still on an old agent that cannot self-update,
-        # minus the ones whose admin share we already know is dead.
-        todo = [t for t in perm if t["ip"] not in covered and t["ip"] not in dead]
+        # minus the ones whose admin share we already know is dead, minus any PC that already has the agent
+        # installed (those get 'update-now' queued, no SMB).
+        todo = [t for t in perm
+                if t["ip"] not in covered and t["ip"] not in dead and t["ip"] not in ever_reported]
         stale_only = [t for t in (DP.windows_targets(devices) or [])
                       if t["ip"] in stale and t["ip"] not in dead
+                      and t["ip"] not in ever_reported
                       and t["ip"] not in {x["ip"] for x in todo}]
         todo += stale_only
+        # Queue update-now for every stale PC that HAS reported - this is the credential-free path
+        # that was supposed to be the only one for already-agentized PCs.
+        try:
+            for ip in list(ever_reported & stale):
+                for d in (devices or []):
+                    if (d.get("ip") or "") == ip and (d.get("name") or "").strip():
+                        try: self.queue_agent_want(d["name"], "update-now", True)
+                        except Exception: pass
+                        break
+        except Exception:
+            pass
         if not todo:
             return
         central = self._settings().get("endpoint_dir") or ""
@@ -13533,6 +13570,27 @@ class App(tk.Tk):
                 if self._is_self_sourced_4625(text):
                     sev = "info"
                     text = "[ND fleet source - likely own PC's SMB probe] " + text
+                else:
+                    # 9.128 (Rakesh, 25 Dec 15:54: "mukesh and store are not even working on the pc,
+                    # how should they type wrong password"): a human types 1-3 wrong passwords, not
+                    # 22 in a minute. When the failure COUNT is high AND the source is a LAN address
+                    # (not an internet attacker), it is almost always a script / service / cached
+                    # credential probe, not a human. Downgrade to info with explanation - a REAL
+                    # internet brute-force (hundreds from a public IP) still fires P1/P2.
+                    try:
+                        m = self._BF_RE.match(str(text or ""))
+                        if m:
+                            count = int(m.group(1))
+                            source = m.group(4).strip().lower()
+                            is_lan = (source.startswith(("fe80::", "192.168.", "10.", "172."))
+                                      or source.endswith(".local"))
+                            if count >= 5 and is_lan:
+                                sev = "info"
+                                text = ("[High-count LAN probe - likely a script/service/cached-credential "
+                                        "probe, not someone typing. Nothing to do if no real human is at "
+                                        "the target PC] ") + text
+                    except Exception:
+                        pass
             except Exception:
                 pass
             e = self.alert_log.add(sev, text, source, self.lip, self.gw)
