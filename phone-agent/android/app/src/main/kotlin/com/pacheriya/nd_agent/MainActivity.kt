@@ -318,14 +318,20 @@ class MainActivity : FlutterActivity() {
                 if (nsm != null) {
                     try {
                         val uid = pm.getApplicationInfo(s.packageName, 0).uid
-                        // Wi-Fi bucket: subscriberId MUST be null for TYPE_WIFI on API 23+.
+                        // queryDetailsForUid returns a NetworkStats cursor to iterate.
+                        // Wi-Fi bucket needs subscriberId=null; mobile may need READ_PHONE_STATE.
                         for (type in intArrayOf(
                             android.net.ConnectivityManager.TYPE_WIFI,
                             android.net.ConnectivityManager.TYPE_MOBILE)) {
                             try {
-                                val bucket = nsm.querySummaryForUid(type, null, start, end, uid)
-                                rx += bucket.rxBytes
-                                tx += bucket.txBytes
+                                val cursor = nsm.queryDetailsForUid(type, null, start, end, uid)
+                                val bucket = android.app.usage.NetworkStats.Bucket()
+                                while (cursor.hasNextBucket()) {
+                                    cursor.getNextBucket(bucket)
+                                    rx += bucket.rxBytes
+                                    tx += bucket.txBytes
+                                }
+                                cursor.close()
                             } catch (e: Exception) { /* no subscriber-id perm for mobile is normal */ }
                         }
                     } catch (e: Exception) { /* package not installed, UID unknown - leave 0 */ }
