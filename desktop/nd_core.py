@@ -1048,7 +1048,13 @@ def _has(t, words):
 
 PHONE_NAMES = (r"(android|iphone|ipad|galaxy|redmi|oppo|vivo|realme|oneplus|poco|pixel|moto[ -g]|motorola|nokia|"
                r"infinix|tecno|itel|iqoo|nord|xiaomi|samsung|\bsm-[a-z]\d|huawei|honor|narzo|lava|nothing-phone|"
-               r"\bmi-|\bmi \d|apple-watch|watch)")
+               r"\bmi-|\bmi \d|apple-watch|watch|"
+               # Phone-model number prefixes (Rakesh, 25 Dec 13:49: V2059 was a Vivo phone shown in
+               # the CCTV camera list because its MAC is randomized and the fresh name 'V2059' did
+               # not match any of the keywords above - 'vivo' doesn't appear in the model code).
+               # Vivo: V2xxx-V2xxx (V2050=Y21, V2059=Y53s, V2203=X80, ...). Oppo: CPHxxxx.
+               # OnePlus: BExxxx. Realme: RMXxxxx. Samsung: SM-xxxx (already above).
+               r"\bv2\d{3}\b|\bv3\d{3}\b|\bcph\d{4}\b|\bbe\d{4}\b|\brmx\d{4}\b|\bv1\d{3}\b)")
 
 
 # device kinds whose locally-administered MAC is FIXED (not privacy-random) - so a camera/recorder/printer/switch
@@ -2094,8 +2100,16 @@ def build_devices(raw, oui, db):
         # that was Unknown/blank, recover it from the name (POCO/vivo/realme... are obviously phones) so a known
         # phone never sits in the Unknown pile just because it's asleep right now (Rakesh, 9 Dec).
         off_cat = prev_cat if prev_cat and prev_cat not in (CAT_UNK, CAT_OFF) else ""
+        # 9.121 (Rakesh, 25 Dec 13:49: 'why is V2059 phone in camera list for .31 IP'): a stuck
+        # prev_cat can keep a randomized-MAC phone pinned to Camera when its NAME clearly identifies
+        # it as a phone (V2059 = Vivo Y53s, CPH2xxx = Oppo, SM-xxxx = Samsung...). When the current
+        # name matches the phone-name regex AND the MAC is randomized (phones randomize; cameras do
+        # not), override the sticky category - the device is a phone, not a camera.
+        nml = (name or "").lower()
+        if off_cat and off_cat != CAT_PHONE and is_random_mac(mac) and nml and re.search(PHONE_NAMES, nml):
+            off_cat = CAT_PHONE
+            notes.insert(0, "re-classified: phone name on a randomized MAC")
         if not off_cat:
-            nml = (name or "").lower()
             if re.search(PHONE_NAMES, nml) or (is_random_mac(mac) and nml):
                 off_cat = CAT_PHONE
         off_cat = off_cat or CAT_OFF

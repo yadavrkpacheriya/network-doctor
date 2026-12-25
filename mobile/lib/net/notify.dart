@@ -59,13 +59,14 @@ Future<void> _ensureInited() async {
 }
 
 /// Save a shown notification to the on-phone history so the app can list past alerts (Rakesh, 10 Dec: couldn't
-/// see notification history). Keeps the last 200, newest first.
+/// see notification history). Keeps the last 1000, newest first (9.121 / 1.132.0: 200 was one week of a busy
+/// network - Rakesh's 24 Dec report alone had 176 problems, so the cap grew 5x so a month of history survives).
 Future<void> _saveToHistory(String title, String body, int ts) async {
   try {
     final p = await SharedPreferences.getInstance();
     final list = p.getStringList(_historyKey) ?? <String>[];
     list.insert(0, jsonEncode({'title': title, 'body': body, 'ts': ts}));
-    if (list.length > 200) list.removeRange(200, list.length);
+    if (list.length > 1000) list.removeRange(1000, list.length);
     await p.setStringList(_historyKey, list);
   } catch (_) {}
 }
@@ -164,7 +165,44 @@ class NotifyService {
     try {
       final p = await SharedPreferences.getInstance();
       await p.remove(_historyKey);
+      await p.remove('nd_notif_read_ts');
     } catch (_) {}
+  }
+
+  /// 9.121 (Rakesh, 25 Dec 12:27: "you can use notification history more better for mobile agent"):
+  /// one 'read watermark' timestamp - anything with ts <= this is read. Simpler and smaller than
+  /// a per-item set (no growth, survives reinstalls if cloud-backed).
+  static Future<int> readWatermark() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      return p.getInt('nd_notif_read_ts') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> markAllRead() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setInt('nd_notif_read_ts', DateTime.now().millisecondsSinceEpoch);
+    } catch (_) {}
+  }
+
+  /// Unread count = how many history items have a ts greater than the read watermark. For the
+  /// badge on the Alerts tab and on the main nav.
+  static Future<int> unreadCount() async {
+    try {
+      final wm = await readWatermark();
+      final h = await history();
+      var n = 0;
+      for (final m in h) {
+        final ts = (m['ts'] is num) ? (m['ts'] as num).toInt() : 0;
+        if (ts > wm) n++;
+      }
+      return n;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// If the app was opened by tapping a notification (cold start or background), return its payload once.

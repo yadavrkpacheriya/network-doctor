@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.120"
+VERSION = "9.121"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5237,11 +5237,22 @@ class App(tk.Tk):
     def _auto_reserve_stable_ips(self, router_map, logrow):
         """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
         'how to solve this type of issue permanently'. Prevent future conflicts by locking down
-        the IP of every device that has been stable for 7+ days. For each such device:
+        the IP of every device that has been stable for 7+ days.
+
+        9.121 (Rakesh, 25 Dec 12:27, 12-day report pile showing .11<->.12<->.14 NVR shuffle,
+        .77<->.79<->.81 camera churn, .74 duplicate IPs every day for a week): infrastructure
+        devices (cameras / NVRs / DVRs / printers / switches / APs / biometric) do not roam -
+        they sit on the wall. Reserve them on FIRST sighting, not after 7 days. 7-day rule
+        stays for PCs and other movable devices.
+
+        For each candidate:
           - skip if the router already has a DHCP lease for its MAC
           - skip if the user tagged the MAC 'transient' (phones, guests)
+          - skip if the MAC is locally-administered (randomized - the roaming phone, not
+            the wall-mounted camera, is the one with the flipped bit)
           - else add a reserved lease: MAC -> IP with comment 'ND: auto-reserved stable'
         After this, DHCP physically cannot hand that IP to any other device."""
+        import time as _t
         try:
             c = self.router_client(ask=False)
             if not c:
@@ -5252,6 +5263,9 @@ class App(tk.Tk):
                 # Devices from the app's own 7-day stability record.
                 tagged = T.tags_of(self.db)
                 stable = []
+                # Infrastructure categories: cameras, NVRs, printers, switches, APs, biometric,
+                # etc. - anything that lives on the wall. First-sighting reserve for these.
+                INFRA_CATS = {core.CAT_NET, core.CAT_CAM, core.CAT_PRN, core.CAT_BIO}
                 for d in (self.devices or []):
                     mac = (d.get("mac") or "").upper().replace("-", ":")
                     ip = (d.get("ip") or "").strip()
@@ -5259,33 +5273,49 @@ class App(tk.Tk):
                         continue
                     if tagged.get(mac, {}).get("transient"):
                         continue
-                    # Only promote devices seen with the same (mac, ip) for 7+ days.
-                    first = d.get("first_seen_ip") or d.get("first_seen") or 0
+                    # Skip randomized MACs (locally-administered bit set in first octet).
+                    # A wall-mounted camera has a real hardware MAC; a phone with MAC
+                    # randomization does not, and we must never pin its rotating identity.
                     try:
-                        days = (int(_t.time()) - int(first)) / 86400 if first else 0
+                        first_octet = int(mac.split(":")[0], 16)
+                        if first_octet & 0x02:
+                            continue
                     except Exception:
-                        days = 0
-                    if days < 7:
-                        continue
+                        pass
+                    cat = d.get("category") or ""
+                    is_infra = cat in INFRA_CATS
+                    if is_infra:
+                        # First-sighting reserve for infrastructure. No 7-day wait.
+                        pass
+                    else:
+                        # Only promote PCs/other devices seen with the same (mac, ip) for 7+ days.
+                        first = d.get("first_seen_ip") or d.get("first_seen") or 0
+                        try:
+                            days = (int(_t.time()) - int(first)) / 86400 if first else 0
+                        except Exception:
+                            days = 0
+                        if days < 7:
+                            continue
                     if mac in existing:
                         continue  # already reserved
-                    stable.append((mac, ip, d.get("name") or mac))
-                import time as _t
+                    stable.append((mac, ip, d.get("name") or mac, is_infra))
                 added = 0
-                for mac, ip, nm in stable:
+                for mac, ip, nm, is_infra in stable:
+                    tag = "infra" if is_infra else "stable"
                     try:
                         c.cmd("/ip/dhcp-server/lease/add",
                               address=ip,
                               **{"mac-address": mac},
-                              comment=f"ND: auto-reserved stable {_t.strftime('%Y-%m-%d')} - {nm[:40]}")
+                              comment=f"ND: auto-reserved {tag} {_t.strftime('%Y-%m-%d')} - {nm[:40]}")
                         added += 1
-                        logrow(nm, "ip-reserved", f"{ip} -> {mac} (7d stable, DHCP locked)")
+                        why = "infrastructure, first sighting" if is_infra else "7d stable"
+                        logrow(nm, "ip-reserved", f"{ip} -> {mac} ({why}, DHCP locked)")
                     except Exception as e:
                         logrow(nm, "ip-reserve-failed", f"{ip} -> {mac}: {type(e).__name__}")
                 if added:
                     try:
                         self._log_event("info",
-                            f"IP conflict prevention: reserved {added} stable device(s) on the router.", "Network")
+                            f"IP conflict prevention: reserved {added} device(s) on the router.", "Network")
                     except Exception:
                         pass
         except Exception:
@@ -12580,12 +12610,31 @@ class App(tk.Tk):
         the ND fleet already owns (an agent running on it, or the admin PC itself), the attempt is
         the agent / Explorer / SMB client using a cached Windows credential against a remote PC
         that doesn't have that account - not an attacker. Return True so _record_alert can mark
-        it 'info - ND fleet source' instead of popping it as a P2 breach."""
+        it 'info - ND fleet source' instead of popping it as a P2 breach.
+
+        9.121 (Rakesh, 25 Dec 12:27): 12 days of daily reports still showed 'SERIOUS: Someone is
+        guessing a PC's password' on Dec 25 with fe80:: source, because the router's /ipv6/neighbor
+        table can be empty for a MAC that just hasn't talked IPv6 to the router recently. Cache
+        every fleet fe80:: address we've ever resolved (24h TTL) so subsequent 4625s match from
+        cache even when the router's own table is cold. Also match on 'from <PCNAME>' and
+        '<PCNAME>$' (machine-account probes) against the fleet."""
         try:
             m = self._BF_RE.match(str(text or ""))
             if not m:
                 return False
             source = m.group(4).strip().lower()
+            # 1) fe80:: cached from previous lookups (survives router neighbor expiry)
+            cache = getattr(self, "_fleet_fe80_cache", None)
+            if cache is None:
+                cache = self._fleet_fe80_cache = {}
+            import time as _t
+            now = int(_t.time())
+            # purge entries older than 24h
+            for k in list(cache):
+                if now - cache[k] > 86400:
+                    del cache[k]
+            if source.startswith("fe80::") and source in cache:
+                return True
             # fe80:: IPv6: ask the router for the MAC, then match against fleet inventory
             if source.startswith("fe80::") and hasattr(self, "router"):
                 try:
@@ -12596,15 +12645,39 @@ class App(tk.Tk):
                     mac = owner["mac"].upper()
                     for d in (self.devices or []):
                         if (d.get("mac") or "").upper() == mac:
+                            cache[source] = now
                             return True
+                # No router answer. Last-resort heuristic: fe80::<eui-64> embeds the MAC with bit-7
+                # flipped and FFFE inserted. Reverse it and match fleet inventory directly, so a cold
+                # router neighbor cache no longer lets a self-sourced 4625 escape.
+                try:
+                    tail = source.split("fe80::", 1)[1]
+                    # normalise to full 64-bit interface id
+                    parts = tail.split(":")
+                    parts = [p.zfill(4) for p in parts if p]
+                    if len(parts) == 4:
+                        hx = "".join(parts)
+                        if hx[6:10] == "fffe":
+                            b0 = int(hx[0:2], 16) ^ 0x02
+                            mac = "%02X:%02X:%02X:%02X:%02X:%02X" % (
+                                b0, int(hx[2:4], 16), int(hx[4:6], 16),
+                                int(hx[10:12], 16), int(hx[12:14], 16), int(hx[14:16], 16))
+                            for d in (self.devices or []):
+                                if (d.get("mac") or "").upper() == mac:
+                                    cache[source] = now
+                                    return True
+                except Exception:
+                    pass
             # IPv4 source: match against fleet IPs
             if source.replace(".", "").isdigit():
                 for d in (self.devices or []):
                     if (d.get("ip") or "") == source:
                         return True
-            # Short hostname: match against fleet PC names
+            # Short hostname: match against fleet PC names. Also strip Kerberos trailing '$'
+            # which marks a machine-account probe (e.g. 'RAKESH-IT$').
+            src_name = source.rstrip("$").upper()
             for d in (self.devices or []):
-                if (d.get("name") or "").upper() == source.upper():
+                if (d.get("name") or "").upper() == src_name:
                     return True
         except Exception:
             pass
@@ -13823,9 +13896,16 @@ class App(tk.Tk):
                 if (d.get("online") and d.get("mac") and d["mac"] not in saved
                         and d.get("category") in login_cats):
                     miss[d.get("category", "device")] += 1
-            for cat, n in miss.items():
-                g.append(f"{n} {cat} have no saved login yet - run the Login sweep so passwords are checked and "
-                         "the brute-force watch can tell a real failure from a never-tried device.")
+            # 9.121 (Rakesh, 25 Dec 12:27 - 12 daily reports all ended with the same "4 switches /
+            # 40 cameras no saved login" nag): the item is informational, not an issue that appeared
+            # TODAY, and it does not change day to day. Fold it into ONE line and only when the user
+            # has not explicitly dismissed it. The Login sweep page is where this is acted on, not
+            # here. Dismissal toggle lives in settings so it survives restarts.
+            if miss and not self._settings().get("mute_login_sweep_nag"):
+                parts = ", ".join(f"{n} {cat.split(' (')[0].split('/')[0].strip()}"
+                                  for cat, n in miss.items())
+                g.append(f"{parts} have no saved login yet - open Setup > Camera/NVR/DVR logins "
+                         "to add them (dismiss this once-off note in Setup if not needed).")
         except Exception:  # noqa: BLE001
             pass
         return g

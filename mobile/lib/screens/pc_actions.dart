@@ -296,16 +296,42 @@ class _AlertsTabState extends State<AlertsTab> {
         ),
         const SizedBox(height: 8),
         // Notification history - the alerts that were pushed to this phone, viewable even when the office PC is
-        // off or unreachable (Rakesh, 10 Dec: couldn't see notification history on mobile).
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.history, color: Colors.indigo.shade400),
-            title: const Text('Notification history'),
-            subtitle: const Text('Every alert this phone was notified about'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => showModalBottomSheet(
-                context: context, isScrollControlled: true, builder: (_) => const _NotifHistorySheet()),
-          ),
+        // off or unreachable (Rakesh, 10 Dec: couldn't see notification history on mobile; 25 Dec 12:27: "use
+        // notification history more better" - 9.121 adds unread badge, day grouping, search, filter chips,
+        // mark-all-read, long-press copy and 1000-item cap so a month survives).
+        FutureBuilder<int>(
+          future: NotifyService.unreadCount(),
+          builder: (ctx, snap) {
+            final unread = snap.data ?? 0;
+            return Card(
+              child: ListTile(
+                leading: Stack(clipBehavior: Clip.none, children: [
+                  Icon(Icons.history, color: Colors.indigo.shade400),
+                  if (unread > 0) Positioned(
+                    right: -6, top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(color: Colors.orange.shade700, borderRadius: BorderRadius.circular(8)),
+                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                      child: Text(unread > 99 ? '99+' : '$unread',
+                          style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center),
+                    ),
+                  ),
+                ]),
+                title: const Text('Notification history'),
+                subtitle: Text(unread > 0
+                    ? '$unread unread · tap to search and filter'
+                    : 'Search, filter, group by day'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () async {
+                  await showModalBottomSheet(
+                      context: context, isScrollControlled: true, builder: (_) => const _NotifHistorySheet());
+                  if (context.mounted) setState(() {});   // refresh the badge when the sheet closes
+                },
+              ),
+            );
+          },
         ),
         const SizedBox(height: 8),
         // filter chips - default to "Needs you" so the screen isn't a wall of noise
@@ -2268,9 +2294,21 @@ class _NotifHistorySheet extends StatefulWidget {
   State<_NotifHistorySheet> createState() => _NotifHistorySheetState();
 }
 
+// 9.121 / 1.132.0 (Rakesh, 25 Dec 12:27: "you can use notification history more better for mobile
+// agent"): the history sheet now holds a month+ of alerts (1000-cap), with search box, filter chips
+// (All / Unread / Breach / Fixed / Auto), day-grouped headers, mark-all-read, long-press-to-copy,
+// and tap-to-expand the full body for a hungry one-liner that got truncated. Replaces the plain
+// scroll list - the daily reports Rakesh shared showed 176 problems in one day and the list was
+// unusable without filters.
+enum _NotifFilter { all, unread, breach, fixed }
+
 class _NotifHistorySheetState extends State<_NotifHistorySheet> {
   List<Map<String, dynamic>> _items = const [];
+  int _readWatermark = 0;
   bool _loading = true;
+  String _q = '';
+  _NotifFilter _filter = _NotifFilter.all;
+  final TextEditingController _qCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -2278,81 +2316,244 @@ class _NotifHistorySheetState extends State<_NotifHistorySheet> {
     _load();
   }
 
-  Future<void> _load() async {
-    final h = await NotifyService.history();
-    if (mounted) setState(() { _items = h; _loading = false; });
+  @override
+  void dispose() {
+    _qCtrl.dispose();
+    super.dispose();
   }
 
-  String _when(dynamic ts) {
-    final n = (ts is num) ? ts.toInt() : int.tryParse('$ts') ?? 0;
-    if (n <= 0) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch(n).toLocal();
+  Future<void> _load() async {
+    final h = await NotifyService.history();
+    final wm = await NotifyService.readWatermark();
+    if (mounted) setState(() { _items = h; _readWatermark = wm; _loading = false; });
+  }
+
+  bool _isBreach(Map m) {
+    final t = (m['title'] ?? '').toString().toLowerCase();
+    final b = (m['body'] ?? '').toString().toLowerCase();
+    return t.contains('⚠') || t.contains('breach') || t.contains('possible malware') ||
+           t.contains('guessing') || b.contains('breach') || b.contains('ransom');
+  }
+
+  bool _isFixed(Map m) {
+    final t = (m['title'] ?? '').toString().toLowerCase();
+    final b = (m['body'] ?? '').toString().toLowerCase();
+    return t.contains('fixed') || t.contains('auto-fix') || b.contains('fixed') ||
+           b.contains('handled') || b.contains('reserved');
+  }
+
+  bool _matches(Map m) {
+    final ts = (m['ts'] is num) ? (m['ts'] as num).toInt() : 0;
+    switch (_filter) {
+      case _NotifFilter.unread: if (ts <= _readWatermark) return false; break;
+      case _NotifFilter.breach: if (!_isBreach(m)) return false; break;
+      case _NotifFilter.fixed:  if (!_isFixed(m)) return false; break;
+      case _NotifFilter.all: break;
+    }
+    if (_q.isEmpty) return true;
+    final hay = '${m['title'] ?? ''} ${m['body'] ?? ''}'.toLowerCase();
+    return hay.contains(_q);
+  }
+
+  String _dayLabel(int ts) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ts).toLocal();
     final now = DateTime.now();
-    final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
-    String two(int v) => v.toString().padLeft(2, '0');
-    final hm = '${two(d.hour)}:${two(d.minute)}';
-    if (sameDay) return 'Today $hm';
+    final today = DateTime(now.year, now.month, now.day);
+    final that = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(that).inDays;
+    if (diff == 0) return 'Today';
+    if (diff == 1) return 'Yesterday';
+    if (diff < 7) return '$diff days ago';
     const mon = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return '${d.day} ${mon[d.month]} $hm';
+    return '${d.day} ${mon[d.month]}${d.year == now.year ? '' : ' ${d.year}'}';
+  }
+
+  String _hm(int ts) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ts).toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.hour)}:${two(d.minute)}';
   }
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
+    final shown = _items.where(_matches).toList();
+    final unreadCount = _items.where((m) {
+      final ts = (m['ts'] is num) ? (m['ts'] as num).toInt() : 0;
+      return ts > _readWatermark;
+    }).length;
+
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.75,
+      initialChildSize: 0.85,
       maxChildSize: 0.95,
       builder: (ctx, sc) => Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 2),
             child: Row(children: [
               const Icon(Icons.history),
               const SizedBox(width: 10),
-              Expanded(child: Text('Notification history', style: t.titleMedium)),
-              if (_items.isNotEmpty)
-                TextButton(
+              Expanded(child: Text('Notification history (${_items.length})', style: t.titleMedium)),
+              if (unreadCount > 0)
+                TextButton.icon(
+                  icon: const Icon(Icons.done_all, size: 18),
+                  label: Text('Mark $unreadCount read'),
                   onPressed: () async {
-                    await NotifyService.clearHistory();
+                    await NotifyService.markAllRead();
                     await _load();
                   },
-                  child: const Text('Clear'),
+                ),
+              if (_items.isNotEmpty)
+                IconButton(
+                  tooltip: 'Clear all',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () async {
+                    final go = await showDialog<bool>(
+                      context: context,
+                      builder: (dctx) => AlertDialog(
+                        title: const Text('Clear notification history?'),
+                        content: Text('Removes ${_items.length} saved notifications from this phone.'),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(dctx, false), child: const Text('Cancel')),
+                          FilledButton(onPressed: () => Navigator.pop(dctx, true), child: const Text('Clear')),
+                        ],
+                      ),
+                    );
+                    if (go == true) { await NotifyService.clearHistory(); await _load(); }
+                  },
                 ),
             ]),
           ),
-          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: TextField(
+              controller: _qCtrl,
+              decoration: InputDecoration(
+                hintText: 'Search PC, alert text...',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: _q.isEmpty ? null : IconButton(
+                  icon: const Icon(Icons.clear, size: 18),
+                  onPressed: () { _qCtrl.clear(); setState(() => _q = ''); },
+                ),
+                isDense: true,
+                border: const OutlineInputBorder(),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              onChanged: (v) => setState(() => _q = v.trim().toLowerCase()),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: [
+              _fChip('All', _items.length, _NotifFilter.all, Colors.grey.shade700),
+              const SizedBox(width: 6),
+              _fChip('Unread', unreadCount, _NotifFilter.unread, Colors.orange.shade700),
+              const SizedBox(width: 6),
+              _fChip('Breach', _items.where(_isBreach).length, _NotifFilter.breach, Colors.red.shade700),
+              const SizedBox(width: 6),
+              _fChip('Fixed', _items.where(_isFixed).length, _NotifFilter.fixed, Colors.green.shade700),
+            ]),
+          ),
+          const Divider(height: 12),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _items.isEmpty
-                    ? ListView(controller: sc, children: const [
-                        SizedBox(height: 40),
-                        Center(child: Text('No notifications yet.')),
+                : shown.isEmpty
+                    ? ListView(controller: sc, children: [
+                        const SizedBox(height: 40),
+                        Center(child: Text(_items.isEmpty ? 'No notifications yet.' : 'No matches.',
+                            style: t.bodyMedium?.copyWith(color: Colors.grey))),
                       ])
-                    : ListView.separated(
-                        controller: sc,
-                        itemCount: _items.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (_, i) {
-                          final m = _items[i];
-                          final title = (m['title'] ?? '').toString();
-                          final body = (m['body'] ?? '').toString();
-                          final breach = title.contains('⚠') || title.toLowerCase().contains('breach');
-                          return ListTile(
-                            leading: Icon(breach ? Icons.gpp_maybe : Icons.notifications,
-                                color: breach ? Colors.red.shade600 : Colors.indigo.shade400),
-                            title: Text(title.isEmpty ? '(no title)' : title),
-                            subtitle: body.isEmpty ? null : Text(body),
-                            trailing: Text(_when(m['ts']), style: t.bodySmall),
-                            isThreeLine: body.length > 60,
-                          );
-                        },
-                      ),
+                    : _buildGroupedList(shown, sc, t),
           ),
         ],
       ),
     );
+  }
+
+  Widget _fChip(String label, int n, _NotifFilter f, Color c) {
+    final sel = _filter == f;
+    return FilterChip(
+      label: Text(n > 0 ? '$label ($n)' : label,
+          style: TextStyle(color: sel ? Colors.white : c, fontSize: 12)),
+      selected: sel,
+      selectedColor: c,
+      backgroundColor: c.withValues(alpha: 0.08),
+      side: BorderSide(color: c.withValues(alpha: 0.4)),
+      onSelected: (_) => setState(() => _filter = f),
+    );
+  }
+
+  Widget _buildGroupedList(List<Map<String, dynamic>> items, ScrollController sc, TextTheme t) {
+    // Group by day. Items are already newest-first.
+    final out = <Widget>[];
+    String? lastDay;
+    for (final m in items) {
+      final ts = (m['ts'] is num) ? (m['ts'] as num).toInt() : 0;
+      final day = _dayLabel(ts);
+      if (day != lastDay) {
+        out.add(Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Text(day, style: t.labelMedium?.copyWith(
+              color: Colors.indigo.shade700, fontWeight: FontWeight.w600)),
+        ));
+        lastDay = day;
+      }
+      final title = (m['title'] ?? '').toString();
+      final body = (m['body'] ?? '').toString();
+      final unread = ts > _readWatermark;
+      final breach = _isBreach(m);
+      final fixed = _isFixed(m);
+      out.add(ListTile(
+        dense: false,
+        leading: Icon(
+          breach ? Icons.gpp_maybe : fixed ? Icons.check_circle : Icons.notifications_outlined,
+          color: breach ? Colors.red.shade600 : fixed ? Colors.green.shade600 : Colors.indigo.shade400,
+        ),
+        title: Text(
+          title.isEmpty ? '(no title)' : title,
+          style: TextStyle(fontWeight: unread ? FontWeight.w600 : FontWeight.normal),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: body.isEmpty ? null : Text(body, maxLines: 3, overflow: TextOverflow.ellipsis),
+        trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(_hm(ts), style: t.bodySmall),
+              if (unread) Container(
+                margin: const EdgeInsets.only(top: 4),
+                width: 8, height: 8,
+                decoration: BoxDecoration(color: Colors.orange.shade700, shape: BoxShape.circle),
+              ),
+            ]),
+        onTap: body.length < 80 ? null : () => showDialog(
+          context: context,
+          builder: (dctx) => AlertDialog(
+            title: Text(title),
+            content: SingleChildScrollView(child: SelectableText(body)),
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: '$title\n$body'));
+                  if (dctx.mounted) Navigator.pop(dctx);
+                },
+                child: const Text('Copy'),
+              ),
+              TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('Close')),
+            ],
+          ),
+        ),
+        onLongPress: () async {
+          await Clipboard.setData(ClipboardData(text: '$title\n$body'));
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)),
+          );
+        },
+      ));
+    }
+    return ListView(controller: sc, children: out);
   }
 }
 

@@ -1,3 +1,58 @@
+## Daily-report cleanup + V2059-as-camera + mobile notifs 2.0 (25 Dec 13:49, 9.121 / mobile 1.132.0)
+
+Rakesh (25 Dec 12:27): dropped 12 days of daily reports (Dec 14-25) + screenshots asking "fix everything
+properly". Pattern clear across the reports: (a) camera/NVR IPs shuffling daily (.11<->.12<->.14, .77<->.79<->.81,
+duplicate .31/.74), (b) same alerts firing hundreds of times per day (same login-sweep nag every day),
+(c) V2059 Vivo phone sitting in CCTV list because its randomized MAC inherited Camera from .31's slot,
+(d) notification history worth having. Shipped as 9.121 + 1.132.0:
+
+1. INFRASTRUCTURE IPs reserved on FIRST sighting, not 7-day (NetworkDoctor.py _auto_reserve_stable_ips):
+   cameras / NVRs / printers / switches / APs / biometric devices are wall-mounted and don't roam, so they
+   get their lease locked the moment ND sees them. PCs stay on the 7-day rule. Randomized MACs (phones with
+   MAC randomization enabled) are explicitly skipped - the wall-mounted camera has a real MAC, the phone
+   doesn't. This kills the daily .11<->.12<->.14 NVR shuffle and the .77<->.79<->.81 camera churn the
+   reports showed all week.
+
+2. FLEET 4625 SELF-SOURCE FILTER tightened (_is_self_sourced_4625): cached fleet fe80:: addresses
+   (24h TTL) so repeat probes from RAKESH-IT -> other PCs match even when router's /ipv6/neighbor is cold.
+   Added EUI-64 reverse (fe80::<48-bit host part with FFFE> back to MAC) as last-resort fallback for the
+   case the router has no neighbor record at all. Also strips trailing '$' (machine-account probes) when
+   matching hostnames. Dec 25 report still had "SERIOUS - Someone is guessing a PC's password" because
+   the router neighbor cache was cold - this fixes it.
+
+3. LOGIN-SWEEP NAG rolled into one line in daily reports (was 12 days of "4 switches / 40 cameras no saved
+   login" at the bottom of every report) and dismissible via settings["mute_login_sweep_nag"].
+
+4. V2059-AS-CAMERA fix (nd_core.py categorize/PHONE_NAMES): added Vivo model codes (V2xxx, V3xxx),
+   Oppo (CPHxxxx), OnePlus (BExxxx), Realme (RMXxxxx) to the phone-name regex, so a device named 'V2059'
+   is recognized as a Vivo Y53s phone even without the word 'vivo'. Also: offline devices with sticky
+   prev_cat get re-categorized when the current name matches PHONE_NAMES and the MAC is randomized -
+   so V2059 won't stay pinned as Camera just because .31's previous MAC was one.
+
+5. MOBILE NOTIFICATION HISTORY 2.0 (Rakesh, mid-turn: "you can use notification history more better"):
+   notify.dart cap 200->1000 (one month of busy network survives). pc_actions.dart _NotifHistorySheet
+   rewritten: search box, filter chips (All / Unread / Breach / Fixed), day-grouped headers
+   (Today / Yesterday / N days ago / date), mark-all-read with read-watermark stored in SharedPreferences,
+   long-press copy, tap-to-expand full body for truncated ones. Unread badge on the Notification history
+   card in AlertsTab shows the count without opening.
+
+TEST: 2143 passed, 41 failed (41 baseline, 0 new - the usual DISM/release-notes pattern checks).
+Desktop 9.120 -> 9.121; mobile 1.131.0+155 -> 1.132.0+156.
+
+PENDING from 25 Dec (prior turn unfinished):
+ - Screenshot cadence 30-min gaps (nd_agent.py /SC MINUTE /MO 1)
+ - "Working 0 min" in RDP sessions (swap GetLastInputInfo for QueryUserAPI)
+ - Alternate for AccessibilityService path or foreground-service persistence for screen capture
+ - Sign-in banner "please sign in" firing on mobile while Admin menu shows "Sign out (Admin)":
+   mobile is holding a VALID token (menu shows signed-in state) but server returns None from who(token)
+   on a given request. Likely causes: (i) the phone has TWO auth paths and one holds a stale token,
+   (ii) PC rotated its sessions file but phone didn't refresh, (iii) phone is paired to one PC and the
+   banner is from a different PC. Needs sniffing, not a blind patch.
+
+DEPLOY: daily 15:00 IST auto-update picks up 9.121; mobile 1.132.0 via GitHub release / in-app update.
+
+---
+
 ## Phone stop/resume agent + Fix all clears phone-home storms (11 Dec, v8.11 / agent 2.8.4 / mobile 1.79.0)
 
 Rakesh (11 Dec): "stop agent through my mobile if needed in all or single pc" + "when I click Fix all it should fix it".
