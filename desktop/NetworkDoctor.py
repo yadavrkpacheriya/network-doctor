@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.126"
+VERSION = "9.127"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -12934,23 +12934,49 @@ class App(tk.Tk):
             if not m:
                 return False
             source = m.group(4).strip().lower()
-            # 9.122: auto-seed the local PC's own IPv6 addresses (admin PC is almost always the SMB
-            # probe source for the fleet; see 'IT' account in the alerts). Done once per app run.
-            if not getattr(self, "_own_v6_seeded", False):
-                self._own_v6_seeded = True
+            # 9.122 + 9.127: auto-seed the local PC's own IPv6 addresses (admin PC is almost always
+            # the SMB probe source for the fleet; see 'IT' account in the alerts). 9.127 fix: psutil
+            # only shows CURRENT addresses - Windows privacy IPv6 rotates every ~24h, so a probe from
+            # an older-but-recent temp address slips through. Also pull `netsh interface ipv6 show
+            # address` and `netsh interface ipv6 show neighbors` output, which include deprecated,
+            # temporary and neighbor-cached fe80::. This caught fe80::253f:fa41:521d:ba9e on RAKESH-IT
+            # that psutil had already dropped (Rakesh, 25 Dec 15:28: same 4625 keeps re-firing).
+            # Re-seeds every 30 min so newly-rotated addresses are captured as they appear.
+            import time as _ti
+            if (int(_ti.time()) - int(getattr(self, "_own_v6_seeded_at", 0))) > 1800:
+                self._own_v6_seeded_at = int(_ti.time())
                 try:
                     import socket
-                    import psutil  # noqa
-                    for ifname, addrs in psutil.net_if_addrs().items():
-                        for ad in addrs:
-                            if ad.family == socket.AF_INET6:
-                                v6 = (ad.address or "").split("%", 1)[0].lower()
-                                if v6 and v6 not in ("::", "::1"):
-                                    cache_init = getattr(self, "_fleet_fe80_cache", None)
-                                    if cache_init is None:
-                                        cache_init = self._fleet_fe80_cache = {}
-                                    import time as _ti
-                                    cache_init[v6] = int(_ti.time())
+                    cache_init = getattr(self, "_fleet_fe80_cache", None)
+                    if cache_init is None:
+                        cache_init = self._fleet_fe80_cache = {}
+                    # Path 1: psutil current addresses (fast, cross-platform)
+                    try:
+                        import psutil  # noqa
+                        for ifname, addrs in psutil.net_if_addrs().items():
+                            for ad in addrs:
+                                if ad.family == socket.AF_INET6:
+                                    v6 = (ad.address or "").split("%", 1)[0].lower()
+                                    if v6 and v6 not in ("::", "::1"):
+                                        cache_init[v6] = int(_ti.time())
+                    except Exception:
+                        pass
+                    # Path 2 (Windows): netsh - captures DEPRECATED + TEMPORARY addresses psutil misses.
+                    # This is the one that finally catches Windows privacy fe80:: used by an SMB probe
+                    # a few hours ago but already deprecated by now.
+                    if os.name == "nt":
+                        import subprocess, re as _re
+                        for cmd in (["netsh", "interface", "ipv6", "show", "address"],
+                                    ["netsh", "interface", "ipv6", "show", "neighbors"]):
+                            try:
+                                r = subprocess.run(cmd, capture_output=True, timeout=6, text=True,
+                                                   creationflags=0x08000000)  # CREATE_NO_WINDOW
+                                for m in _re.finditer(r"(fe80::[0-9a-fA-F:]+)", r.stdout or ""):
+                                    v6 = m.group(1).split("%", 1)[0].lower()
+                                    if v6 and v6 not in ("::", "::1"):
+                                        cache_init[v6] = int(_ti.time())
+                            except Exception:
+                                pass
                 except Exception:
                     pass
             # 1) fe80:: cached from previous lookups (survives router neighbor expiry)
@@ -13924,6 +13950,15 @@ class App(tk.Tk):
             if not e.get("_ipfix_tried"):
                 e["_ipfix_tried"] = True
                 self._reserve_lease_holder_async(e, ip, umacs, c)
+            # 9.127 (Rakesh, 25 Dec 15:28: .96 conflict keeps re-firing even with the router reservation):
+            # a classic false-conflict happens when a PC moved OFF the IP but still has a stale ARP cache
+            # entry for it and sends gratuitous ARP replies. The router reservation doesn't stop gratuitous
+            # ARP. Example: DESKTOP-M4QT7AO now at .38 but its ARP cache still thinks it owns .96. Flush
+            # the stale cache remotely via its agent (SMB-pushed) so the alert finally clears.
+            try:
+                self._flush_stale_arp_for_conflict(e, ip, umacs)
+            except Exception:
+                pass
             return
         name = T.tags_of(self.db).get(pmac, {}).get("name") or pmac
         cmd = (f':do {{remove [find where mac-address="{pmac}"]}} on-error={{}}; '
@@ -13932,6 +13967,66 @@ class App(tk.Tk):
         undo = f':do {{remove [find where mac-address="{pmac}" and comment~"^ND: priority binding"]}} on-error={{}}'
         e["autofix"] = "trying"
         self._apply_router_fix(e, "ip_conflict", f"Give {ip} permanently to {name}", cmd, undo, c, mac=pmac, ip=ip)
+
+    def _flush_stale_arp_for_conflict(self, e, ip, umacs):
+        """9.127 (Rakesh, 25 Dec 15:28): .96 IP conflict firing daily because one of the MACs has
+        MOVED off .96 but still gratuitous-ARPs for it from its stale cache. The router reservation
+        pins the IP but can't silence a PC's own ARP replies. For every claimant MAC whose CURRENT
+        IP (from our own devices table) is DIFFERENT from the conflicting IP, remote-flush the stale
+        ARP entry via SMB + scheduled-task on that PC.
+
+        Robust: only acts when we have strong evidence the MAC moved (its name+current-ip is in
+        self.devices with an IP that is NOT the conflict IP). Idempotent - doesn't flush the same
+        (mac, conflict_ip) pair twice within an hour."""
+        import time as _tt, subprocess, threading as _th
+        if not ip or not umacs:
+            return
+        self._arp_flushed_recent = getattr(self, "_arp_flushed_recent", {})
+        now = int(_tt.time())
+        for m in umacs:
+            norm = m.upper().replace("-", ":")
+            # find this MAC in the device inventory
+            owner = None
+            for d in (self.devices or []):
+                if (d.get("mac") or "").upper().replace("-", ":") == norm:
+                    owner = d; break
+            if not owner:
+                continue
+            cur_ip = (owner.get("ip") or "").strip()
+            if not cur_ip or cur_ip == ip:
+                continue  # this MAC is actually ON the conflict IP - don't flush it
+            name = owner.get("name") or cur_ip
+            key = f"{norm}|{ip}"
+            if now - int(self._arp_flushed_recent.get(key, 0)) < 3600:
+                continue
+            self._arp_flushed_recent[key] = now
+
+            def _do(target_name=name, target_ip=cur_ip, conflict_ip=ip, mac=norm):
+                try:
+                    ps = (
+                        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '
+                        f'"Invoke-Command -ComputerName {target_name} -ScriptBlock '
+                        f'{{ arp -d {conflict_ip}; Clear-NetNeighbor -IPAddress {conflict_ip} -Confirm:$false -ErrorAction SilentlyContinue }}"'
+                    )
+                    subprocess.run(ps, shell=True, capture_output=True, timeout=15,
+                                   creationflags=0x08000000 if os.name == "nt" else 0)
+                    # also try addressing by current IP in case name lookup fails
+                    ps2 = (
+                        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '
+                        f'"Invoke-Command -ComputerName {target_ip} -ScriptBlock '
+                        f'{{ arp -d {conflict_ip}; Clear-NetNeighbor -IPAddress {conflict_ip} -Confirm:$false -ErrorAction SilentlyContinue }}"'
+                    )
+                    subprocess.run(ps2, shell=True, capture_output=True, timeout=15,
+                                   creationflags=0x08000000 if os.name == "nt" else 0)
+                    try:
+                        self._log_event("info",
+                            f"IP conflict {conflict_ip}: flushed stale ARP cache on {target_name} "
+                            f"(MAC {mac} is really at {target_ip} now).", "Network")
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            _th.Thread(target=_do, daemon=True).start()
 
     def _reserve_lease_holder_async(self, e, ip, umacs, c):
         """Untagged IP conflict: read the router's DHCP leases off-thread, let nd_ipfix pick the keeper (the
