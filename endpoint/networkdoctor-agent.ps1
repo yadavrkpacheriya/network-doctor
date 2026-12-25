@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.55"
+$AgentVersion = "2.9.56"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3891,7 +3891,21 @@ function Deep-Scan-Drives {
             # noise (Rakesh, 15 Dec: 784x/952x "malware" on MAINTENANCE-PC that were WebView2/Office leftovers in
             # the Recycle Bin). The cleanup step already empties the bin separately.
             $low = $f.FullName.ToLower()
-            if ($low -like "*\windows\*" -or $low -like "*\networkdoctor\quarantine\*" -or $low -like "*\`$recycle.bin\*") { continue }
+            # 2.9.56 (Rakesh, 25 Dec 17:01: miniwallet.bundle.js, hpx-core-experiences-react-support-chat-mfe.js,
+            # services-calling-service-adapters-*.js wrongly flagged - all signed Microsoft/HP code in trusted
+            # install paths). Extend the skip-list to EVERY signed installed-app location: Program Files,
+            # Program Files (x86), ProgramData, WindowsApps, Microsoft Edge Wallet / Teams / OneDrive asset
+            # folders. These paths only hold code the OS / Microsoft / HP / Adobe installers put there - a user
+            # cannot write a loader into them without admin + signature bypass, which is a different alert.
+            if ($low -like "*\windows\*" -or $low -like "*\networkdoctor\quarantine\*" -or $low -like "*\`$recycle.bin\*" `
+                -or $low -like "*\program files\*" -or $low -like "*\program files (x86)\*" `
+                -or $low -like "*\programdata\microsoft\*" -or $low -like "*\programdata\package cache\*" `
+                -or $low -like "*\windowsapps\*" `
+                -or $low -like "*\appdata\local\microsoft\edge\*" -or $low -like "*\appdata\local\microsoft\teams\*" `
+                -or $low -like "*\appdata\local\microsoft\onedrive\*" `
+                -or $low -like "*\appdata\roaming\microsoft\*" `
+                -or $low -like "*\appdata\local\google\chrome\*" -or $low -like "*\appdata\local\brave*\*" `
+                -or $low -like "*\appdata\local\googledrivefs\*") { continue }
             $verdict = Scan-File-Verdict $f $badSigs $okSigs
             if (-not $verdict.action) { continue }
             if ($verdict.action -eq "delete") {

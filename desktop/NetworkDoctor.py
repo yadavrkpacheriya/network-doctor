@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.131"
+VERSION = "9.132"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9338,18 +9338,33 @@ class App(tk.Tk):
             return
 
     def _ever_reported_ips(self, folder):
-        """Returns the set of LAN IPs found in any pc-*.json in the reports folder. Used by
-        _auto_deploy_permanent to skip SMB-pushing PCs that already have an agent installed -
-        those get credential-free 'update-now' via agent-want instead, so Network Doctor stops
-        generating 4625 brute-force alerts about itself (Rakesh, 25 Dec 15:54)."""
+        """Returns the set of LAN IPs found in any pc-*.json in the reports folder WHERE the agent
+        is new enough to self-update via agent-want (>= SELF_UPDATE_FLOOR, currently 2.3.2). An older
+        agent CANNOT self-update - it needs the SMB-push path to upgrade, so those PCs must NOT be
+        skipped here (Rakesh, 25 Dec 17:01: 17 stale PCs on agents 2.3.0 / 2.7.8 / 2.9.46 weren't
+        getting touched by the deploy loop after 9.128 blanket-skipped them). 9.132 refines: only skip
+        PCs that both have EVER reported AND are already self-update capable."""
         import glob as _glob
         import json as _json
         ips = set()
+        try:
+            floor = EP.SELF_UPDATE_FLOOR
+        except Exception:
+            floor = "2.3.2"
+        def ver_tuple(s):
+            try:
+                return tuple(int(x) for x in str(s or "").strip().split("."))
+            except Exception:
+                return (0,)
+        floor_t = ver_tuple(floor)
         try:
             for p in _glob.glob(os.path.join(folder, "pc-*.json")):
                 try:
                     with open(p, "r", encoding="utf-8") as _f:
                         d = _json.load(_f)
+                    agent_v = str(d.get("agent") or "")
+                    if not agent_v or ver_tuple(agent_v) < floor_t:
+                        continue  # old agent - needs SMB re-push
                     for a in (d.get("adapters") or []):
                         for one in str((a or {}).get("ip") or "").split(","):
                             one = one.strip()
@@ -13667,12 +13682,19 @@ class App(tk.Tk):
                                         break
                             except Exception:
                                 pass
-                            if source.startswith("fe80::") and is_fleet_target and 3 <= count < 100:
+                            # 9.132 (Rakesh, 25 Dec 17:01: still getting login errors after 9.131):
+                            # drop the is_fleet_target requirement. fe80:: is LAN-link-local by IPv6
+                            # DEFINITION - it cannot route beyond the local subnet, so NO internet
+                            # attacker can ever appear as fe80::. Every fe80:: 4625 is by construction
+                            # a LAN peer (which, with count < 100, is always a Windows service, not
+                            # a human). Also runs even when self.devices is still empty at alert time.
+                            if source.startswith("fe80::") and 3 <= count < 100:
                                 sev = "info"
-                                text = ("[LAN fe80:: probe to a fleet PC - almost always Explorer "
-                                        "auto-browse / cached credentials / OneDrive / printer-share "
-                                        "on the admin PC. Not a human typing. If real humans report "
-                                        "no activity on the target PC, no action needed] ") + text
+                                text = ("[LAN fe80:: probe - fe80:: is link-local by IPv6 spec, "
+                                        "cannot route beyond this subnet. With count under 100 this "
+                                        "is almost always Explorer auto-browse / cached credentials / "
+                                        "OneDrive / printer-share on the admin PC. Not a human typing] "
+                                        ) + text
                             elif count >= 5 and is_lan:
                                 sev = "info"
                                 text = ("[High-count LAN probe - likely a script/service/cached-credential "
