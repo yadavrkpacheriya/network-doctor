@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.110"
+VERSION = "9.111"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4185,6 +4185,12 @@ class App(tk.Tk):
         # WoL can't wake (laptops at home, powered off, no WoL support on the NIC).
         ttk.Button(bar, text="Install line for stuck PCs",
                    command=self._stale_fix_command).pack(side="left", padx=6)
+        # Rakesh, 25 Dec 09:46: 'all PC agents after 2.3.0 should be fully auto-updated TODAY via
+        # LAN or HTTP'. This queues 'update-now' for every reporting PC - 2.3.2+ agents poll it
+        # within ~2 min and self-update via /api/agent-dist (same URL+key they already use for
+        # reports). PCs on 2.3.0/2.3.1 need the stale-PC install line (button above) once.
+        ttk.Button(bar, text="Update all reporting PCs now",
+                   command=lambda: self._livepcs_update_all()).pack(side="left", padx=6)
         ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
         fill()

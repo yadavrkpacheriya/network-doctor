@@ -467,7 +467,9 @@ class Agent {
     // makes location sharing reliable on a slow or on-and-off link - the newest fix keeps retrying on its own,
     // and a backlog empties the moment any endpoint (internet OR office LAN) comes back.
     _beatTimer?.cancel();
-    _beatTimer = Timer.periodic(const Duration(seconds: 20), (_) => heartbeat());
+    // Rakesh, 25 Dec 09:46: 'sync live'. Was every 20 s; now every 10 s so the admin pin and
+    // chips stay within 10 s of truth. Cheap - heartbeat is a tiny JSON POST.
+    _beatTimer = Timer.periodic(const Duration(seconds: 10), (_) => heartbeat());
     // Device Owner path: the one way to make every future update, permission and lockdown truly zero-touch.
     // When enrolled, auto-grant all runtime permissions and hard-block uninstall right now, so nothing is ever
     // asked from the phone's user again (Rakesh, 23 Dec - "don't want to repeat installation series").

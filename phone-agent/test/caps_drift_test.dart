@@ -6,43 +6,45 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
+Set<String> _advertised(String agentSrc) {
+  final m = RegExp(r"const myCaps = \[([^\]]+)\]", multiLine: true).firstMatch(agentSrc);
+  if (m == null) return <String>{};
+  return RegExp(r"'([a-z_]+)'").allMatches(m.group(1)!).map((x) => x.group(1)!).toSet();
+}
+
+Set<String> _handled(String agentSrc) {
+  final start = agentSrc.indexOf('Future<void> pollCommands');
+  if (start < 0) return <String>{};
+  final end = agentSrc.indexOf('\n  }', start);
+  final body = agentSrc.substring(start, end > 0 ? end : agentSrc.length);
+  final all = RegExp(r"case '([a-z_]+)':").allMatches(body).map((x) => x.group(1)!).toSet();
+  // Known aliases / monitor-only cmds share arms with others and are NOT advertised:
+  all..remove('siren')..remove('safedns_on')..remove('safedns_off');
+  return all;
+}
+
 void main() {
   final agentSrc = File('lib/core/agent.dart').readAsStringSync();
 
-  // 1) Parse the 'myCaps' const list in agent.dart.
-  final capsMatch = RegExp(r"const myCaps = \[([^\]]+)\]", multiLine: true).firstMatch(agentSrc);
-  expect(capsMatch, isNotNull,
-      reason: "agent.dart must declare 'const myCaps = [...]' for the capability handshake");
-  final advertised = RegExp(r"'([a-z_]+)'")
-      .allMatches(capsMatch!.group(1)!)
-      .map((m) => m.group(1)!)
-      .toSet();
-
-  // 2) Parse the 'case' arms inside pollCommands() - each is a handled cmd.
-  final pollStart = agentSrc.indexOf('Future<void> pollCommands');
-  expect(pollStart, greaterThan(0), reason: 'pollCommands() must exist in agent.dart');
-  final pollEnd = agentSrc.indexOf('\n  }', pollStart);
-  final pollBody = agentSrc.substring(pollStart, pollEnd > 0 ? pollEnd : agentSrc.length);
-  final handled = RegExp(r"case '([a-z_]+)':")
-      .allMatches(pollBody)
-      .map((m) => m.group(1)!)
-      .toSet();
-  // 'siren' is an alias of 'ring' and shares its arm - admin only pushes 'ring', so advertise ring.
-  handled.remove('siren');
-  handled.remove('safedns_on');
-  handled.remove('safedns_off');
-  // safedns cmds are no-ops in this build (monitor-only); not advertised.
-
-  test('every advertised cap has a handler in pollCommands', () {
-    final missingHandler = advertised.difference(handled);
-    expect(missingHandler, isEmpty,
-        reason: 'myCaps advertises commands the agent does not actually handle: $missingHandler');
+  test('agent.dart declares const myCaps', () {
+    expect(RegExp(r"const myCaps = \[").hasMatch(agentSrc), isTrue,
+        reason: "agent.dart must declare 'const myCaps = [...]' for the capability handshake");
   });
 
-  test('every handled cmd is advertised in caps (or explicitly excluded above)', () {
-    final notAdvertised = handled.difference(advertised);
-    expect(notAdvertised, isEmpty,
-        reason: 'agent handles commands that are not in myCaps - admin cannot know they exist: $notAdvertised');
+  test('pollCommands() exists in agent.dart', () {
+    expect(agentSrc.contains('Future<void> pollCommands'), isTrue);
+  });
+
+  test('every advertised cap has a handler in pollCommands', () {
+    final missing = _advertised(agentSrc).difference(_handled(agentSrc));
+    expect(missing, isEmpty,
+        reason: 'myCaps advertises commands the agent does not actually handle: $missing');
+  });
+
+  test('every handled cmd is advertised in caps (or explicitly excluded in this test)', () {
+    final notAdv = _handled(agentSrc).difference(_advertised(agentSrc));
+    expect(notAdv, isEmpty,
+        reason: 'agent handles commands not in myCaps - admin cannot know they exist: $notAdv');
   });
 
   test('caps are reported in deviceReport', () {
