@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.118"
+VERSION = "9.119"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5152,11 +5152,19 @@ class App(tk.Tk):
         return ""
 
     def _cleanup_stale_reservations(self, router_map, logrow):
-        """Rakesh, 25 Dec 11:45: 'I changed the camera IP manually; now the router has a stale
-        reservation at 192.168.0.31 for the old MAC, and another device (V2059) is squatting
-        on that IP via DHCP - the alert won't clear'. Any 'ND: auto-reserved' lease where the
-        MAC is now reachable at a DIFFERENT IP, OR where the MAC hasn't been seen for 7+ days,
-        gets deleted. The router stops warning + the IP is freed for whoever actually wants it."""
+        """Rakesh, 25 Dec 11:57: 'FIRST check every reserved IP - if it has been FREE for 3+ days
+        OR the device linked to it has changed its IP, free the reservation so conflicts can't
+        happen again'. Exactly this rule, in this order:
+
+        For each lease comment-tagged 'ND: auto-reserved':
+          1. MAC now claims a DIFFERENT IP in the router's current view -> free (device moved)
+          2. MAC hasn't been seen by the router for 3+ days (last-seen field)         -> free
+          3. Else leave it alone (device is just off for the weekend, will be back)
+
+        Only reservations whose comment starts with 'ND: auto-reserved' are touched; user-set
+        and ISP reservations never modified. Every action logged to the Watchdog log window."""
+        import time as _t
+        from datetime import datetime
         try:
             c = self.router_client(ask=False)
             if not c:
@@ -5166,28 +5174,60 @@ class App(tk.Tk):
                 for lease in leases:
                     comment = (lease.get("comment") or "")
                     if "ND: auto-reserved" not in comment:
-                        continue  # only clean up our own reservations, never user-set ones
+                        continue
                     mac = (lease.get("mac-address") or "").upper().replace("-", ":")
                     reserved_ip = (lease.get("address") or "").strip()
                     if not mac or not reserved_ip:
                         continue
+
+                    # Rule 1: MAC moved to a different IP - free the old one.
                     current_ip = router_map.get(mac, "")
                     stale_reason = ""
                     if current_ip and current_ip != reserved_ip:
-                        stale_reason = f"MAC moved from {reserved_ip} to {current_ip}"
-                    elif not current_ip:
-                        # MAC not in router's current ARP/DHCP view - check how long absent
-                        # (if we had a last-seen store; for now, only delete if also no device
-                        # with that MAC reports to the fleet)
-                        known = any((d.get("mac") or "").upper().replace("-", ":") == mac
-                                    for d in (self.devices or []))
-                        if not known:
-                            stale_reason = "MAC not seen by router or fleet (device gone)"
+                        stale_reason = f"device moved: MAC now at {current_ip}, old reservation {reserved_ip} freed"
+
+                    # Rule 2: MAC not seen for 3+ days. Prefer the router's own last-seen; fall
+                    # back to 'last-seen', 'active-address' presence, or our own first-seen-record
+                    # (if the lease is present but never actually bound, 'active-address' is empty).
+                    if not stale_reason:
+                        active = (lease.get("active-address") or "").strip()
+                        last_seen = (lease.get("last-seen") or "").strip()
+                        # RouterOS last-seen format: '3d4h2m' or '1w2d' etc. Any letter means >24h.
+                        def seconds_from_duration(d):
+                            if not d: return 0
+                            n, s = 0, 0
+                            mult = {"w": 7*86400, "d": 86400, "h": 3600, "m": 60, "s": 1}
+                            for ch in d:
+                                if ch.isdigit():
+                                    n = n * 10 + int(ch)
+                                elif ch in mult:
+                                    s += n * mult[ch]; n = 0
+                            return s
+                        secs_since_seen = seconds_from_duration(last_seen)
+                        # If no active-address and the lease has been around long enough to have
+                        # been seen (>5 min since reservation added) but has never bound, treat
+                        # as free > 3 days too.
+                        if secs_since_seen >= 3 * 86400:
+                            stale_reason = f"MAC {mac} not seen by router for {last_seen} - IP {reserved_ip} freed"
+                        elif not active and not last_seen and secs_since_seen == 0:
+                            # Reservation exists but the router has NO record of the MAC ever
+                            # claiming it - track the first time we noticed this and only act
+                            # if that was 3+ days ago.
+                            key = f"res_unused:{mac}:{reserved_ip}"
+                            tracker = self._settings().setdefault("reservation_watch", {})
+                            first = tracker.get(key)
+                            if not first:
+                                tracker[key] = int(_t.time())
+                                self._save_settings()
+                            elif int(_t.time()) - int(first) >= 3 * 86400:
+                                stale_reason = f"reservation {reserved_ip} unused since first seen 3d ago - freed"
+                                try: del tracker[key]; self._save_settings()
+                                except Exception: pass
+
                     if stale_reason:
                         try:
                             c.cmd("/ip/dhcp-server/lease/remove", _id=lease.get(".id"))
-                            logrow(f"reservation {reserved_ip}", "stale-cleared",
-                                   f"{mac}: {stale_reason}")
+                            logrow(f"reservation {reserved_ip}", "stale-cleared", stale_reason)
                         except Exception as e:
                             logrow(f"reservation {reserved_ip}", "stale-cleanup-failed",
                                    f"{mac}: {type(e).__name__}")
