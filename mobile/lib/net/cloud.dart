@@ -56,6 +56,29 @@ class Cloud {
   static bool get configured => url.isNotEmpty && webClientId.isNotEmpty;
   static bool get signedIn => _idToken.isNotEmpty;
 
+  /// 1.133.1 (Rakesh, 25 Dec 14:16: "account is refreshing again and again"): Google ID tokens expire
+  /// ~1h after issue. Sending a stale token on every PC call made the server-side tokeninfo lookup
+  /// fail and triggered a visible re-auth cycle. Decode the token's own 'exp' claim and only report
+  /// signedIn when it's still in the future with a 60s cushion. The JWT is three base64url segments
+  /// separated by '.' - we only need the middle payload, not signature verification (the PC verifies
+  /// with Google). On any decode error we fall back to the plain _idToken-not-empty check.
+  static bool get tokenFresh {
+    if (_idToken.isEmpty) return false;
+    try {
+      final parts = _idToken.split('.');
+      if (parts.length < 2) return false;
+      String p = parts[1];
+      p = p.replaceAll('-', '+').replaceAll('_', '/');
+      switch (p.length % 4) { case 2: p += '=='; break; case 3: p += '='; break; case 1: return false; }
+      final payload = jsonDecode(utf8.decode(base64.decode(p))) as Map<String, dynamic>;
+      final exp = (payload['exp'] as num?)?.toInt() ?? 0;
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      return exp > nowSec + 60;
+    } catch (_) {
+      return true; // can't decode: assume fresh; _get's 401 retry will catch stale
+    }
+  }
+
   // google_sign_in 7.x (Credential Manager) - initialize once per process with the Web client id.
   static Future<void> _ensureInit() async {
     if (_gsiInit) return;

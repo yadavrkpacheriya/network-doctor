@@ -195,6 +195,7 @@ class _AlertsTabState extends State<AlertsTab> {
   final Set<int> _collapsed = {}; // priorities the user folded shut
   AlertBrain _brain = AlertBrain.empty(); // on-phone ML tree that learns which alerts are real here
   bool _showNoise = false;
+  Future<int>? _unreadFuture; // memoized so AlertsTab's own poll-driven rebuilds don't re-read SharedPrefs
 
   @override
   void initState() {
@@ -299,8 +300,13 @@ class _AlertsTabState extends State<AlertsTab> {
         // off or unreachable (Rakesh, 10 Dec: couldn't see notification history on mobile; 25 Dec 12:27: "use
         // notification history more better" - 9.121 adds unread badge, day grouping, search, filter chips,
         // mark-all-read, long-press copy and 1000-item cap so a month survives).
+        // 1.133.1 (Rakesh, 25 Dec 14:16: "account is refreshing again and again in the app which are
+        // making data refresh reset from agents"): the FutureBuilder was recomputing on every parent
+        // rebuild - and AlertsTab rebuilds on every state poll - which cascaded SharedPreferences reads
+        // into visible 'refreshing' churn. Memoize the future in a field so it only re-runs when the
+        // sheet closes (_unreadFuture is set once in initState + reset in the onTap callback).
         FutureBuilder<int>(
-          future: NotifyService.unreadCount(),
+          future: _unreadFuture ??= NotifyService.unreadCount(),
           builder: (ctx, snap) {
             final unread = snap.data ?? 0;
             return Card(
@@ -327,7 +333,7 @@ class _AlertsTabState extends State<AlertsTab> {
                 onTap: () async {
                   await showModalBottomSheet(
                       context: context, isScrollControlled: true, builder: (_) => const _NotifHistorySheet());
-                  if (context.mounted) setState(() {});   // refresh the badge when the sheet closes
+                  if (context.mounted) setState(() => _unreadFuture = NotifyService.unreadCount());
                 },
               ),
             );

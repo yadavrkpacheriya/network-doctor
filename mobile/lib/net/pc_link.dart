@@ -450,10 +450,12 @@ class PcLink {
         if (pc.userToken.isNotEmpty) 'X-ND-User': pc.userToken,
         // 9.122 / 1.133.0 (Rakesh, 25 Dec 13:57: "I already signed in through my email for the phone
         // tab so it should sync with full app and work properly everywhere without needing to sign in
-        // again and again"): when Cloud has a verified Google ID token for the owner email, send it on
+        // again and again"): when Cloud has a FRESH Google ID token for the owner email, send it on
         // every PC call. The PC (nd_auth.google_owner_login) auto-mints an admin session for the owner
-        // on local-token failure, so one Google sign-in on Phones tab unlocks the whole app.
-        if (Cloud.signedIn) 'X-ND-Owner-Google': Cloud.authHeaders()['X-ND-User'] ?? '',
+        // on local-token failure, so one Google sign-in on Phones tab unlocks the whole app. 1.133.1:
+        // tokenFresh (not just signedIn) - a stale Google token made PC-side tokeninfo lookups fail
+        // and triggered visible re-auth cycles ("account refreshing again and again", 25 Dec 14:16).
+        if (Cloud.tokenFresh) 'X-ND-Owner-Google': Cloud.authHeaders()['X-ND-User'] ?? '',
       };
 
   /// Set a phone's parental/screen-time policy on the PC (needs a signed-in Pro user). [policy] is the
