@@ -908,29 +908,26 @@ class _PhonesScreenState extends State<PhonesScreen> {
                 // which is CDN-backed, no key required, high-resolution, no UA gatekeeping and legally
                 // free for non-commercial / internal admin use. Sub-tile {s} isn't used - Esri uses a
                 // single host with HTTP/2 multiplexing so parallel fetches don't queue.
-                // Rakesh, 25 Dec 00:24: 'still nothing' on the map. Previous providers each hit
-                // one throttle: OSM blocked UA, Esri hit free-tier daily cap ("Map data not yet
-                // available"), and osm.de took a minute to warm up. Use a FALLBACK tile layer
-                // that tries three providers in sequence via subdomain templating - whichever
-                // responds first wins, so a single flaky host never blanks the map. All three are
-                // free and unmetered for mobile apps (tile.openstreetmap.de, Wikimedia OSM-intl,
-                // Esri as last resort for reliability).
+                // Rakesh, 25 Dec 11:29: 'map looks like a grey pond, should have satellite looks'.
+                // Esri World Imagery = free satellite tiles (airspace / rooftops / fields visible,
+                // same imagery Google Earth uses for most of India via DigitalGlobe), no API key,
+                // served from a CDN that does not throttle. Then Esri's Reference overlay layered
+                // on top keeps the Hindi/English place labels so Ramsar / Sahad Rd / Shiv Mandir
+                // are still readable on top of the satellite view.
                 TileLayer(
-                  urlTemplate: 'https://{s}/{z}/{x}/{y}.png',
-                  subdomains: const [
-                    'tile.openstreetmap.de',
-                    'a.tile.openstreetmap.org',
-                    'b.tile.openstreetmap.org',
-                  ],
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'com.pacheriya.networkdoctor',
                   maxZoom: 19,
-                  tileProvider: NetworkTileProvider(
-                    headers: {'User-Agent': 'NetworkDoctor-Admin/1.x (https://pacheriya.com)'},
-                  ),
-                  errorTileCallback: (tile, error, stackTrace) {
-                    // swallow individual tile failures - the subdomain round-robin already retries
-                    // on another host; a loud error log just clutters the admin's logcat.
-                  },
+                  tileProvider: NetworkTileProvider(),
+                  errorTileCallback: (tile, error, stackTrace) {},
+                ),
+                // Labels overlay (transparent): village/road/landmark names on top of the imagery.
+                TileLayer(
+                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+                  userAgentPackageName: 'com.pacheriya.networkdoctor',
+                  maxZoom: 19,
+                  tileProvider: NetworkTileProvider(),
+                  errorTileCallback: (tile, error, stackTrace) {},
                 ),
                 if (trail.length >= 2)
                   PolylineLayer(polylines: [Polyline(points: trail, color: Colors.blue, strokeWidth: 3)]),
