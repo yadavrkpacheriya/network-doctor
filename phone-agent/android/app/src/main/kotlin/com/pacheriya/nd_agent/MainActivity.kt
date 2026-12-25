@@ -295,8 +295,13 @@ class MainActivity : FlutterActivity() {
         return okAny
     }
 
-    // Per-app foreground seconds over the last [hours] - the data that drives screen-time + per-app limits.
-    // Needs USAGE_ACCESS which the user grants once in Settings (there is no runtime prompt for it).
+    // Per-app foreground seconds AND per-app network bytes over the last [hours].
+    // Rakesh, 25 Dec 10:37: 'YouTube ran 2h but shows 0 B'. Root cause: this method returned
+    // seconds correctly but rx/tx_bytes were hardcoded to 0. Fix: query NetworkStatsManager for
+    // each UID over the same window and merge the bytes into each row. Separate per-UID calls
+    // for Wi-Fi (TYPE_WIFI, subscriberId null) and mobile (TYPE_MOBILE). Needs the same
+    // USAGE_ACCESS grant already in place for seconds. Never throws - on failure the row keeps
+    // its real seconds and 0 bytes (same as before, just no better).
     private fun queryAppUsage(hours: Int): List<Map<String, Any>> {
         val out = ArrayList<Map<String, Any>>()
         try {
@@ -304,10 +309,28 @@ class MainActivity : FlutterActivity() {
             val end = System.currentTimeMillis()
             val start = end - hours.toLong() * 3600_000L
             val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end) ?: emptyList()
+            val nsm = try { getSystemService(Context.NETWORK_STATS_SERVICE) as android.app.usage.NetworkStatsManager } catch (e: Exception) { null }
+            val pm = packageManager
             for (s in stats) {
                 val secs = (s.totalTimeInForeground / 1000L)
                 if (secs <= 0) continue
-                out.add(mapOf("package" to s.packageName, "seconds" to secs, "rx_bytes" to 0, "tx_bytes" to 0))
+                var rx = 0L; var tx = 0L
+                if (nsm != null) {
+                    try {
+                        val uid = pm.getApplicationInfo(s.packageName, 0).uid
+                        // Wi-Fi bucket: subscriberId MUST be null for TYPE_WIFI on API 23+.
+                        for (type in intArrayOf(
+                            android.net.ConnectivityManager.TYPE_WIFI,
+                            android.net.ConnectivityManager.TYPE_MOBILE)) {
+                            try {
+                                val bucket = nsm.querySummaryForUid(type, null, start, end, uid)
+                                rx += bucket.rxBytes
+                                tx += bucket.txBytes
+                            } catch (e: Exception) { /* no subscriber-id perm for mobile is normal */ }
+                        }
+                    } catch (e: Exception) { /* package not installed, UID unknown - leave 0 */ }
+                }
+                out.add(mapOf("package" to s.packageName, "seconds" to secs, "rx_bytes" to rx, "tx_bytes" to tx))
             }
         } catch (e: Exception) {}
         return out

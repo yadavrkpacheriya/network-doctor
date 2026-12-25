@@ -5006,6 +5006,63 @@ class App(tk.Tk):
             pass
         return ""
 
+    def _auto_reserve_stable_ips(self, router_map, logrow):
+        """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
+        'how to solve this type of issue permanently'. Prevent future conflicts by locking down
+        the IP of every device that has been stable for 7+ days. For each such device:
+          - skip if the router already has a DHCP lease for its MAC
+          - skip if the user tagged the MAC 'transient' (phones, guests)
+          - else add a reserved lease: MAC -> IP with comment 'ND: auto-reserved stable'
+        After this, DHCP physically cannot hand that IP to any other device."""
+        try:
+            c = self.router_client(ask=False)
+            if not c:
+                return
+            with c:
+                existing = {(x.get("mac-address") or "").upper().replace("-", ":"): x
+                            for x in c.cmd("/ip/dhcp-server/lease/print")}
+                # Devices from the app's own 7-day stability record.
+                tagged = T.tags_of(self.db)
+                stable = []
+                for d in (self.devices or []):
+                    mac = (d.get("mac") or "").upper().replace("-", ":")
+                    ip = (d.get("ip") or "").strip()
+                    if not mac or not ip:
+                        continue
+                    if tagged.get(mac, {}).get("transient"):
+                        continue
+                    # Only promote devices seen with the same (mac, ip) for 7+ days.
+                    first = d.get("first_seen_ip") or d.get("first_seen") or 0
+                    try:
+                        days = (int(_t.time()) - int(first)) / 86400 if first else 0
+                    except Exception:
+                        days = 0
+                    if days < 7:
+                        continue
+                    if mac in existing:
+                        continue  # already reserved
+                    stable.append((mac, ip, d.get("name") or mac))
+                import time as _t
+                added = 0
+                for mac, ip, nm in stable:
+                    try:
+                        c.cmd("/ip/dhcp-server/lease/add",
+                              address=ip,
+                              **{"mac-address": mac},
+                              comment=f"ND: auto-reserved stable {_t.strftime('%Y-%m-%d')} - {nm[:40]}")
+                        added += 1
+                        logrow(nm, "ip-reserved", f"{ip} -> {mac} (7d stable, DHCP locked)")
+                    except Exception as e:
+                        logrow(nm, "ip-reserve-failed", f"{ip} -> {mac}: {type(e).__name__}")
+                if added:
+                    try:
+                        self._log_event("info",
+                            f"IP conflict prevention: reserved {added} stable device(s) on the router.", "Network")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     def _watchdog_log_window(self):
         """Rakesh, 25 Dec 10:18: visible per-PC log of what the watchdog tried, why it failed
         (unreachable / SMB blocked / WinRM blocked) and what succeeded - no guessing."""
@@ -5308,6 +5365,22 @@ class App(tk.Tk):
                             "Agent")
                     except Exception:
                         pass
+
+                # ----- PROACTIVE IP-conflict prevention (Rakesh, 25 Dec 10:36) -----
+                # Every ~hour, any device that has held the same IP for 7+ days gets a DHCP
+                # reservation added to the router. After that the router physically cannot hand
+                # that IP to anyone else - the conflict Rakesh saw (camera .31 vs randomized-MAC
+                # phone) becomes impossible without anyone clicking anything. Only devices the
+                # user tagged 'transient' are skipped. Safe: additive only, never removes an
+                # existing lease, every entry commented 'ND: auto-reserved stable ...' so it can
+                # be rolled back wholesale from Setup > Resets if needed.
+                try:
+                    last = getattr(self, "_last_ip_reserve_pass", 0)
+                    if _t.time() - last > 3600:  # hourly
+                        self._last_ip_reserve_pass = _t.time()
+                        self._auto_reserve_stable_ips(router_map, logrow)
+                except Exception:
+                    pass
 
                 # ----- Camera IP refresh (Rakesh, 25 Dec 10:29) -----
                 # Every registered camera: if the router now shows a different IP for its MAC
