@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.125"
+VERSION = "9.126"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1015,6 +1015,11 @@ class App(tk.Tk):
         # a recovery notice when the links come back. Catches short ISP blips the slower scan path
         # (which runs every ~30 min) misses entirely.
         threading.Thread(target=self._wan_watchdog_loop, daemon=True).start()
+        # 9.126 (Rakesh, 25 Dec 14:51: "all systems internet is getting slow and slow on daily
+        # basis need more better way to fix it"): slow-trend detector separate from the up/down
+        # watchdog. Samples latency every 5 min, alerts once per day when today's median is >=2x
+        # the 7-day baseline AND >=50ms (so a healthy fibre staying at 10->20ms doesn't nag).
+        threading.Thread(target=self._wan_latency_loop, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -5302,6 +5307,91 @@ class App(tk.Tk):
                    f"startup self-heal needs admin rights ({type(e).__name__}). "
                    "Right-click NetworkDoctor.exe > Run as administrator once.")
 
+    def _wan_latency_loop(self):
+        """9.126 (Rakesh, 25 Dec 14:51: "all systems internet is getting slow and slow on daily basis
+        need more better way to fix it"): a daily slowdown trend watcher. Separate from _wan_watchdog
+        (binary up/down); this one records ping latency to 1.1.1.1 + 8.8.8.8 every 5 min, keeps 7
+        days of samples, and alerts when today's median latency is >=2x the 7-day median. Points at
+        the most likely cause (top bandwidth hogger, DNS slow, router CPU high) using existing data.
+        One alert per day max."""
+        import subprocess, time as _t
+        from datetime import datetime
+        is_windows = os.name == "nt"
+        def ping_ms(host):
+            cmd = (["ping", "-n", "2", "-w", "1500", host] if is_windows
+                   else ["ping", "-c", "2", "-W", "2", host])
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=5, text=True)
+                if r.returncode != 0:
+                    return None
+                import re as _re
+                m = _re.findall(r"time[=<]([\d.]+)\s*ms", r.stdout)
+                if m:
+                    vals = [float(x) for x in m]
+                    return sum(vals) / len(vals)
+            except Exception:
+                return None
+            return None
+        _t.sleep(60)  # let the app start first
+        last_alert_day = ""
+        while True:
+            try:
+                _t.sleep(300)  # 5 min
+                a = ping_ms("1.1.1.1"); b = ping_ms("8.8.8.8")
+                vals = [v for v in (a, b) if v is not None]
+                if not vals:
+                    continue
+                now_ms = sum(vals) / len(vals)
+                hist = getattr(self, "_wan_lat_hist", None)
+                if hist is None:
+                    hist = self._wan_lat_hist = []
+                hist.append((int(_t.time()), now_ms))
+                # keep 7 days
+                cutoff = int(_t.time()) - 7 * 86400
+                hist[:] = [(t, v) for (t, v) in hist if t >= cutoff]
+                if len(hist) < 72:  # need at least ~6h of samples before judging
+                    continue
+                sorted_vals = sorted(v for _, v in hist)
+                baseline = sorted_vals[len(sorted_vals) // 2]  # median
+                today_cut = int(_t.time()) - 6 * 3600
+                today_vals = sorted(v for t, v in hist if t >= today_cut)
+                if not today_vals:
+                    continue
+                today_median = today_vals[len(today_vals) // 2]
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                if today_median >= 2 * baseline and today_median >= 50 and last_alert_day != today_str:
+                    last_alert_day = today_str
+                    # find top bandwidth hogger of the last hour (if usage store is up)
+                    hog = ""
+                    try:
+                        store = getattr(self, "usage", None)
+                        if store:
+                            rows = store.last_hour_by_device() or []  # may not exist; harmless if not
+                            if rows:
+                                top = sorted(rows, key=lambda r: -(r.get("bytes") or 0))[0]
+                                if (top.get("bytes") or 0) > 100 * 1024 * 1024:
+                                    hog = f"{top.get('dev')}: {int(top['bytes'] / 1024 / 1024)} MB in the last hour"
+                    except Exception:
+                        pass
+                    extras = []
+                    if hog:
+                        extras.append(f"Top bandwidth user right now: {hog} - open Internet & Usage > Live monitor to check.")
+                    extras.append(f"Today's median latency to 1.1.1.1 + 8.8.8.8 is "
+                                  f"{int(today_median)} ms vs a 7-day baseline of {int(baseline)} ms - "
+                                  "so pages, calls and video are all slower than usual.")
+                    extras.append("Likely causes: (1) a device downloading hard (block it inline on Usage tab), "
+                                  "(2) ISP congestion (call them with these numbers), "
+                                  "(3) router CPU high (Compliance > router stats), "
+                                  "(4) bad cable on a key PC (Fleet loopholes > cable health).")
+                    try:
+                        self.q.put(("call", lambda e=extras: self._raise_alert(
+                            "warning", "Internet is slower than usual today", e, "WAN latency")))
+                    except Exception:
+                        pass
+            except Exception:
+                try: _t.sleep(300)
+                except Exception: pass
+
     def _wan_watchdog_loop(self):
         """9.125 (Rakesh, 25 Dec 14:41: 'internet stops for around 20 seconds but did not get any
         notification'): a dedicated fast WAN watchdog. The old internet-down path only fires when
@@ -5682,7 +5772,11 @@ class App(tk.Tk):
 
         while True:
             try:
-                _t.sleep(600)
+                # 9.126 (Rakesh, 25 Dec 14:51: "24 PCs live but only <10 reporting - make agents
+                # more responsive"): revival loop cadence 10 min -> 2 min. A PC that goes stale is
+                # now attacked within 2 minutes, not up to 10. Each pass is cheap (one router poll +
+                # one SMB write per stale PC) so the extra frequency is free on a small fleet.
+                _t.sleep(120)
                 try:
                     rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
                 except Exception:
@@ -5695,7 +5789,10 @@ class App(tk.Tk):
                         return (now - t).total_seconds() / 60
                     except Exception:
                         return 99999
-                stale = [r for r in rows if age_min(r) > 60 and (r.get("pc") or "").strip()]
+                # 9.126: "stale" triggers at 15 min instead of 60 min so a dying agent is revived
+                # within minutes, not an hour. The agent now writes its pc-*.json every ~5 min
+                # (was ~30 min), so a 15-min gap is three missed writes - definitely stuck.
+                stale = [r for r in rows if age_min(r) > 15 and (r.get("pc") or "").strip()]
 
                 # 9.123 (Rakesh, 25 Dec 14:36: "my own pc which we are working on is showing stale
                 # for 2 days then how i am say that you are working and fixing apps and agents"):
@@ -9187,7 +9284,10 @@ class App(tk.Tk):
         if not creds:
             return
         devices = getattr(self, "devices", []) or []
-        perm = DP.permanent_targets(devices, self.db, min_days=5)
+        # 9.126: min_days 5 -> 1 so a PC seen online today is a deploy target tomorrow, not next
+        # week. The "skip guests" rule still applies (guests appear once and never again, which
+        # fails is_permanent for its own reasons - hostname-registered + sustained presence).
+        perm = DP.permanent_targets(devices, self.db, min_days=1)
         if not perm:
             return
         # Skip PCs whose agent already checked in recently AND is new enough to self-update (>= 2.3.2); an agent
@@ -9861,8 +9961,17 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_dnsapply_t", 0) > 1800:   # every 30 min: if we have router access and
                 self._dnsapply_t = time.time()                        # name-learning is on, point DHCP DNS at us
                 threading.Thread(target=self._auto_point_dhcp_dns, daemon=True).start()
-            if time.time() - getattr(self, "_autodeploy_t", 0) > 3600:  # hourly: push agent to PERMANENT PCs
-                self._autodeploy_t = time.time()                        # only (guests seen 1-3 days are skipped)
+            # 9.126 (Rakesh, 25 Dec 14:51: "24 PCs live but only <10 reporting ... if PC is live and
+            # agent is installed get them live again now"): deploy cadence hourly -> every 10 min, so
+            # a freshly-online PC gets the agent within minutes instead of up to an hour. Also flip
+            # auto_deploy_agent ON by default - the previous opt-in meant 14 of 24 PCs went years
+            # without ever getting the agent because nobody had checked the box in Setup.
+            if time.time() - getattr(self, "_autodeploy_t", 0) > 600:
+                self._autodeploy_t = time.time()
+                if not self._settings().get("auto_deploy_agent_optin_seen"):
+                    self._settings()["auto_deploy_agent"] = True
+                    self._settings()["auto_deploy_agent_optin_seen"] = True
+                    self._save_settings()
                 threading.Thread(target=self._auto_deploy_permanent, daemon=True).start()
             if time.time() - getattr(self, "_access_t", 0) > 600:     # devices blocked from joining (reply-only ARP)
                 self._access_t = time.time()

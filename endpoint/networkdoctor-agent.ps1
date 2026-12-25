@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.54"
+$AgentVersion = "2.9.55"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -5803,7 +5803,12 @@ while ($true) {
             }
         }
     }
-    if ($tick % 600 -eq 0) { Send-Details; Lock-Gateway }  # every ~30 min: refresh details, re-pin router
+    # 2.9.55 (Rakesh, 25 Dec 14:51: "24 PCs live but only <10 reporting - make agents more responsive"):
+    # pc-*.json heartbeat cadence 30 min -> 5 min. Admin-side 'stale' threshold is now 15 min, so a
+    # 5-min cadence gives 3 misses before revival kicks in, which is strict but not flappy. Lock-Gateway
+    # stays on the slower 30-min cadence - it only matters when the gateway changes.
+    if ($tick % 100 -eq 0) { Send-Details }                 # every ~5 min: fresh pc-*.json for the admin
+    if ($tick % 600 -eq 0) { Lock-Gateway }                # every ~30 min: re-pin router
     if ($tick % 600 -eq 0) { Invoke-AutoCare }            # every ~30 min: is the weekly tidy-up due and is the PC idle?
     if ($tick % 40 -eq 0) { try { Invoke-SelfHeal } catch {} }  # every ~2 min: fix this PC's own network/agent issues (cooldowns inside)
     if ($tick % 200 -eq 0) { try { Backup-Due } catch {} }  # every ~10 min in the day: weekly backup if due + PC free
