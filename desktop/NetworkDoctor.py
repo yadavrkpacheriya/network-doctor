@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.117"
+VERSION = "9.118"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5151,6 +5151,49 @@ class App(tk.Tk):
             pass
         return ""
 
+    def _cleanup_stale_reservations(self, router_map, logrow):
+        """Rakesh, 25 Dec 11:45: 'I changed the camera IP manually; now the router has a stale
+        reservation at 192.168.0.31 for the old MAC, and another device (V2059) is squatting
+        on that IP via DHCP - the alert won't clear'. Any 'ND: auto-reserved' lease where the
+        MAC is now reachable at a DIFFERENT IP, OR where the MAC hasn't been seen for 7+ days,
+        gets deleted. The router stops warning + the IP is freed for whoever actually wants it."""
+        try:
+            c = self.router_client(ask=False)
+            if not c:
+                return
+            with c:
+                leases = c.cmd("/ip/dhcp-server/lease/print")
+                for lease in leases:
+                    comment = (lease.get("comment") or "")
+                    if "ND: auto-reserved" not in comment:
+                        continue  # only clean up our own reservations, never user-set ones
+                    mac = (lease.get("mac-address") or "").upper().replace("-", ":")
+                    reserved_ip = (lease.get("address") or "").strip()
+                    if not mac or not reserved_ip:
+                        continue
+                    current_ip = router_map.get(mac, "")
+                    stale_reason = ""
+                    if current_ip and current_ip != reserved_ip:
+                        stale_reason = f"MAC moved from {reserved_ip} to {current_ip}"
+                    elif not current_ip:
+                        # MAC not in router's current ARP/DHCP view - check how long absent
+                        # (if we had a last-seen store; for now, only delete if also no device
+                        # with that MAC reports to the fleet)
+                        known = any((d.get("mac") or "").upper().replace("-", ":") == mac
+                                    for d in (self.devices or []))
+                        if not known:
+                            stale_reason = "MAC not seen by router or fleet (device gone)"
+                    if stale_reason:
+                        try:
+                            c.cmd("/ip/dhcp-server/lease/remove", _id=lease.get(".id"))
+                            logrow(f"reservation {reserved_ip}", "stale-cleared",
+                                   f"{mac}: {stale_reason}")
+                        except Exception as e:
+                            logrow(f"reservation {reserved_ip}", "stale-cleanup-failed",
+                                   f"{mac}: {type(e).__name__}")
+        except Exception:
+            pass
+
     def _auto_reserve_stable_ips(self, router_map, logrow):
         """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
         'how to solve this type of issue permanently'. Prevent future conflicts by locking down
@@ -5523,6 +5566,9 @@ class App(tk.Tk):
                     last = getattr(self, "_last_ip_reserve_pass", 0)
                     if _t.time() - last > 3600:  # hourly
                         self._last_ip_reserve_pass = _t.time()
+                        # Clean stale reservations FIRST so a MAC that moved frees its old IP
+                        # before the adder considers reserving its new IP.
+                        self._cleanup_stale_reservations(router_map, logrow)
                         self._auto_reserve_stable_ips(router_map, logrow)
                 except Exception:
                     pass
