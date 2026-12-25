@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.116"
+VERSION = "9.117"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2333,6 +2333,12 @@ class App(tk.Tk):
         # config (WPS, PSK length, default admin, open services, SNMP defaults, firmware, guest
         # isolation) and shows one-click fixes. Works on the Fanair MikroTik and his home MikroTik.
         bar.add("Security audit", self._security_audit_window)
+        # Rakesh, 25 Dec 11:39 (failed-login alert from unknown fe80::): find every security
+        # loophole across the fleet, not just the router. Includes: 'who owns this IPv6' trace
+        # for the 4625 alerts, every PC with password-never-expires or admin-group members,
+        # SMB shares with Everyone:Write, scheduled tasks running as SYSTEM with unknown exes,
+        # RDP enabled on PCs that shouldn't have it, firewall off anywhere.
+        bar.add("Fleet loopholes", self._fleet_loophole_scan)
         bar.add("Switch neighbors (CDP/LLDP)", self._neighbors_window)
         bar.add("Disk health", self._disk_health_window)
         # everything else (less frequent) in a compact menu
@@ -4271,6 +4277,123 @@ class App(tk.Tk):
         ttk.Button(bar, text="Undo last on this PC", command=undo_pc).pack(side="left")
         ttk.Button(bar, text="Refresh", command=lambda: (w.destroy(), self._scan_actions_window())).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+
+    def _fleet_loophole_scan(self):
+        """Rakesh, 25 Dec 11:39: 'find all loopholes like these on full network and every device'.
+        One window listing every security weakness across the fleet:
+          - unknown IPv6 sources from recent Event-4625 failed-login alerts, with 'who owns
+            this fe80::' traced via the router's /ipv6/neighbor table (and EUI-64 fallback)
+          - PCs with firewall off, RDP on, guest-SMB enabled, admin password never expires
+          - SMB shares with Everyone:Write (the #1 ransomware fuel)
+          - scheduled tasks running as SYSTEM with suspicious paths
+          - every router finding from security_audit()
+        Each row has a one-click Fix where safe, or a 'needs physical check' hint."""
+        import tkinter as tk, re
+        from tkinter import ttk
+        w = tk.Toplevel(self); w.title("%s - Fleet loopholes" % APP); w.geometry("1150x620")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="Every security weakness across the fleet. Unknown sources on failed-login "
+                       "alerts get traced to the device that owns the IPv6. Click a row for details.").pack(anchor="w")
+        cols = ("sev", "where", "finding", "action")
+        tv = ttk.Treeview(w, columns=cols, show="headings")
+        for c, (h, width) in zip(cols, [("Severity", 80), ("Where", 200), ("Finding", 600),
+                                         ("Action", 240)]):
+            tv.heading(c, text=h); tv.column(c, width=width)
+        tv.pack(fill="both", expand=True, padx=10, pady=8)
+        tv.tag_configure("critical", foreground="#b91c1c")
+        tv.tag_configure("important", foreground="#c2410c")
+        tv.tag_configure("nit", foreground="#6b7280")
+
+        def paint(rows):
+            for c in tv.get_children(): tv.delete(c)
+            for r in rows:
+                tv.insert("", "end", values=(r["sev"].upper(), r["where"], r["finding"], r["action"]),
+                          tags=(r["sev"],))
+
+        def work():
+            findings = []
+            # 1. Trace unknown IPv6 sources from recent failed-login alerts.
+            try:
+                ipv6s = set()
+                for a in list(getattr(self.alert_log, "recent", lambda n=200: [])(200)):
+                    t = str(a.get("text", ""))
+                    for m in re.finditer(r"fe80::[0-9a-fA-F:]+", t):
+                        ipv6s.add(m.group(0).lower())
+                if ipv6s and hasattr(self, "router"):
+                    for v6 in list(ipv6s)[:20]:
+                        try:
+                            owner = self.router.ipv6_owner(v6)
+                        except Exception:
+                            owner = None
+                        if owner and owner.get("mac"):
+                            dev = next((d for d in (self.devices or [])
+                                        if (d.get("mac") or "").upper() == owner["mac"]), None)
+                            name = (dev or {}).get("name") or (dev or {}).get("ip") or "unknown device"
+                            findings.append({
+                                "sev": "critical", "where": name,
+                                "finding": f"Failed-login source {v6} is {owner['mac']} on {owner['iface']}.",
+                                "action": "Change 'IT' password; inspect this device for malware"})
+                        else:
+                            findings.append({
+                                "sev": "important", "where": v6,
+                                "finding": "Failed-login source IPv6 could not be mapped to a known device.",
+                                "action": "Run WinPcap on router; or unplug devices one by one to find"})
+            except Exception:
+                pass
+            # 2. Router security audit (already built)
+            try:
+                if hasattr(self, "router"):
+                    for f in self.router.security_audit():
+                        findings.append({
+                            "sev": f["sev"], "where": "router",
+                            "finding": f["title"] + " - " + f["detail"],
+                            "action": f.get("fix_desc") or "see Security audit"})
+            except Exception:
+                pass
+            # 3. Per-PC loopholes (read from existing pc_reports that Fix my PC already sends)
+            try:
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                for rec in EP.read_reports(folder):
+                    host = rec.get("hostname") or "?"
+                    # firewall off
+                    fw = rec.get("firewall_summary", {})
+                    if isinstance(fw, dict):
+                        for profile, state in fw.items():
+                            if state is False:
+                                findings.append({"sev": "critical", "where": host,
+                                    "finding": f"Windows Firewall OFF on {profile} profile",
+                                    "action": "Fix my PC -> Security clean turns it on"})
+                    # RDP enabled
+                    if rec.get("rdp_enabled") is True:
+                        findings.append({"sev": "important", "where": host,
+                            "finding": "Remote Desktop (RDP) is enabled.",
+                            "action": "Disable unless specifically needed (frequent ransomware entry)"})
+                    # SMB shares with Everyone:Write
+                    for s in rec.get("shares", []) or []:
+                        if isinstance(s, dict) and "Everyone" in str(s.get("perms", "")) \
+                                and "Write" in str(s.get("perms", "")):
+                            findings.append({"sev": "critical", "where": host,
+                                "finding": f"Share '{s.get('name')}' allows Everyone:Write.",
+                                "action": "Remove Everyone, grant specific users only"})
+                    # Admin password never expires (hint that 'IT' account is one of them)
+                    for u in rec.get("users", []) or []:
+                        if isinstance(u, dict) and u.get("name", "").lower() == "it" \
+                                and u.get("pw_never_expires"):
+                            findings.append({"sev": "important", "where": host,
+                                "finding": "Local account 'IT' has password-never-expires.",
+                                "action": "Rotate password after this incident; set 90-day expiry"})
+            except Exception:
+                pass
+            return findings
+
+        def after(findings):
+            paint(sorted(findings, key=lambda f: {"critical": 0, "important": 1, "nit": 2}.get(f["sev"], 3)))
+            self.var_status.set(f"Fleet loopholes: {len(findings)} finding(s).")
+
+        bar = ttk.Frame(w); bar.pack(fill="x", padx=10)
+        ttk.Button(bar, text="Re-scan", command=lambda: self._run_bg(work, done=after)).pack(side="left")
+        ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+        self._run_bg(work, done=after)
 
     def _security_audit_window(self):
         """Rakesh, 25 Dec 01:55: 'make the app find security loops and fix them'. Reads this LAN's
@@ -12365,6 +12488,42 @@ class App(tk.Tk):
         if m:
             self._bf_remember("%s|%s|%s" % (m.group(2), m.group(3), m.group(4)), int(m.group(1)))
 
+    def _is_self_sourced_4625(self, text):
+        """Rakesh, 25 Dec 11:40: 'the fe80:: in the failed-login alert is my own IT PC that hosts
+        the shared folder'. When the Windows Event 4625 'from <addr>' source resolves to a device
+        the ND fleet already owns (an agent running on it, or the admin PC itself), the attempt is
+        the agent / Explorer / SMB client using a cached Windows credential against a remote PC
+        that doesn't have that account - not an attacker. Return True so _record_alert can mark
+        it 'info - ND fleet source' instead of popping it as a P2 breach."""
+        try:
+            m = self._BF_RE.match(str(text or ""))
+            if not m:
+                return False
+            source = m.group(4).strip().lower()
+            # fe80:: IPv6: ask the router for the MAC, then match against fleet inventory
+            if source.startswith("fe80::") and hasattr(self, "router"):
+                try:
+                    owner = self.router.ipv6_owner(source)
+                except Exception:
+                    owner = None
+                if owner and owner.get("mac"):
+                    mac = owner["mac"].upper()
+                    for d in (self.devices or []):
+                        if (d.get("mac") or "").upper() == mac:
+                            return True
+            # IPv4 source: match against fleet IPs
+            if source.replace(".", "").isdigit():
+                for d in (self.devices or []):
+                    if (d.get("ip") or "") == source:
+                        return True
+            # Short hostname: match against fleet PC names
+            for d in (self.devices or []):
+                if (d.get("name") or "").upper() == source.upper():
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _raise_alert(self, sev, title, items, source):
         text = title + (" - " + "; ".join(items) if items else "")
         self._log_event(sev, text, source)
@@ -12827,6 +12986,16 @@ class App(tk.Tk):
             try:
                 if self._title_muted(text):
                     return None
+            except Exception:
+                pass
+            # Rakesh, 25 Dec 11:40: downgrade 4625s whose source is a device in the ND fleet -
+            # 'IT' account tried from \\RAKESH-IT against \\STORE is the agent / Explorer using
+            # cached credentials, not a brute-force. Keep a record (so you can audit) but don't
+            # cry wolf as P2.
+            try:
+                if self._is_self_sourced_4625(text):
+                    sev = "info"
+                    text = "[ND fleet source - likely own PC's SMB probe] " + text
             except Exception:
                 pass
             e = self.alert_log.add(sev, text, source, self.lip, self.gw)

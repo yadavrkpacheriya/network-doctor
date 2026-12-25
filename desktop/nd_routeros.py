@@ -606,6 +606,49 @@ class RouterOS:
 
         return findings
 
+    def ipv6_owner(self, link_local):
+        """Rakesh, 25 Dec 11:39: alert shows failed logins from fe80::253f:fa41:521d:ba9e on two
+        PCs, but Mukesh didn't do it. Who owns that IPv6? The MikroTik's /ipv6/neighbor table
+        has every link-local address + the MAC that claimed it. Returns {'mac', 'iface', 'name'}
+        or None if unknown. The MAC then cross-references the device inventory to name the
+        culprit instead of leaving Rakesh guessing. Falls back to /interface/bridge/host when
+        /ipv6/neighbor isn't populated (some RouterOS versions)."""
+        target = (link_local or "").strip().lower()
+        if not target:
+            return None
+        try:
+            for n in self.cmd("/ipv6/neighbor/print"):
+                addr = (n.get("address") or "").lower()
+                if addr == target:
+                    return {"mac": (n.get("mac-address") or "").upper(),
+                            "iface": n.get("interface", ""),
+                            "name": ""}
+        except Exception:
+            pass
+        # Fallback: match the last 64 bits of the IPv6 against bridge host MAC. EUI-64 spec
+        # inverts bit 7 of the MAC's first byte; try both interpretations.
+        try:
+            tail = target.split("::", 1)[-1]
+            parts = tail.split(":")
+            if len(parts) >= 4:
+                # Rebuild MAC candidates from the last 64 bits (padding missing hextets with 0).
+                p = [x.zfill(4) for x in parts[-4:]]
+                hex12 = "".join(p)
+                if len(hex12) == 16 and hex12[6:10] == "fffe":
+                    hex12 = hex12[:6] + hex12[10:]
+                if len(hex12) == 12:
+                    b = [hex12[i:i+2] for i in range(0, 12, 2)]
+                    # Flip bit 7 of first octet (EUI-64 rule)
+                    try: b[0] = "%02x" % (int(b[0], 16) ^ 2)
+                    except Exception: pass
+                    cand = ":".join(b).upper()
+                    for h in self.cmd("/interface/bridge/host/print"):
+                        if (h.get("mac-address") or "").upper() == cand:
+                            return {"mac": cand, "iface": h.get("on-interface", ""), "name": ""}
+        except Exception:
+            pass
+        return None
+
     def mac_to_current_ip(self):
         """Rakesh, 25 Dec 10:29: 'how will it find changed IP systems and cameras'. The router is
         the source of truth for current IP of every device on the LAN - its DHCP leases and ARP
