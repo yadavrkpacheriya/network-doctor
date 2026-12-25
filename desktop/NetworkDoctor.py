@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.114"
+VERSION = "9.115"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5160,28 +5160,50 @@ class App(tk.Tk):
             })
             self.watchdog_log = self.watchdog_log[:200]
 
-        def reachable_target(name, last_ip, mac):
-            """Return a (target, how) tuple of the first reach path that pings OK, or (None, why)."""
-            tried = []
-            # 1) hostname -> fresh IP via DNS/NetBIOS
+        def router_mac_to_ip():
+            """Snapshot of every MAC->current-IP from the router (DHCP leases + ARP). Cached one
+            pass. Returns {} if the router isn't connected right now - the other reach paths cover it."""
             try:
-                fresh = socket.gethostbyname(name)
-                tried.append(f"dns={fresh}")
-                if subprocess.run(["ping", "-n", "1", "-w", "800", fresh],
-                                  capture_output=True, timeout=5).returncode == 0:
-                    return name, f"dns -> {fresh}"
+                return self.router.mac_to_current_ip() if hasattr(self, "router") else {}
             except Exception:
-                tried.append("dns=fail")
+                return {}
+        router_map = router_mac_to_ip()
+
+        def reachable_target(name, last_ip, mac):
+            """Return (target, how) of the first reach path that pings OK, or (None, why)."""
+            tried = []
+            # 0) router's DHCP/ARP tables - works for PCs AND cameras, no DNS needed, instant
+            if mac:
+                norm_mac = mac.replace("-", ":").upper()
+                fresh = router_map.get(norm_mac)
+                if fresh:
+                    tried.append(f"router={fresh}")
+                    try:
+                        if subprocess.run(["ping", "-n", "1", "-w", "800", fresh],
+                                          capture_output=True, timeout=5).returncode == 0:
+                            return fresh, f"router MAC->IP -> {fresh}"
+                    except Exception:
+                        pass
+            # 1) hostname -> fresh IP via DNS/NetBIOS (PCs only - cameras rarely register DNS)
+            if name and not name.startswith("cam"):
+                try:
+                    fresh = socket.gethostbyname(name)
+                    tried.append(f"dns={fresh}")
+                    if subprocess.run(["ping", "-n", "1", "-w", "800", fresh],
+                                      capture_output=True, timeout=5).returncode == 0:
+                        return name, f"dns -> {fresh}"
+                except Exception:
+                    tried.append("dns=fail")
             # 2) last-known IP
             if last_ip:
                 tried.append(f"last={last_ip}")
                 try:
                     if subprocess.run(["ping", "-n", "1", "-w", "800", last_ip],
                                       capture_output=True, timeout=5).returncode == 0:
-                        return name, f"last-ip -> {last_ip}"
+                        return (name or last_ip), f"last-ip -> {last_ip}"
                 except Exception:
                     pass
-            # 3) ARP-table MAC match (handles DHCP-changed IP when DNS is also stale)
+            # 3) local ARP-table MAC match (fallback when router API is unreachable)
             if mac:
                 try:
                     arp = subprocess.run(["arp", "-a"], capture_output=True, timeout=5, text=True)
@@ -5194,7 +5216,7 @@ class App(tk.Tk):
                                 tried.append(f"arp={found}")
                                 if subprocess.run(["ping", "-n", "1", "-w", "800", found],
                                                   capture_output=True, timeout=5).returncode == 0:
-                                    return name, f"arp-mac -> {found}"
+                                    return (name or found), f"local-arp MAC -> {found}"
                 except Exception:
                     tried.append("arp=fail")
             return None, "unreachable (" + ", ".join(tried) + ")"
@@ -5286,6 +5308,34 @@ class App(tk.Tk):
                             "Agent")
                     except Exception:
                         pass
+
+                # ----- Camera IP refresh (Rakesh, 25 Dec 10:29) -----
+                # Every registered camera: if the router now shows a different IP for its MAC
+                # (DHCP reassignment, or static IP changed), update the registry so Camera
+                # health / Fix-everything / NVR dedupe all use the fresh IP immediately. Zero
+                # user action - the router is the source of truth.
+                try:
+                    reg = self._settings().get("camera_registry") or {}
+                    if reg and router_map:
+                        from nd_camreg import cameras as _cams
+                        moved = 0
+                        for cam in _cams(reg):
+                            mac_norm = (cam.get("mac") or "").replace("-", ":").upper()
+                            if not mac_norm:
+                                continue
+                            fresh = router_map.get(mac_norm)
+                            old = (cam.get("ip") or "").strip()
+                            if fresh and fresh != old:
+                                cam["ip"] = fresh
+                                moved += 1
+                                logrow(f"cam {cam.get('name') or mac_norm}", "ip-updated",
+                                       f"{old or 'unknown'} -> {fresh} (from router DHCP/ARP)")
+                        if moved:
+                            self._save_settings()
+                            self._log_event("info",
+                                f"Watchdog: corrected IP on {moved} camera(s) after DHCP change.", "Camera")
+                except Exception:
+                    pass
             except Exception:
                 pass
 

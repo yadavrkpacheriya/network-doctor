@@ -606,6 +606,34 @@ class RouterOS:
 
         return findings
 
+    def mac_to_current_ip(self):
+        """Rakesh, 25 Dec 10:29: 'how will it find changed IP systems and cameras'. The router is
+        the source of truth for current IP of every device on the LAN - its DHCP leases and ARP
+        table know who has which IP RIGHT NOW. Returns {MAC: ip} merged from both. The watchdog
+        uses this to find a PC or camera whose IP changed since its last report, by MAC alone."""
+        out = {}
+        def _norm(m):
+            return (m or "").replace("-", ":").upper().strip()
+        # DHCP leases: definitive for DHCP-assigned devices (most PCs and most cameras)
+        try:
+            for lease in self.cmd("/ip/dhcp-server/lease/print"):
+                mac = _norm(lease.get("mac-address"))
+                ip = (lease.get("address") or "").strip()
+                if mac and ip and lease.get("status") in ("bound", "dynamic", None):
+                    out[mac] = ip
+        except Exception:
+            pass
+        # ARP table: covers static-IP devices too (NVRs often get a static IP from the router)
+        try:
+            for arp in self.cmd("/ip/arp/print"):
+                mac = _norm(arp.get("mac-address"))
+                ip = (arp.get("address") or "").strip()
+                if mac and ip and arp.get("complete") != "false":
+                    out.setdefault(mac, ip)  # DHCP lease wins over an older ARP cache
+        except Exception:
+            pass
+        return out
+
     def neighbors(self):
         """CDP + LLDP neighbor discovery (Rakesh, 25 Dec - the Cisco/Vendor-X video). Returns the
         rows the router sees on each port: what's connected, which vendor, model, port on the
