@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.133"
+VERSION = "9.134"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2346,6 +2346,12 @@ class App(tk.Tk):
         bar = nd_tabs.ButtonBar(barwrap, pady=(0, 0))
         self._livepcs_bar = bar     # kept so _tab_changed can force a reflow when the page becomes visible
         bar.add("Fix everything + update agents", self._livepcs_fix_everything, style="Big.TButton")
+        # 9.134 (Rakesh, 25 Dec 17:28: "i updated the app and run fix everything its not asking for
+        # any password"): direct button so the admin login dialog can be opened explicitly, not only
+        # as a conditional side-effect of Fix everything. One click, enter creds, future deploys use
+        # them silently.
+        bar.add("Set admin login (for pushing agent)", lambda: self._prompt_and_save_admin_login(
+            [{"pc": "old-agent PCs", "ip": ""}]))
         bar.add("Remote desktop", lambda: self.open_remote_desktop(self._livepcs_selected_name()))
         bar.add("Quick scan", lambda: self._livepcs_scan_all("quickscan"))
         bar.add("Deep scan + clean", lambda: self._livepcs_scan_all("fullscan"))
@@ -5133,14 +5139,13 @@ class App(tk.Tk):
             msg += "Continue?"
             if not messagebox.askyesno(APP, msg):
                 return
-            # 9.133 (Rakesh, 25 Dec 17:12: "save these credentials in network doctor so when i click
-            # on fix everything now it can use it for fix everything"). If no admin login is saved
-            # AND there are old-agent PCs that need an SMB push, ask once right here, save it to the
-            # encrypted admin_logins setting, and the deploy path picks it up on the same click. Only
-            # prompts when actually needed (no prompt if every PC is already on the self-updating
-            # agent). Password is stored by the existing DP.save_admin_login path - same encryption
-            # the Setup page uses. Never leaves this PC.
-            if old and not DP.admin_creds(self._settings().get("admin_logins") or []):
+            # 9.133/9.134 (Rakesh, 25 Dec 17:12/17:28: "save these credentials in network doctor
+            # so when i click on fix everything now it can use it for fix everything" / "I updated
+            # the app and ran fix everything its not asking for any password"). ALWAYS show the
+            # prompt when there are PCs still on old agents AND the stored creds haven't been
+            # verified this session. 9.133 was gated on 'not admin_creds' which skipped the prompt
+            # whenever a leftover-but-wrong entry sat in admin_logins.
+            if old and not getattr(self, "_admin_login_confirmed", False):
                 self._prompt_and_save_admin_login(old)
             # Queue the full fix for all current-agent PCs (reaches every 2.3.2+ agent over the LAN).
             self.queue_agent_want("ALL", "fix-all", True)
@@ -9385,16 +9390,17 @@ class App(tk.Tk):
                 return
             try:
                 store = self._settings().setdefault("admin_logins", [])
-                # Store in the same shape the existing Setup card writes - DP.admin_creds reads it.
-                try:
-                    # If the module exposes a helper for encrypted write, use it; else fall back.
-                    DP.save_admin_login(store, u, p) if hasattr(DP, "save_admin_login") else store.append({"user": u, "password": p})
-                except Exception:
-                    store.append({"user": u, "password": p})
+                # 9.134: use DP.admin_set (the actual Setup-card path). 9.133 called a non-existent
+                # save_admin_login and fell back to a dict with {'user','password'} - but admin_creds
+                # reads 'pw' (encrypted via RO.protect), not 'password', so the saved creds were
+                # invisible to the deploy loop and the fix never actually used them.
+                DP.admin_set(store, "default", u, p)
                 s = sv.get().strip()
                 if s:
                     self._settings()["endpoint_dir"] = s
                 self._save_settings()
+                # Mark this session's creds as fresh so the dialog does not re-fire on later clicks.
+                self._admin_login_confirmed = True
                 saved[0] = True
             finally:
                 dlg.destroy()
