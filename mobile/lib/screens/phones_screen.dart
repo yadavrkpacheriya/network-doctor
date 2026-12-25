@@ -412,7 +412,39 @@ class _PhonesScreenState extends State<PhonesScreen> {
           // sent" actually says afterwards "Lock → failed: Device Admin not granted" or "Lock → ok (12s)",
           // instead of the admin never finding out whether the tap did anything (Rakesh, 23 Dec audit).
           () {
-            final rc = (p['recent_cmd_results'] as List?) ?? const [];
+            final rcAll = (p['recent_cmd_results'] as List?) ?? const [];
+            // 1.134.0 (Rakesh, 25 Dec 21:45: "Latest agent but it's still showing error because
+            // it's latest"): hide "Agent X does not know cmd" errors whose agent version X is
+            // OLDER than the phone's CURRENT agent - those errors were from before the self-update
+            // and are no longer true. Result: the moment a phone updates past the problem version,
+            // the stale error chip disappears on its own. Also drop anything older than 6h.
+            List<int> parse(String s) =>
+                s.split('.').map((x) => int.tryParse(x) ?? 0).toList();
+            bool verAtLeast(String cur, String need) {
+              try {
+                final a = parse(cur); final b = parse(need);
+                for (int i = 0; i < b.length; i++) {
+                  final c = i < a.length ? a[i] : 0;
+                  if (c > b[i]) return true;
+                  if (c < b[i]) return false;
+                }
+                return true;
+              } catch (_) { return false; }
+            }
+            final curAgent = (p['agent'] ?? '').toString();
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            final rc = rcAll.where((r) {
+              if (r is! Map) return false;
+              final at = (r['at'] as num?)?.toInt() ?? 0;
+              if (at > 0 && nowMs - at > 6 * 3600 * 1000) return false;  // stale > 6h
+              final reason = (r['reason'] ?? '').toString();
+              final m = RegExp(r"Agent (\d+\.\d+\.\d+) does not know").firstMatch(reason);
+              if (m != null && curAgent.isNotEmpty) {
+                final whenAgent = m.group(1)!;
+                if (verAtLeast(curAgent, whenAgent) && curAgent != whenAgent) return false;
+              }
+              return true;
+            }).toList();
             if (rc.isEmpty) return const SizedBox.shrink();
             String ago(num at) {
               final m = ((DateTime.now().millisecondsSinceEpoch - at.toInt()) / 60000).round();
@@ -640,16 +672,38 @@ class _PhonesScreenState extends State<PhonesScreen> {
   /// capability name. If the phone's reported caps list doesn't include it, the chip renders
   /// disabled with a tooltip showing which agent version adds the feature - no more tapping
   /// Grant permissions on a 1.14.16 phone just to get 'unknown cmd' back.
+  /// 1.134.0 (Rakesh, 25 Dec 21:45: "Latest agent but it's still showing error because it's
+  /// latest"): version compare is authoritative. If the phone's current agent version is
+  /// >= needsAgent, the capability is available regardless of a stale caps list. The caps
+  /// field was a secondary hint but cached heartbeats can lag a self-update by a cycle, so
+  /// trusting it strictly made a 1.14.36 phone look like it couldn't do commands that 1.14.16+
+  /// has supported for ages. Version check first, caps only as a fallback for unknown versions.
   Widget _actionChip(IconData icon, String label, VoidCallback onTap,
       {Map<String, dynamic>? phone, String? capability, String? needsAgent}) {
-    // Legacy call site without phone context: behave as before (always enabled).
     final caps = (phone?['caps'] as List?)?.cast<String>() ?? const <String>[];
-    final hasCap = capability == null || caps.isEmpty || caps.contains(capability);
     // caps==[] means an OLD agent that never sent the field. Treat core cmds as supported
     // (locate/lock/ring have been in every version); gate only the newer ones so the chip
     // still works for the commands those old agents did handle.
     const alwaysThere = {'locate', 'lock', 'ring', 'stopring', 'wipe', 'message', 'shoot'};
+    // Version-compare first: a phone on an agent newer than needsAgent gets the chip enabled
+    // even if caps hasn't been refreshed since the self-update.
+    bool versionAtLeast = false;
+    if (needsAgent != null && phone?['agent'] != null) {
+      try {
+        List<int> parse(String s) =>
+            s.split('.').map((x) => int.tryParse(x) ?? 0).toList();
+        final cur = parse(phone!['agent'].toString());
+        final need = parse(needsAgent);
+        for (int i = 0; i < need.length; i++) {
+          final c = i < cur.length ? cur[i] : 0;
+          if (c > need[i]) { versionAtLeast = true; break; }
+          if (c < need[i]) { versionAtLeast = false; break; }
+          if (i == need.length - 1) versionAtLeast = true;
+        }
+      } catch (_) {}
+    }
     final available = capability == null ||
+        versionAtLeast ||
         caps.contains(capability) ||
         (caps.isEmpty && alwaysThere.contains(capability));
     if (available) {
