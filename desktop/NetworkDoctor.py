@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.113"
+VERSION = "9.114"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4198,6 +4198,8 @@ class App(tk.Tk):
         #      -Mode update, all from HERE - no one walks to the PC, no one pastes a cmd.
         ttk.Button(bar, text="Auto-update ALL (push + queue)",
                    command=self._auto_update_fleet, style="Big.TButton").pack(side="left", padx=6)
+        ttk.Button(bar, text="Watchdog log",
+                   command=self._watchdog_log_window).pack(side="left", padx=6)
         ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
         fill()
@@ -5004,6 +5006,32 @@ class App(tk.Tk):
             pass
         return ""
 
+    def _watchdog_log_window(self):
+        """Rakesh, 25 Dec 10:18: visible per-PC log of what the watchdog tried, why it failed
+        (unreachable / SMB blocked / WinRM blocked) and what succeeded - no guessing."""
+        import tkinter as tk
+        from tkinter import ttk
+        w = tk.Toplevel(self); w.title("%s - Watchdog log" % APP); w.geometry("900x480")
+        ttk.Label(w, padding=(10, 8), foreground="#5b21b6",
+                  text="Every revival attempt the background watchdog has made. Runs every 10 min "
+                       "on stale-but-online PCs. Newest first.").pack(anchor="w")
+        cols = ("at", "pc", "result", "detail")
+        tv = ttk.Treeview(w, columns=cols, show="headings")
+        for c, (h, width) in zip(cols, [("Time", 80), ("PC", 140), ("Result", 100), ("Detail", 560)]):
+            tv.heading(c, text=h); tv.column(c, width=width)
+        tv.pack(fill="both", expand=True, padx=10, pady=8)
+        def fill():
+            for c in tv.get_children(): tv.delete(c)
+            for row in getattr(self, "watchdog_log", []):
+                tag = row["result"]
+                tv.insert("", "end", values=(row["at"], row["pc"], row["result"], row["detail"]), tags=(tag,))
+            tv.tag_configure("revived", foreground="#047857")
+            tv.tag_configure("failed", foreground="#b91c1c")
+            tv.tag_configure("unreachable", foreground="#6b7280")
+        ttk.Button(w, text="Refresh", command=fill).pack(side="left", padx=10, pady=(0, 10))
+        ttk.Button(w, text="Close", command=w.destroy).pack(side="right", padx=10, pady=(0, 10))
+        fill()
+
     def _auto_update_fleet(self):
         """Rakesh, 25 Dec 09:58: 'no manual cmds, everything auto'. One click updates every PC
         in the fleet with zero user action on the target PCs. Two parallel strategies:
@@ -5105,23 +5133,80 @@ class App(tk.Tk):
         self._run_bg(work, done=after)
 
     def _agent_revival_loop(self):
-        """Rakesh, 25 Dec 10:08: 'PCs are on but agents are not responding'. Every 10 minutes,
-        find PCs that are stale (no report in 1h+) but still answer a ping. For each, do a full
-        silent revive: SMB-copy the current agent payload to \\<PC>\\C$\\ProgramData\\
-        NetworkDoctor\\agent\\, (re)create and fire the 'NetworkDoctor_Agent' scheduled task so
-        it runs every minute from now on. If the task was disabled by Windows Update / AV / a
-        user, this re-creates it. If the agent file was corrupted, this overwrites it. No clicks."""
-        import time as _t, subprocess, pathlib, os as _os, shutil
-        from datetime import datetime, timedelta
+        """Rakesh, 25 Dec 10:18: 'make watchdog more better in case of IP change or anything else'.
+        Hardened revival loop. Every 10 min, for each stale-but-online PC, tries multiple reach
+        paths in order and logs each attempt so Rakesh can see what worked / what didn't.
+
+        Reach paths per PC (first success wins):
+          1. Hostname via DNS/NetBIOS   - works even if DHCP gave the PC a new IP
+          2. Last-known IP              - works if DNS is broken but the lease held
+          3. ARP-table MAC match        - finds the PC by its known MAC on a new IP
+
+        Revival paths per PC (tries all - redundancy):
+          A. SMB file copy + schtasks   - the standard path
+          B. WinRM Invoke-Command       - when SMB is blocked but WinRM open (many Win11 PCs)
+          C. Queue update-now           - picked up by any surviving agent on next poll
+
+        Every attempt logged to self.watchdog_log (visible in Diagnose > Watchdog log) so you
+        see per-PC why a revival succeeded or failed instead of guessing."""
+        import time as _t, subprocess, pathlib, os as _os, shutil, socket
+        from datetime import datetime
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+
+        def logrow(pc, result, detail):
+            self.watchdog_log.insert(0, {
+                "at": datetime.now().strftime("%H:%M:%S"),
+                "pc": pc, "result": result, "detail": detail,
+            })
+            self.watchdog_log = self.watchdog_log[:200]
+
+        def reachable_target(name, last_ip, mac):
+            """Return a (target, how) tuple of the first reach path that pings OK, or (None, why)."""
+            tried = []
+            # 1) hostname -> fresh IP via DNS/NetBIOS
+            try:
+                fresh = socket.gethostbyname(name)
+                tried.append(f"dns={fresh}")
+                if subprocess.run(["ping", "-n", "1", "-w", "800", fresh],
+                                  capture_output=True, timeout=5).returncode == 0:
+                    return name, f"dns -> {fresh}"
+            except Exception:
+                tried.append("dns=fail")
+            # 2) last-known IP
+            if last_ip:
+                tried.append(f"last={last_ip}")
+                try:
+                    if subprocess.run(["ping", "-n", "1", "-w", "800", last_ip],
+                                      capture_output=True, timeout=5).returncode == 0:
+                        return name, f"last-ip -> {last_ip}"
+                except Exception:
+                    pass
+            # 3) ARP-table MAC match (handles DHCP-changed IP when DNS is also stale)
+            if mac:
+                try:
+                    arp = subprocess.run(["arp", "-a"], capture_output=True, timeout=5, text=True)
+                    for line in arp.stdout.splitlines():
+                        if mac.replace(":", "-").lower() in line.lower() \
+                                or mac.replace("-", ":").lower() in line.lower():
+                            parts = line.split()
+                            if parts and parts[0].count(".") == 3:
+                                found = parts[0]
+                                tried.append(f"arp={found}")
+                                if subprocess.run(["ping", "-n", "1", "-w", "800", found],
+                                                  capture_output=True, timeout=5).returncode == 0:
+                                    return name, f"arp-mac -> {found}"
+                except Exception:
+                    tried.append("arp=fail")
+            return None, "unreachable (" + ", ".join(tried) + ")"
+
         while True:
             try:
-                _t.sleep(600)  # 10 min between passes
+                _t.sleep(600)
                 try:
                     rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
                 except Exception:
                     continue
                 now = datetime.now()
-                # 'last_seen' is ISO-ish; parse defensively.
                 def age_min(r):
                     ls = r.get("last_seen") or r.get("newest") or ""
                     try:
@@ -5129,7 +5214,7 @@ class App(tk.Tk):
                         return (now - t).total_seconds() / 60
                     except Exception:
                         return 99999
-                stale = [r for r in rows if age_min(r) > 60 and (r.get("ip") or "").strip()]
+                stale = [r for r in rows if age_min(r) > 60 and (r.get("pc") or "").strip()]
                 if not stale:
                     continue
                 try:
@@ -5146,43 +5231,62 @@ class App(tk.Tk):
                     continue
                 revived = 0
                 for r in stale:
-                    ip = (r.get("ip") or "").strip()
                     nm = (r.get("pc") or "").strip()
-                    if not ip or not nm:
+                    ip = (r.get("ip") or "").strip()
+                    mac = (r.get("mac") or self._mac_for_pc(ip, nm) if hasattr(self, "_mac_for_pc") else "") or ""
+                    target, how = reachable_target(nm, ip, mac)
+                    if not target:
+                        logrow(nm, "unreachable", how)
                         continue
-                    # Cheap ping: if the PC isn't pingable, skip - it's genuinely off, not broken.
+                    # Also queue update-now (path C) - if the dead agent happens to revive on its
+                    # own, this nudges it to the newest version at the same time.
+                    try: self.queue_agent_want(nm, "update-now", True)
+                    except Exception: pass
+                    paths_tried = []
+                    ok_detail = ""
+                    # Path A: SMB copy + schtasks (hostname-addressed, so DHCP changes don't matter)
                     try:
-                        ping = subprocess.run(["ping", "-n", "1", "-w", "800", ip],
-                                              capture_output=True, timeout=5)
-                        if ping.returncode != 0:
-                            continue
-                    except Exception:
-                        continue
-                    try:
-                        dst_dir = f"\\\\{nm}\\C$\\ProgramData\\NetworkDoctor\\agent"
+                        dst_dir = f"\\\\{target}\\C$\\ProgramData\\NetworkDoctor\\agent"
                         pathlib.Path(dst_dir).mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(str(tmp), f"{dst_dir}\\networkdoctor-agent.ps1")
-                        # Re-create the agent scheduled task (minutely background mode) so it
-                        # survives disables. /F replaces any existing task with the same name.
                         tr = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
                               r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" '
                               r'-Mode background')
                         subprocess.run(
-                            ["schtasks", "/Create", "/S", nm, "/SC", "MINUTE", "/MO", "1",
+                            ["schtasks", "/Create", "/S", target, "/SC", "MINUTE", "/MO", "1",
                              "/TN", "NetworkDoctor_Agent", "/TR", tr, "/F", "/RU", "SYSTEM"],
-                            capture_output=True, timeout=20)
-                        subprocess.run(["schtasks", "/Run", "/S", nm, "/TN", "NetworkDoctor_Agent"],
+                            capture_output=True, timeout=20, check=True)
+                        subprocess.run(["schtasks", "/Run", "/S", target, "/TN", "NetworkDoctor_Agent"],
                                        capture_output=True, timeout=20)
+                        ok_detail = f"SMB+schtasks via {how}"
+                    except Exception as e:
+                        paths_tried.append(f"SMB failed: {type(e).__name__}")
+                    # Path B: WinRM Invoke-Command - works when SMB is firewalled but WinRM open
+                    if not ok_detail:
+                        try:
+                            ps = ('powershell.exe -NoProfile -Command "Invoke-Command -ComputerName '
+                                  + target + ' -ScriptBlock {Start-ScheduledTask -TaskName '
+                                  r"'NetworkDoctor_Agent'" + '}"')
+                            r2 = subprocess.run(ps, shell=True, capture_output=True, timeout=20)
+                            if r2.returncode == 0:
+                                ok_detail = f"WinRM Start-ScheduledTask via {how}"
+                            else:
+                                paths_tried.append("WinRM failed")
+                        except Exception:
+                            paths_tried.append("WinRM n/a")
+                    if ok_detail:
                         revived += 1
-                    except Exception:
-                        continue
+                        logrow(nm, "revived", ok_detail)
+                    else:
+                        logrow(nm, "failed", how + "; " + "; ".join(paths_tried))
                 if revived:
                     try:
-                        self._log_event("info", f"Watchdog: revived {revived} stale-but-online PC(s)", "Agent")
+                        self._log_event("info",
+                            f"Watchdog: revived {revived}/{len(stale)} stale PC(s). See Diagnose > Watchdog log for details.",
+                            "Agent")
                     except Exception:
                         pass
             except Exception:
-                # Never let the loop die - sleep and try again next cycle.
                 pass
 
     def _wake_stale_and_update(self):
