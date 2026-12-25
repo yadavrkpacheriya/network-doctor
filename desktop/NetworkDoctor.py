@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.111"
+VERSION = "9.112"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -4185,12 +4185,14 @@ class App(tk.Tk):
         # WoL can't wake (laptops at home, powered off, no WoL support on the NIC).
         ttk.Button(bar, text="Install line for stuck PCs",
                    command=self._stale_fix_command).pack(side="left", padx=6)
-        # Rakesh, 25 Dec 09:46: 'all PC agents after 2.3.0 should be fully auto-updated TODAY via
-        # LAN or HTTP'. This queues 'update-now' for every reporting PC - 2.3.2+ agents poll it
-        # within ~2 min and self-update via /api/agent-dist (same URL+key they already use for
-        # reports). PCs on 2.3.0/2.3.1 need the stale-PC install line (button above) once.
-        ttk.Button(bar, text="Update all reporting PCs now",
-                   command=lambda: self._livepcs_update_all()).pack(side="left", padx=6)
+        # Rakesh, 25 Dec 09:46: 'all PC agents after 2.3.0 should be fully auto-updated TODAY'
+        # AND 25 Dec 09:58: 'no manual cmds'. One button that does BOTH paths with no user input:
+        #   1. Queue update-now for every 2.3.2+ reporting agent (they poll and self-update)
+        #   2. For PCs that are stale or on 2.3.0/2.3.1: SMB push from this IT PC to the target's
+        #      \\PC\C$\ProgramData\NetworkDoctor\agent\ and schedule a one-shot task that runs
+        #      -Mode update, all from HERE - no one walks to the PC, no one pastes a cmd.
+        ttk.Button(bar, text="Auto-update ALL (push + queue)",
+                   command=self._auto_update_fleet, style="Big.TButton").pack(side="left", padx=6)
         ttk.Button(bar, text="Refresh", command=fill).pack(side="left", padx=6)
         ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
         fill()
@@ -4996,6 +4998,106 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         return ""
+
+    def _auto_update_fleet(self):
+        """Rakesh, 25 Dec 09:58: 'no manual cmds, everything auto'. One click updates every PC
+        in the fleet with zero user action on the target PCs. Two parallel strategies:
+
+        (A) Queue 'update-now' for every PC that IS reporting - 2.3.2+ agents poll this within
+            ~2 min and self-update over LAN/HTTP via /api/agent-dist.
+
+        (B) For PCs that are stale (not reporting) or on pre-2.3.2 agents: SMB push from THIS
+            IT PC to \\<PC>\\C$\\ProgramData\\NetworkDoctor\\agent\\networkdoctor-agent.ps1 and
+            schtasks /Create /S \\<PC> /SC ONCE /ST <now+1min> /TN NetworkDoctor_Update /TR
+            'powershell -File ... -Mode update' /F /RU SYSTEM, then schtasks /Run. Admin creds
+            on this IT PC (Rakesh is IT Exec) cover the workgroup. PCs that refuse SMB are listed
+            as 'needs physical access' - the only honest answer for a PC with the firewall closed.
+
+        No input required. Runs off the UI thread. Progress + per-PC result in the status bar."""
+        from tkinter import messagebox
+        import subprocess, pathlib, os as _os
+        def work():
+            try:
+                rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+            except Exception:
+                rows = []
+            # (A) queue update-now for everyone - cheap, idempotent, picked up by 2.3.2+
+            queued = 0
+            for r in rows:
+                nm = (r.get("pc") or "").strip()
+                if nm:
+                    try:
+                        self.queue_agent_want(nm, "update-now", True)
+                        queued += 1
+                    except Exception:
+                        pass
+            # (B) SMB push for stale/too-old. The payload is our bundled 2.9.52 agent file.
+            try:
+                from nd_agent import FILES
+                payload = FILES.get("networkdoctor-agent.ps1", "")
+            except Exception:
+                payload = ""
+            if not payload:
+                return {"queued": queued, "pushed": 0, "refused": [], "note": "agent payload missing"}
+            # Decide who needs the SMB push: not reporting, OR reporting an agent < 2.3.2.
+            def too_old(v):
+                try:
+                    parts = [int(x) for x in str(v).split(".")[:3]]
+                    while len(parts) < 3: parts.append(0)
+                    return parts < [2, 3, 2]
+                except Exception:
+                    return True
+            needs_push = [r for r in rows
+                          if not (r.get("reporting") or "").lower().startswith("yes")
+                          or too_old(r.get("agent"))]
+            pushed, refused = 0, []
+            # Stage the payload once in TEMP so every target reads from the same file.
+            tmp = pathlib.Path(_os.environ.get("TEMP", "/tmp")) / "nd-agent-push.ps1"
+            try:
+                tmp.write_text(payload, encoding="utf-8")
+            except Exception:
+                return {"queued": queued, "pushed": 0, "refused": [r.get("pc") for r in needs_push],
+                        "note": "couldn't stage agent for push"}
+            for r in needs_push:
+                nm = (r.get("pc") or "").strip()
+                if not nm:
+                    continue
+                dst_dir = f"\\\\{nm}\\C$\\ProgramData\\NetworkDoctor\\agent"
+                dst = f"{dst_dir}\\networkdoctor-agent.ps1"
+                try:
+                    # Copy the file. If SMB is open to this IT PC's creds, succeeds silently.
+                    pathlib.Path(dst_dir).mkdir(parents=True, exist_ok=True)
+                    import shutil
+                    shutil.copyfile(str(tmp), dst)
+                    # Schedule a one-shot task on the target to run the update.
+                    tr = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
+                          r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" -Mode update')
+                    subprocess.run(
+                        ["schtasks", "/Create", "/S", nm, "/SC", "ONCE", "/ST", "00:00",
+                         "/TN", "NetworkDoctor_Update", "/TR", tr, "/F", "/RU", "SYSTEM"],
+                        capture_output=True, timeout=20)
+                    subprocess.run(["schtasks", "/Run", "/S", nm, "/TN", "NetworkDoctor_Update"],
+                                   capture_output=True, timeout=20)
+                    pushed += 1
+                except Exception:
+                    refused.append(nm)
+            return {"queued": queued, "pushed": pushed, "refused": refused, "note": ""}
+
+        def after(res):
+            msg = f"Queued update-now for {res['queued']} reporting PC(s).\n"
+            if res.get('pushed'):
+                msg += f"SMB-pushed and triggered on {res['pushed']} stale/too-old PC(s).\n"
+            if res.get('refused'):
+                tail = ", ".join(res['refused'][:8]) + (" ..." if len(res['refused']) > 8 else "")
+                msg += (f"\n{len(res['refused'])} PC(s) refused SMB "
+                        "(firewall closed / offline / wrong creds): " + tail +
+                        ".\nThose need WoL + another retry, or a physical visit.")
+            if res.get('note'):
+                msg += "\n\nNote: " + res['note']
+            messagebox.showinfo(APP, msg)
+
+        self.var_status.set("Auto-updating fleet (queue + SMB push)...")
+        self._run_bg(work, done=after)
 
     def _wake_stale_and_update(self):
         """Rakesh, 24 Dec: Diagnose window shows 15+ PCs 'not reporting' for days with old agents
