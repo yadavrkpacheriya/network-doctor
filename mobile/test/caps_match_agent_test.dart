@@ -4,11 +4,18 @@
 // CAN'T - the exact 'buttons listed but do nothing' bug we spent today killing. CI blocks it.
 
 import 'dart:io';
-import 'package:test/test.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   final phonesSrc = File('lib/screens/phones_screen.dart').readAsStringSync();
-  final agentSrc = File('../phone-agent/lib/core/agent.dart').readAsStringSync();
+  // The agent source sits in the sibling phone-agent/ dir in the monorepo. If a CI runs the
+  // mobile tests without the sibling checked out, skip the cross-ref rather than hard-failing.
+  final agentFile = File('../phone-agent/lib/core/agent.dart');
+  if (!agentFile.existsSync()) {
+    test('caps-match cross-check skipped: phone-agent/ not in this checkout', () {});
+    return;
+  }
+  final agentSrc = agentFile.readAsStringSync();
 
   // Parse the phone agent's cap list.
   final capsMatch =
