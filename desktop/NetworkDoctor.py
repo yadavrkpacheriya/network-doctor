@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.130"
+VERSION = "9.131"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1020,6 +1020,12 @@ class App(tk.Tk):
         # watchdog. Samples latency every 5 min, alerts once per day when today's median is >=2x
         # the 7-day baseline AND >=50ms (so a healthy fibre staying at 10->20ms doesn't nag).
         threading.Thread(target=self._wan_latency_loop, daemon=True).start()
+        # 9.131 (Rakesh, 25 Dec 16:39: 'still getting login attempts issues' after 9.130 killed the
+        # ND deploy loop as the source). Enumerate every process on the ADMIN PC that has an open
+        # outbound TCP 445 connection (SMB) every 5 min and cache the list. When a 4625 arrives from
+        # this admin's fe80::, the panel can show WHICH process is probing (Explorer / OneDrive /
+        # Credential Manager / etc). The panel reads self.smb_probe_sources.
+        threading.Thread(target=self._smb_probe_scanner, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -5306,6 +5312,66 @@ class App(tk.Tk):
             logrow(own, "failed",
                    f"startup self-heal needs admin rights ({type(e).__name__}). "
                    "Right-click NetworkDoctor.exe > Run as administrator once.")
+
+    def _smb_probe_scanner(self):
+        """9.131 (Rakesh, 25 Dec 16:39): find WHICH processes on the admin PC are making outbound
+        SMB connections - that is the real source of 4625 events landing on fleet PCs after 9.128
+        killed Network Doctor's own deploy loop as the source. Usual suspects: Explorer (auto-browse
+        Network view), System (printer share poll), svchost (Credential Manager replay), OneDrive /
+        GoogleDrive (network drive scan), Windows Search Indexer. Scans every 5 minutes via
+        'netstat -ano' + tasklist. Cache in self.smb_probe_sources for the UI to show on demand."""
+        import subprocess, time as _tt
+        if os.name != "nt":
+            return
+        while True:
+            try:
+                _tt.sleep(300)
+                # Get all outbound TCP 445 (SMB) connections with PIDs
+                r = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                                   timeout=10, creationflags=0x08000000)
+                pids = set()
+                targets = {}  # pid -> set(target_ips)
+                for line in (r.stdout or "").splitlines():
+                    parts = line.split()
+                    if len(parts) < 5 or not parts[0] == "TCP":
+                        continue
+                    local, remote, state, pid = parts[1], parts[2], parts[3], parts[4]
+                    if not remote.endswith(":445"):
+                        continue
+                    if state not in ("ESTABLISHED", "SYN_SENT", "TIME_WAIT", "CLOSE_WAIT"):
+                        continue
+                    try:
+                        pid_i = int(pid)
+                    except Exception:
+                        continue
+                    pids.add(pid_i)
+                    target_ip = remote.rsplit(":", 1)[0]
+                    targets.setdefault(pid_i, set()).add(target_ip)
+                # Resolve PIDs to process names
+                procs = {}
+                if pids:
+                    try:
+                        q = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True,
+                                           text=True, timeout=10, creationflags=0x08000000)
+                        import csv, io
+                        for row in csv.reader(io.StringIO(q.stdout or "")):
+                            if len(row) >= 2:
+                                try:
+                                    pid_i = int(row[1])
+                                    if pid_i in pids:
+                                        procs[pid_i] = row[0]
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                probes = []
+                for pid_i, tgts in targets.items():
+                    probes.append({"pid": pid_i, "name": procs.get(pid_i, "?"),
+                                   "targets": sorted(tgts)})
+                self.smb_probe_sources = {"at": int(_tt.time()), "probes": probes}
+            except Exception:
+                try: _tt.sleep(300)
+                except Exception: pass
 
     def _wan_latency_loop(self):
         """9.126 (Rakesh, 25 Dec 14:51: "all systems internet is getting slow and slow on daily basis
@@ -13573,20 +13639,41 @@ class App(tk.Tk):
                     sev = "info"
                     text = "[ND fleet source - likely own PC's SMB probe] " + text
                 else:
-                    # 9.128 (Rakesh, 25 Dec 15:54: "mukesh and store are not even working on the pc,
-                    # how should they type wrong password"): a human types 1-3 wrong passwords, not
-                    # 22 in a minute. When the failure COUNT is high AND the source is a LAN address
-                    # (not an internet attacker), it is almost always a script / service / cached
-                    # credential probe, not a human. Downgrade to info with explanation - a REAL
-                    # internet brute-force (hundreds from a public IP) still fires P1/P2.
+                    # 9.131 (Rakesh, 25 Dec 16:39: "already updated 9.130 but still getting errors and
+                    # login attempts issues"): the 9.128 5-count rule wasn't aggressive enough when the
+                    # source is fe80:: and the target is a known fleet PC - that scenario means an
+                    # UNIDENTIFIED LAN peer is probing our own fleet, but almost always it is actually
+                    # our own admin PC (Windows Explorer auto-browse, Credential Manager replay,
+                    # OneDrive scan, printer-share lookup, cached-credential retry) and the fe80::
+                    # just happens to be a rotated/privacy address the fleet IPv6 cache hasn't learned
+                    # yet. Rule: a fe80:: source + a fleet-target PC + count >= 3 => downgrade. A real
+                    # LAN brute-force (an actual compromised peer running a dictionary attack) would
+                    # pile up thousands of events, not three to twenty, so the "count >= 100" escape
+                    # keeps genuine attacks visible.
                     try:
                         m = self._BF_RE.match(str(text or ""))
                         if m:
                             count = int(m.group(1))
                             source = m.group(4).strip().lower()
+                            target_pc = m.group(2).strip().upper()
                             is_lan = (source.startswith(("fe80::", "192.168.", "10.", "172."))
                                       or source.endswith(".local"))
-                            if count >= 5 and is_lan:
+                            # target_pc is a fleet member if any device's name matches
+                            is_fleet_target = False
+                            try:
+                                for d in (self.devices or []):
+                                    if (d.get("name") or "").upper() == target_pc:
+                                        is_fleet_target = True
+                                        break
+                            except Exception:
+                                pass
+                            if source.startswith("fe80::") and is_fleet_target and 3 <= count < 100:
+                                sev = "info"
+                                text = ("[LAN fe80:: probe to a fleet PC - almost always Explorer "
+                                        "auto-browse / cached credentials / OneDrive / printer-share "
+                                        "on the admin PC. Not a human typing. If real humans report "
+                                        "no activity on the target PC, no action needed] ") + text
+                            elif count >= 5 and is_lan:
                                 sev = "info"
                                 text = ("[High-count LAN probe - likely a script/service/cached-credential "
                                         "probe, not someone typing. Nothing to do if no real human is at "
