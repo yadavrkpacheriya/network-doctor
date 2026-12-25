@@ -154,16 +154,30 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
         await _waitForegroundOrDelay();
       }
 
-      // Step 6 + 7: OEM-specific kill switches (auto-start + battery manager) - only on Realme/Oppo/Xiaomi/Vivo.
-      if (_oem != 'other' && _oem != 'samsung') {
-        setState(() { _runStep = '$_oem auto-start - turn ON the Network Doctor switch'; _runDone = 6; });
-        try { await _ch.invokeMethod('openOemAutoStart'); } catch (_) {}
-        await _waitForegroundOrDelay();
-      }
-      if (_oem == 'realme' || _oem == 'oppo' || _oem == 'xiaomi') {
-        setState(() { _runStep = '$_oem battery - set Network Doctor to "No restrictions"'; _runDone = 7; });
-        try { await _ch.invokeMethod('openOemBattery'); } catch (_) {}
-        await _waitForegroundOrDelay();
+      // 1.14.37 (Rakesh, 25 Dec 14:25: "it should directly ask for allow the permission no need to
+      // find the setting in list and update it"): the OEM auto-start and OEM battery manager cannot
+      // be granted via an Android API - OEMs intentionally block that (otherwise any app could bypass
+      // their battery saver). The only true one-tap path is REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+      // which step 2 already did. On modern Realme/OPlus (Realme UI 4+ / ColorOS 13+) that one-tap
+      // Android grant IS enough for the foreground-service agent to keep running without being
+      // killed - the extra OEM toggle is only needed when the user later reports missed heartbeats.
+      // So: only open the OEM pages when the Android-level grant was REFUSED (user tapped Deny at
+      // step 2), or on OLD ColorOS builds where the Android grant is known to be ignored. Otherwise
+      // the flow finishes here with all critical perms allowed by one-tap dialogs, no list-hunting.
+      final int sdk = await _androidSdk();
+      final bool androidBatteryOk = await PhoneData.ignoringBattery();
+      final bool oldColorOs = sdk > 0 && sdk < 31;  // Realme UI 1-2 / ColorOS <12 pre-Android-12
+      if (!androidBatteryOk || oldColorOs) {
+        if (_oem != 'other' && _oem != 'samsung') {
+          setState(() { _runStep = '$_oem auto-start - turn ON the Network Doctor switch'; _runDone = 6; });
+          try { await _ch.invokeMethod('openOemAutoStart'); } catch (_) {}
+          await _waitForegroundOrDelay();
+        }
+        if (_oem == 'realme' || _oem == 'oppo' || _oem == 'xiaomi') {
+          setState(() { _runStep = '$_oem battery - set Network Doctor to "No restrictions"'; _runDone = 7; });
+          try { await _ch.invokeMethod('openOemBattery'); } catch (_) {}
+          await _waitForegroundOrDelay();
+        }
       }
     } finally {
       await _refresh();
@@ -181,6 +195,18 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
       await Future.delayed(const Duration(milliseconds: 500));
       final state = WidgetsBinding.instance.lifecycleState;
       if (state == AppLifecycleState.resumed && i > 2) return;   // user came back
+    }
+  }
+
+  /// Android SDK level - used to decide whether the Android one-tap battery grant is enough
+  /// or the OEM-specific extra toggle is needed (old ColorOS / Realme UI <4 ignored the Android
+  /// grant, so we fall through to the OEM page on those). Returns 0 on failure.
+  Future<int> _androidSdk() async {
+    try {
+      final v = await _ch.invokeMethod<int>('sdkInt');
+      return v ?? 0;
+    } catch (_) {
+      return 0;
     }
   }
 
@@ -242,15 +268,20 @@ class _PermissionsPageState extends State<PermissionsPage> with WidgetsBindingOb
               return (ok == true) ? _Status.granted : _Status.missing;
             } catch (_) { return _Status.unknown; }
           }),
+      // 1.14.37 (Rakesh, 25 Dec 14:25: "should directly ask for allow... no need to find setting in
+      // list"): the OEM steps CAN'T be one-tap because Android gives apps no API to toggle them -
+      // OEMs block that on purpose. On modern Realme/OPlus (Android 12+) the Android-level battery
+      // grant from step 2 is usually enough; only open the OEM list when that fails. Honest note in
+      // the subtitle so the user knows why this one needs a tap in settings.
       if (_oem != 'other' && _oem != 'samsung')
-        _Req('$oemLabel auto-start',
-            'CRITICAL on $oemLabel: without this toggle, $oemLabel\'s power manager kills the agent minutes after the screen locks. Enable the Network Doctor switch on the next screen.',
+        _Req('$oemLabel auto-start (manual toggle)',
+            'No one-tap allow for this - Android blocks apps from flipping it (so battery savers can\'t be bypassed). Opens the exact page; tap the Network Doctor switch on.',
             (s) async { await _ch.invokeMethod('openOemAutoStart'); },
             () async => _Status.unknown, // no API to read the toggle; user confirms after opening
             critical: true),
       if (_oem == 'realme' || _oem == 'oppo' || _oem == 'xiaomi')
-        _Req('$oemLabel battery manager',
-            'Also required on $oemLabel: set Network Doctor to "No restrictions" in the battery manager.',
+        _Req('$oemLabel battery manager (manual toggle)',
+            'Also no one-tap on $oemLabel. Set Network Doctor to "No restrictions" on the opened page. Often unnecessary on Realme UI 4+ when Android battery is allowed.',
             (s) async { await _ch.invokeMethod('openOemBattery'); },
             () async => _Status.unknown),
     ];

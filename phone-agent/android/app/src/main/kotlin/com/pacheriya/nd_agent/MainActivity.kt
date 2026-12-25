@@ -215,6 +215,7 @@ class MainActivity : FlutterActivity() {
                     "openAppSettings" -> { openAppSettings(); result.success(true) }
                     "openOemAutoStart" -> result.success(openOemAutoStart())
                     "openOemBattery" -> result.success(openOemBattery())
+                    "sdkInt" -> result.success(Build.VERSION.SDK_INT)
                     "openNotificationSettings" -> {
                         try {
                             val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
