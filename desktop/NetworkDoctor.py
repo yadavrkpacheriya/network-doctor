@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.112"
+VERSION = "9.113"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -999,6 +999,11 @@ class App(tk.Tk):
         try: nd_diag.install_watchdog(self)
         except Exception: pass
         threading.Thread(target=self._cloud_publish_loop, daemon=True).start()
+        # Rakesh, 25 Dec 10:08: 'agents are not responding' on PCs that are still on. The agent's
+        # scheduled task died (Windows update / AV / crash loop / user disabled). Self-healing
+        # watchdog: every 10 min scan the live-pcs list; any PC stale > 1h BUT pingable gets an
+        # auto SMB re-push + schtasks /Run - no user action, no admin click.
+        threading.Thread(target=self._agent_revival_loop, daemon=True).start()
 
     def _tab_devices(self):
         f = self.nav.page("devices")
@@ -5098,6 +5103,87 @@ class App(tk.Tk):
 
         self.var_status.set("Auto-updating fleet (queue + SMB push)...")
         self._run_bg(work, done=after)
+
+    def _agent_revival_loop(self):
+        """Rakesh, 25 Dec 10:08: 'PCs are on but agents are not responding'. Every 10 minutes,
+        find PCs that are stale (no report in 1h+) but still answer a ping. For each, do a full
+        silent revive: SMB-copy the current agent payload to \\<PC>\\C$\\ProgramData\\
+        NetworkDoctor\\agent\\, (re)create and fire the 'NetworkDoctor_Agent' scheduled task so
+        it runs every minute from now on. If the task was disabled by Windows Update / AV / a
+        user, this re-creates it. If the agent file was corrupted, this overwrites it. No clicks."""
+        import time as _t, subprocess, pathlib, os as _os, shutil
+        from datetime import datetime, timedelta
+        while True:
+            try:
+                _t.sleep(600)  # 10 min between passes
+                try:
+                    rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
+                except Exception:
+                    continue
+                now = datetime.now()
+                # 'last_seen' is ISO-ish; parse defensively.
+                def age_min(r):
+                    ls = r.get("last_seen") or r.get("newest") or ""
+                    try:
+                        t = datetime.fromisoformat(ls.replace("Z", "+00:00").split("+")[0].strip())
+                        return (now - t).total_seconds() / 60
+                    except Exception:
+                        return 99999
+                stale = [r for r in rows if age_min(r) > 60 and (r.get("ip") or "").strip()]
+                if not stale:
+                    continue
+                try:
+                    from nd_agent import FILES
+                    payload = FILES.get("networkdoctor-agent.ps1", "")
+                except Exception:
+                    payload = ""
+                if not payload:
+                    continue
+                tmp = pathlib.Path(_os.environ.get("TEMP", "/tmp")) / "nd-agent-revive.ps1"
+                try:
+                    tmp.write_text(payload, encoding="utf-8")
+                except Exception:
+                    continue
+                revived = 0
+                for r in stale:
+                    ip = (r.get("ip") or "").strip()
+                    nm = (r.get("pc") or "").strip()
+                    if not ip or not nm:
+                        continue
+                    # Cheap ping: if the PC isn't pingable, skip - it's genuinely off, not broken.
+                    try:
+                        ping = subprocess.run(["ping", "-n", "1", "-w", "800", ip],
+                                              capture_output=True, timeout=5)
+                        if ping.returncode != 0:
+                            continue
+                    except Exception:
+                        continue
+                    try:
+                        dst_dir = f"\\\\{nm}\\C$\\ProgramData\\NetworkDoctor\\agent"
+                        pathlib.Path(dst_dir).mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(str(tmp), f"{dst_dir}\\networkdoctor-agent.ps1")
+                        # Re-create the agent scheduled task (minutely background mode) so it
+                        # survives disables. /F replaces any existing task with the same name.
+                        tr = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
+                              r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" '
+                              r'-Mode background')
+                        subprocess.run(
+                            ["schtasks", "/Create", "/S", nm, "/SC", "MINUTE", "/MO", "1",
+                             "/TN", "NetworkDoctor_Agent", "/TR", tr, "/F", "/RU", "SYSTEM"],
+                            capture_output=True, timeout=20)
+                        subprocess.run(["schtasks", "/Run", "/S", nm, "/TN", "NetworkDoctor_Agent"],
+                                       capture_output=True, timeout=20)
+                        revived += 1
+                    except Exception:
+                        continue
+                if revived:
+                    try:
+                        self._log_event("info", f"Watchdog: revived {revived} stale-but-online PC(s)", "Agent")
+                    except Exception:
+                        pass
+            except Exception:
+                # Never let the loop die - sleep and try again next cycle.
+                pass
 
     def _wake_stale_and_update(self):
         """Rakesh, 24 Dec: Diagnose window shows 15+ PCs 'not reporting' for days with old agents
