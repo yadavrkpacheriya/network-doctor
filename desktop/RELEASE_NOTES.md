@@ -1,3 +1,7 @@
+## Network Doctor 9.140
+
+*9.140 - Stale-PC heal loop + revive_stale_pc chat tool (Rakesh, 26 Dec 11:51 "stale pc issue is still not solved"). The admin PC self-heal used to run ONCE at startup, 30 s after the GUI came up - if the SYSTEM agent died again later, the IT PC went stale again and nothing kicked it until the next app restart. Now it loops every 10 min, VERIFIES by watching the local pc-<OWN>.json mtime for 90 s after schtasks /Run, and escalates to re-creating the scheduled task + re-writing the bundled agent when /Run didn't produce a fresh report. Chat also learns a new revive_stale_pc tool: for the IT PC it kicks the self-heal immediately; for any other PC it queues update-now on the LAN + pushes the Setup enabler to that PC's Startup folder.*
+
 ## Network Doctor 9.139
 
 *9.139 - Chat (AI) tab improvements (Rakesh, 26 Dec: "need lots of improvements"). Three fixes to Chat: (1) new push_agent_update tool so "update all pc agents" actually works instead of answering "I can't push agent updates"; (2) new fix_everything_now tool so "fix everything" triggers the admin UI's own Fix-everything flow; (3) list_pcs rows now carry is_old / is_stale / last_age_minutes / current_agent_version so Claude stops saying contradictory things like "agent 2.9.48, not flagged as old, but offline for 3 days". run_pc_care also stopped lying about cloud failures: it tries the LAN queue first (which is what actually reaches the PC on this LAN) and only falls back to the admin cloud when the LAN queue fails.*

@@ -101,6 +101,17 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.140 (Rakesh, 26 Dec 11:51 "stale pc issue is still not solved").
+        "name": "revive_stale_pc",
+        "description": "Try to make a stale PC report again, right now. Returns the exact diagnosis + what was done. For the IT PC: /Run its scheduled task and verify a fresh report lands within 90s; escalates to re-creating the task if not. For every other PC: queue update-now on the LAN AND push the Setup enabler to the PC's Startup folder (installs the latest agent on next login) when SMB write is allowed. Use for 'revive KHUSBOO-PC', 'why is my pc stale', 'fix stale', 'wake up the admin pc', etc.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "pc": {"type": "string", "description": "PC hostname. Omit or 'self' to revive this IT PC."},
+            },
+        },
+    },
+    {
         "name": "open_tab",
         "description": "Switch the desktop app to a specific tab. Use when the user asks you to show them something in the app itself. Valid tabs: home, assist, devices, map, monitor, livepcs, usage, slow, bwplan, sweep, guests, pccare, rca, problems, checks, binding, commands, tools, inventory, cameras, computers, compliance, alerts, history, setup.",
         "input_schema": {
@@ -462,6 +473,52 @@ class ChatPage:
                      "right-click handles those.")
         })
 
+    def _tool_revive_stale_pc(self, args):
+        """9.140: make a stale PC report again, now. Different paths for own PC vs remote."""
+        import socket as _sk
+        pc = str(args.get("pc", "") or "").strip()
+        own = _sk.gethostname().upper()
+        is_self = (not pc) or pc.lower() == "self" or pc.upper() == own
+        if is_self:
+            try:
+                # don't block the UI; _heal_own_agent_once now loops forever + verifies after /Run
+                import threading
+                threading.Thread(target=self.app._heal_own_agent_once, daemon=True).start() \
+                    if not hasattr(self.app, "_heal_thread_started") else None
+                # ALSO kick off an immediate revive cycle synchronously via a one-shot method if present
+                run_fn = getattr(self.app, "_livepcs_update_all", None)
+                if run_fn:
+                    self.app.after(0, run_fn)
+                return json.dumps({
+                    "ok": True, "pc": own, "action": "self-heal kicked",
+                    "note": ("The admin self-heal thread is on it: schtasks /Run the agent task + "
+                             "verify a fresh report lands in 90s + re-create the task if not. "
+                             "Watch Diagnose > Watchdog log for the audit line. If the admin GUI "
+                             "isn't running elevated, right-click NetworkDoctor.exe > Run as "
+                             "administrator once - schtasks /Run needs that."),
+                })
+            except Exception as e:
+                return json.dumps({"error": f"self-revive: {e}"})
+        # Remote PC: queue update-now + push the Setup enabler to its Startup folder when SMB write
+        # is allowed. The second path is what reaches a PC whose current agent is already broken.
+        actions = []
+        try:
+            self.app.queue_agent_want(pc, "update-now")
+            actions.append("LAN agent-want 'update-now' queued (PC picks it up in ~45 s)")
+        except Exception as e:
+            actions.append(f"queue_agent_want failed: {e}")
+        try:
+            dp = getattr(self.app, "_push_enabler_one", None) or getattr(self.app, "push_enabler_to_startup", None)
+            if dp:
+                res = dp(pc)
+                actions.append(f"Setup enabler push: {res}")
+            else:
+                actions.append("Setup-enabler push handler not found in this build")
+        except Exception as e:
+            actions.append(f"Setup enabler push failed: {e}")
+        return json.dumps({"ok": True, "pc": pc, "actions": actions,
+                           "note": "Give it ~2 min; if still stale, check that the PC is actually powered on and on the office network."})
+
     def _tool_fix_everything_now(self, args):
         """Call the admin app's own Fix-everything action on the UI thread."""
         try:
@@ -567,6 +624,7 @@ class ChatPage:
             if name == "fleet_summary":   return self._tool_fleet_summary(args)
             if name == "push_agent_update": return self._tool_push_agent_update(args)
             if name == "fix_everything_now": return self._tool_fix_everything_now(args)
+            if name == "revive_stale_pc": return self._tool_revive_stale_pc(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

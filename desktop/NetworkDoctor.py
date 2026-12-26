@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.139"
+VERSION = "9.140"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5272,10 +5272,13 @@ class App(tk.Tk):
 
     def _heal_own_agent_once(self):
         """9.123 (Rakesh, 25 Dec 14:36): the admin PC should never show stale while its own GUI is
-        running. One-shot self-heal fired at app startup, ~30s after the GUI is up. Local-only path:
-        just /Run the scheduled task; if that fails, re-create it with the current bundled agent.
-        Silent on success (shows up in Diagnose > Watchdog log for audit)."""
-        import time as _tt, socket as _sk, subprocess, pathlib
+        running. 9.140 (Rakesh, 26 Dec 11:51 "stale pc issue is still not solved"): this was a
+        one-shot that ran 30 s after startup - if the task died again later, the IT PC went stale
+        again until the user restarted the app. Now it loops every 10 min and VERIFIES by watching
+        the local pc-<OWN>.json mtime for ~90 s after /Run; if no fresh report lands, it escalates
+        to re-creating the task + rewriting the bundled agent. Silent on success (Diagnose > Watchdog
+        log holds the audit trail)."""
+        import time as _tt, socket as _sk, subprocess, pathlib, os as _os, glob as _glob
         _tt.sleep(30)  # let the GUI settle + let the usual scan read the own-PC state first
         self.watchdog_log = getattr(self, "watchdog_log", [])
         from datetime import datetime
@@ -5284,48 +5287,90 @@ class App(tk.Tk):
                                          "pc": pc, "result": result, "detail": detail})
             self.watchdog_log = self.watchdog_log[:200]
         own = _sk.gethostname().upper()
-        # Only heal if the own PC is actually stale; don't disturb a healthy agent.
-        try:
-            rows = EP.live_pcs(EP.default_dirs(self._settings().get("endpoint_dir") or ""))
-        except Exception:
-            rows = []
-        mine = next((r for r in rows if (r.get("pc") or "").upper() == own), None)
-        if mine:
-            try:
-                ls = mine.get("last_seen") or mine.get("newest") or ""
-                t = datetime.fromisoformat(ls.replace("Z", "+00:00").split("+")[0].strip())
-                age_m = (datetime.now() - t).total_seconds() / 60
-            except Exception:
-                age_m = 99999
-            if age_m <= 60:
-                return  # own PC is fresh, nothing to heal
         task_name = "NetworkDoctor_Agent"
         tr_cmd = (r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File '
                   r'"C:\ProgramData\NetworkDoctor\agent\networkdoctor-agent.ps1" -Mode background')
-        try:
-            rr = subprocess.run(["schtasks", "/Run", "/TN", task_name],
-                                capture_output=True, timeout=10, text=True)
-            if rr.returncode == 0:
-                logrow(own, "revived", "startup: local schtasks /Run")
-                return
-        except Exception:
-            pass
-        try:
-            from nd_agent import FILES as _FILES
-            payload = _FILES.get("networkdoctor-agent.ps1", "")
-            if payload:
-                dst = pathlib.Path(r"C:\ProgramData\NetworkDoctor\agent")
-                dst.mkdir(parents=True, exist_ok=True)
-                (dst / "networkdoctor-agent.ps1").write_text(payload, encoding="utf-8")
-            subprocess.run(["schtasks", "/Create", "/SC", "MINUTE", "/MO", "1",
-                            "/TN", task_name, "/TR", tr_cmd, "/F", "/RU", "SYSTEM"],
-                           capture_output=True, timeout=15, check=True)
-            subprocess.run(["schtasks", "/Run", "/TN", task_name], capture_output=True, timeout=10)
-            logrow(own, "revived", "startup: re-created NetworkDoctor_Agent task")
-        except Exception as e:
-            logrow(own, "failed",
-                   f"startup self-heal needs admin rights ({type(e).__name__}). "
-                   "Right-click NetworkDoctor.exe > Run as administrator once.")
+
+        def own_report_mtime():
+            """Newest mtime (unix seconds) of ANY pc-<OWN>.json the admin can see. Across every dir
+            in default_dirs so a misconfigured endpoint_dir doesn't make us think a live PC is dead."""
+            newest = 0.0
+            for d in EP.default_dirs(self._settings().get("endpoint_dir") or ""):
+                try:
+                    for p in _glob.glob(_os.path.join(d, f"pc-{own}.json")):
+                        try:
+                            newest = max(newest, _os.path.getmtime(p))
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+            return newest
+
+        def run_task_and_verify():
+            """/Run the task, then watch own pc-*.json mtime for up to 90 s. Returns True if a
+            fresh report (newer than our baseline) appeared."""
+            before = own_report_mtime()
+            try:
+                subprocess.run(["schtasks", "/Run", "/TN", task_name],
+                               capture_output=True, timeout=10)
+            except Exception:
+                return False
+            for _ in range(18):  # 18 * 5s = 90 s
+                _tt.sleep(5)
+                if own_report_mtime() > before + 1:
+                    return True
+            return False
+
+        def recreate_task():
+            """Re-write the bundled agent to disk + re-create the SYSTEM scheduled task."""
+            try:
+                from nd_agent import FILES as _FILES
+                payload = _FILES.get("networkdoctor-agent.ps1", "")
+                if payload:
+                    dst = pathlib.Path(r"C:\ProgramData\NetworkDoctor\agent")
+                    dst.mkdir(parents=True, exist_ok=True)
+                    (dst / "networkdoctor-agent.ps1").write_text(payload, encoding="utf-8")
+                subprocess.run(["schtasks", "/Create", "/SC", "MINUTE", "/MO", "1",
+                                "/TN", task_name, "/TR", tr_cmd, "/F", "/RU", "SYSTEM"],
+                               capture_output=True, timeout=15, check=True)
+                return True
+            except Exception:
+                return False
+
+        while True:
+            # Only heal if the own PC is actually stale; don't disturb a healthy agent.
+            try:
+                mt = own_report_mtime()
+                age_m = 99999 if not mt else ((_tt.time() - mt) / 60.0)
+            except Exception:
+                age_m = 99999
+            if age_m > 10:
+                healed = False
+                try:
+                    healed = run_task_and_verify()
+                    if healed:
+                        logrow(own, "revived", f"schtasks /Run picked up after {int(age_m)} min stale")
+                except Exception:
+                    pass
+                if not healed:
+                    # Escalate: re-create the task + re-write the agent script, then /Run + verify.
+                    try:
+                        if recreate_task():
+                            if run_task_and_verify():
+                                logrow(own, "revived", "re-created NetworkDoctor_Agent task + /Run")
+                            else:
+                                logrow(own, "failed",
+                                       f"task re-created but no fresh report in 90 s; "
+                                       f"last report {int(age_m)} min ago. Run NetworkDoctor.exe "
+                                       "as administrator once, or check Task Scheduler for errors.")
+                        else:
+                            logrow(own, "failed",
+                                   "self-heal needs admin rights. Right-click NetworkDoctor.exe > "
+                                   "Run as administrator once.")
+                    except Exception as e:
+                        logrow(own, "failed", f"self-heal exception: {type(e).__name__}: {e}")
+            # Loop: re-check every 10 min so the IT PC can never silently stay stale for days.
+            _tt.sleep(600)
 
     def _smb_probe_scanner(self):
         """9.131 (Rakesh, 25 Dec 16:39): find WHICH processes on the admin PC are making outbound
