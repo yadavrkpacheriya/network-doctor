@@ -1,6 +1,8 @@
-## Network Doctor 9.138
+## Network Doctor 9.139
 
-*9.138 + agent 2.9.58 + mobile 1.135.0 - Make-it-fast/reliable (the "Build a Better App" checklist): gzip compression on /api/state and other JSON (clients that send Accept-Encoding: gzip save ~80% on the wire), ETag on /api/state and /api/agent-dist (unchanged polls return 304 Not Modified, near-zero body), exponential-backoff retry in the PC agent's Http-Post (3 attempts for transient failures), agent-side ETag cache for companion-script downloads (unchanged files skip re-download entirely). The mobile app and the PS1 agent both participate: polling and self-update traffic drop sharply, and flaky-network syncs resume instead of failing.*
+*9.139 - Chat (AI) tab improvements (Rakesh, 26 Dec: "need lots of improvements"). Three fixes to Chat: (1) new push_agent_update tool so "update all pc agents" actually works instead of answering "I can't push agent updates"; (2) new fix_everything_now tool so "fix everything" triggers the admin UI's own Fix-everything flow; (3) list_pcs rows now carry is_old / is_stale / last_age_minutes / current_agent_version so Claude stops saying contradictory things like "agent 2.9.48, not flagged as old, but offline for 3 days". run_pc_care also stopped lying about cloud failures: it tries the LAN queue first (which is what actually reaches the PC on this LAN) and only falls back to the admin cloud when the LAN queue fails.*
+
+## Network Doctor 9.138
 
 ## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.13.0
 

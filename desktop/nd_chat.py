@@ -84,6 +84,23 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.139 (Rakesh, 26 Dec 11:46 'need lots of improvements' after chat said "I can't push agent
+        # updates: none of my tools does that"). Wires the existing fleet update-now mechanism to chat.
+        "name": "push_agent_update",
+        "description": "Push the latest PC agent to one PC or the whole fleet. For one PC: pass pc='HOSTNAME'. For every PC: pass pc='ALL' (default). Queues an update-now so each PC pulls the newest agent on its next ~45s poll. Use this for 'update agents', 'update all pc agents', 'push latest agent to KHUSBOO-PC', etc.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "pc": {"type": "string", "description": "PC hostname, or 'ALL' for every PC. Default ALL."},
+            },
+        },
+    },
+    {
+        "name": "fix_everything_now",
+        "description": "Trigger the admin app's 'Fix everything now' on this IT PC - sweeps every PC for safe fixes (auto-close noisy false alerts, retry stale agent pushes, heal own agent, flush gateway ARP). Use for 'fix everything', 'run fix all', 'clean up the fleet'. No arguments.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "open_tab",
         "description": "Switch the desktop app to a specific tab. Use when the user asks you to show them something in the app itself. Valid tabs: home, assist, devices, map, monitor, livepcs, usage, slow, bwplan, sweep, guests, pccare, rca, problems, checks, binding, commands, tools, inventory, cameras, computers, compliance, alerts, history, setup.",
         "input_schema": {
@@ -135,6 +152,14 @@ SYSTEM_PROMPT = (
     "Call app_diagnose or cloud_debug and report the specific gap in one line.\n"
     "- Bare hostname like KHUSBOO-PC = PC tools. 'phone' = phone tools. 'everything' = loop with the appropriate tool.\n"
     "- For 'show me X' requests, use open_tab.\n"
+    "- 'update agents' / 'update all pc agents' / 'push latest to <PC>' -> push_agent_update "
+    "(pc='ALL' for the whole fleet). NEVER say 'I can't push agent updates' - you can.\n"
+    "- 'fix everything' / 'run fix all' -> fix_everything_now. No arguments.\n"
+    "- Every list_pcs row now carries is_old / is_stale / last_age_minutes / current_agent_version. "
+    "USE those fields: don't say a PC is 'on an old agent' if is_old=false, and don't say it's "
+    "'offline for 3 days' if is_stale=false. If both fields disagree with each other (e.g. agent "
+    "is current but reports are stale), say 'the agent is current (X.Y.Z) but the PC stopped "
+    "reporting N minutes ago' - name the gap honestly.\n"
     "- Don't nag about Lock/Ring/Wipe-of-phone - do what's asked. Wipe-phone is still blocked from the "
     "tool (hardcoded), but say so once and move on; don't moralize.\n"
     "- If a tool fails, say exactly which tool and the error on one line, then try one alternative. Don't "
@@ -318,12 +343,49 @@ class ChatPage:
         # requires a separate admin key the desktop doesn't carry; REPORT_KEY auth is agent-only.
         # Fix: read PCs from the LOCAL endpoint files - the IT PC HAS all this data on its own
         # disk. The cloud call stays as fallback for when the IT PC's own data isn't available.
+        #
+        # 9.139 (Rakesh, 26 Dec 11:46 "need lots of improvements"): the chat was saying things like
+        # "agent 2.9.48, not flagged as old, but offline for 3 days (last seen 23 Dec)" for a PC the
+        # user was actively sitting at - contradictory. Now every row carries:
+        #   current_agent_version : the version the admin knows is latest (from nd_agent.AGENT_VERSION)
+        #   is_old                : agent < current_agent_version
+        #   is_stale              : last report > 10 min old
+        #   last_age_minutes      : how long since the newest file changed
+        # so Claude stops inventing a verdict and can tell Rakesh the actual gap in one line.
         try:
             folder = EP.default_dirs(self.app._settings().get("endpoint_dir") or "") \
                 if hasattr(self.app, "_settings") else None
             rows = EP.live_pcs(folder) if folder else []
             if rows:
-                return json.dumps({"pcs": rows, "source": "local"})
+                current = ""
+                try:
+                    import nd_agent as _na
+                    current = getattr(_na, "AGENT_VERSION", "")
+                except Exception:
+                    pass
+                for r in rows:
+                    try:
+                        age_s = int(r.get("age_s") or 0)
+                        r["last_age_minutes"] = age_s // 60
+                        r["is_stale"] = age_s > 600
+                    except Exception:
+                        r["last_age_minutes"] = ""; r["is_stale"] = False
+                    av = str(r.get("agent") or "").strip()
+                    r["is_old"] = False
+                    if current and av:
+                        try:
+                            from packaging.version import Version as _V
+                            r["is_old"] = _V(av) < _V(current)
+                        except Exception:
+                            # best-effort tuple compare for X.Y.Z
+                            try:
+                                tav = tuple(int(x) for x in av.split("."))
+                                tcu = tuple(int(x) for x in current.split("."))
+                                r["is_old"] = tav < tcu
+                            except Exception:
+                                pass
+                return json.dumps({"pcs": rows, "source": "local",
+                                   "current_agent_version": current, "total": len(rows)})
         except Exception:
             pass
         try:
@@ -341,11 +403,25 @@ class ChatPage:
         if not (len(choice) == 1 and "A" <= choice <= "Z"):
             return '{"error":"choice must be a single letter A-Z"}'
         what = f"pccare-run-{choice}-{1 if startup else 0}-{1 if winget else 0}"
-        # Also inject into local agent-want so a PC on this LAN picks it up without waiting for the cloud poll.
+        # 9.139: LAN queue FIRST (this is the IT PC; every office PC already polls localhost for its
+        # wants every 15 s). If this succeeds the command WILL run - no need to also try the cloud,
+        # whose admin-key auth isn't configured on this desktop and only ever returned HTTP 403.
+        lan_ok = False
+        lan_err = ""
         try:
             self.app.queue_agent_want(pc, what)
-        except Exception:
-            pass
+            lan_ok = True
+        except Exception as e:
+            lan_err = str(e)
+        if lan_ok:
+            return json.dumps({
+                "ok": True,
+                "pc": pc, "choice": choice, "action": what,
+                "note": ("Queued on the LAN. The PC picks this up on its next ~15s agent-want poll "
+                         "and runs PC Care choice " + choice + ". Watch the PC Care tab for progress."),
+            })
+        # LAN queue failed - fall back to cloud (rare: queue_agent_want only fails if the app is
+        # shutting down). Keep the response honest about what actually happened.
         try:
             body = json.dumps({"pc": pc, "what": what})
             r = self._http_json(
@@ -355,8 +431,51 @@ class ChatPage:
             )
             return r
         except Exception as e:
-            # Even if cloud queueing failed, the LAN queue above still ran.
-            return json.dumps({"ok": True, "lan_only": True, "note": f"cloud queue failed ({e}), LAN agent-want queued"})
+            return json.dumps({
+                "ok": False,
+                "pc": pc, "choice": choice,
+                "error": f"LAN queue failed ({lan_err}) and cloud returned {e}",
+            })
+
+    def _tool_push_agent_update(self, args):
+        """Queue the fleet update-now token so each PC pulls the newest agent on its next poll."""
+        pc = str(args.get("pc", "ALL") or "ALL").strip() or "ALL"
+        try:
+            self.app.queue_agent_want(pc, "update-now")
+        except Exception as e:
+            return json.dumps({"error": f"queue_agent_want failed: {e}"})
+        # Also report what the admin KNOWS is current so Claude can state "they'll update to X.Y.Z".
+        current = ""
+        try:
+            import nd_agent as _na
+            current = getattr(_na, "AGENT_VERSION", "")
+        except Exception:
+            pass
+        return json.dumps({
+            "ok": True,
+            "pc": pc,
+            "action": "update-now queued",
+            "current_agent_version": current,
+            "note": ("every PC picks it up on its next ~45s agent-want poll; "
+                     "already-current PCs ignore it. Truly ancient agents that can't self-update "
+                     "need the one-time Setup command - the admin UI's 'Update this PC's agent now' "
+                     "right-click handles those.")
+        })
+
+    def _tool_fix_everything_now(self, args):
+        """Call the admin app's own Fix-everything action on the UI thread."""
+        try:
+            # Prefer the explicit handler if present, else fall back to the common names.
+            fn = getattr(self.app, "_livepcs_fix_everything", None) \
+                or getattr(self.app, "fix_everything", None) \
+                or getattr(self.app, "_fix_everything", None)
+            if not fn:
+                return json.dumps({"error": "fix-everything handler not found in this build"})
+            self.app.after(0, fn)
+            return json.dumps({"ok": True, "started": True,
+                               "note": "the admin UI's Fix-everything flow is now running; watch the Computers tab for per-PC progress."})
+        except Exception as e:
+            return json.dumps({"error": f"fix_everything_now: {e}"})
 
     def _tool_fleet_summary(self, args):
         try:
@@ -446,6 +565,8 @@ class ChatPage:
             if name == "list_pcs":        return self._tool_list_pcs(args)
             if name == "run_pc_care":     return self._tool_run_pc_care(args)
             if name == "fleet_summary":   return self._tool_fleet_summary(args)
+            if name == "push_agent_update": return self._tool_push_agent_update(args)
+            if name == "fix_everything_now": return self._tool_fix_everything_now(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)
