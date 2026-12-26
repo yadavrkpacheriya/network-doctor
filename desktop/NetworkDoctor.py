@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.134"
+VERSION = "9.135"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -12787,6 +12787,14 @@ class App(tk.Tk):
         self.alert_lines = []
         self.alert_log = AL.AlertLog(os.path.join(core.DATA_DIR, "alerts.json"))
         self.alert_log.on_close = self._alert_closed
+        # 9.135 (Rakesh, 26 Dec 09:05: "why these are still not solved"): the 9.132 filter only
+        # catches NEW alerts - the overnight pile of fe80:: 4625s from BEFORE the fix still shows as
+        # P2 forever. One-shot retroactive sweep: walk every stored alert, re-apply the self-source
+        # + fe80::/count-3-99 downgrade, so the panel clears on the first startup after update.
+        try:
+            self._retroactively_downgrade_stale_alerts()
+        except Exception:
+            pass
         self._pro_built = {}  # also holds the always-visible "Pro / Activate" page when locked
         self.telemetry = TL.Telemetry(APP, VERSION, self._settings(), self._save_settings)
         self.telemetry.install_hook()
@@ -13109,6 +13117,52 @@ class App(tk.Tk):
         m = self._BF_RE.match(str(x.get("text") or ""))
         if m:
             self._bf_remember("%s|%s|%s" % (m.group(2), m.group(3), m.group(4)), int(m.group(1)))
+
+    def _retroactively_downgrade_stale_alerts(self):
+        """9.135 (Rakesh, 26 Dec 09:05 - overnight 4625 alerts still showing P2 despite 9.132 fix):
+        walk every alert in the log, apply the SAME filter as _record_alert, downgrade to info in
+        place. One-shot on startup - clears the backlog that predates the filter."""
+        import re as _re
+        changed = 0
+        try:
+            items = list(self.alert_log.items)
+        except Exception:
+            return
+        for e in items:
+            try:
+                text = str(e.get("text") or e.get("title") or "")
+                if e.get("sev") == "info":
+                    continue
+                m = self._BF_RE.match(text)
+                if not m:
+                    continue
+                count = int(m.group(1))
+                source = m.group(4).strip().lower()
+                # same two rules as _record_alert's filter
+                if self._is_self_sourced_4625(text):
+                    e["sev"] = "info"
+                    if not text.startswith("["):
+                        e["text"] = "[ND fleet source - likely own PC's SMB probe] " + text
+                    changed += 1
+                elif source.startswith("fe80::") and 3 <= count < 100:
+                    e["sev"] = "info"
+                    if not text.startswith("["):
+                        e["text"] = "[LAN fe80:: probe - cannot route beyond this subnet, " \
+                                    "almost always Windows services] " + text
+                    changed += 1
+            except Exception:
+                continue
+        if changed:
+            try:
+                self.alert_log.save()
+            except Exception:
+                pass
+            try:
+                self._log_event("info",
+                    f"Retroactively downgraded {changed} stale 4625 alert(s) to info "
+                    "(fe80:: LAN probes - cannot be from the internet).", "Alert sweep")
+            except Exception:
+                pass
 
     def _is_self_sourced_4625(self, text):
         """Rakesh, 25 Dec 11:40: 'the fe80:: in the failed-login alert is my own IT PC that hosts
