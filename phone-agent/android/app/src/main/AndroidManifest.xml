@@ -111,5 +111,14 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- 1.15.0 (Rakesh, 26 Dec: "Apps used list shows raw names like Launcher3 / Vending"):
+             On API 30+ apps can only see packages they declare here (or via QUERY_ALL_PACKAGES).
+             Without this, pm.getApplicationInfo(pkg) threw NameNotFoundException for every app
+             outside our visibility, so the agent fell back to the ugly _prettyFromPackage guess.
+             MAIN + LAUNCHER covers every launchable app the usage-stats API reports on. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
     </queries>
 </manifest>

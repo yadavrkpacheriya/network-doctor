@@ -304,43 +304,65 @@ class MainActivity : FlutterActivity() {
     // USAGE_ACCESS grant already in place for seconds. Never throws - on failure the row keeps
     // its real seconds and 0 bytes (same as before, just no better).
     private fun queryAppUsage(hours: Int): List<Map<String, Any>> {
-        val out = ArrayList<Map<String, Any>>()
+        // 1.15.0 (Rakesh, 26 Dec 10:46 "Apps used list shows duplicates like two YouTube rows,
+        // raw names like Launcher3/Vending/Dialer, and 0 B for every app's data"):
+        //  - sum the per-package foreground seconds across ALL usage buckets (queryUsageStats can
+        //    return multiple rows per package in a 24h window)
+        //  - send the REAL app label from PackageManager so admin shows "Play Store" not "Vending",
+        //    "Phone" not "Dialer", etc.
+        //  - pull per-UID Wi-Fi + Mobile data in ONE pass via queryDetails (not per-app
+        //    queryDetailsForUid, which gets throttled/denied on OPlus/Realme and returned 0)
+        val totals = HashMap<String, Long>()                // package -> foreground seconds
+        val rx = HashMap<Int, Long>()                       // uid -> rx bytes
+        val tx = HashMap<Int, Long>()                       // uid -> tx bytes
+        val pm = packageManager
         try {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val end = System.currentTimeMillis()
             val start = end - hours.toLong() * 3600_000L
             val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end) ?: emptyList()
-            val nsm = try { getSystemService(Context.NETWORK_STATS_SERVICE) as android.app.usage.NetworkStatsManager } catch (e: Exception) { null }
-            val pm = packageManager
             for (s in stats) {
-                val secs = (s.totalTimeInForeground / 1000L)
+                val secs = s.totalTimeInForeground / 1000L
                 if (secs <= 0) continue
-                var rx = 0L; var tx = 0L
-                if (nsm != null) {
+                totals[s.packageName] = (totals[s.packageName] ?: 0L) + secs
+            }
+            // Per-UID data in ONE pass each (TYPE_WIFI + TYPE_MOBILE). Needs PACKAGE_USAGE_STATS;
+            // Mobile often needs READ_PHONE_STATE but is skipped silently when the OEM denies it.
+            val nsm = try { getSystemService(Context.NETWORK_STATS_SERVICE) as android.app.usage.NetworkStatsManager } catch (e: Exception) { null }
+            if (nsm != null) {
+                for (type in intArrayOf(android.net.ConnectivityManager.TYPE_WIFI,
+                                        android.net.ConnectivityManager.TYPE_MOBILE)) {
                     try {
-                        val uid = pm.getApplicationInfo(s.packageName, 0).uid
-                        // queryDetailsForUid returns a NetworkStats cursor to iterate.
-                        // Wi-Fi bucket needs subscriberId=null; mobile may need READ_PHONE_STATE.
-                        for (type in intArrayOf(
-                            android.net.ConnectivityManager.TYPE_WIFI,
-                            android.net.ConnectivityManager.TYPE_MOBILE)) {
-                            try {
-                                val cursor = nsm.queryDetailsForUid(type, null, start, end, uid)
-                                val bucket = android.app.usage.NetworkStats.Bucket()
-                                while (cursor.hasNextBucket()) {
-                                    cursor.getNextBucket(bucket)
-                                    rx += bucket.rxBytes
-                                    tx += bucket.txBytes
-                                }
-                                cursor.close()
-                            } catch (e: Exception) { /* no subscriber-id perm for mobile is normal */ }
+                        val cursor = nsm.queryDetails(type, null, start, end)
+                        val bucket = android.app.usage.NetworkStats.Bucket()
+                        while (cursor.hasNextBucket()) {
+                            cursor.getNextBucket(bucket)
+                            rx[bucket.uid] = (rx[bucket.uid] ?: 0L) + bucket.rxBytes
+                            tx[bucket.uid] = (tx[bucket.uid] ?: 0L) + bucket.txBytes
                         }
-                    } catch (e: Exception) { /* package not installed, UID unknown - leave 0 */ }
+                        cursor.close()
+                    } catch (e: Exception) { /* TYPE_MOBILE commonly throws on OPlus - skip silently */ }
                 }
-                out.add(mapOf("package" to s.packageName, "seconds" to secs, "rx_bytes" to rx, "tx_bytes" to tx))
             }
         } catch (e: Exception) {}
-        return out
+        val out = ArrayList<Map<String, Any>>(totals.size)
+        for ((pkg, secs) in totals) {
+            var label = ""
+            var uid = -1
+            try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                uid = ai.uid
+                label = try { pm.getApplicationLabel(ai).toString() } catch (e: Exception) { "" }
+            } catch (e: Exception) { /* package visibility missing on API 30+ - send pkg only */ }
+            out.add(mapOf(
+                "package" to pkg,
+                "label" to label,                          // admin passes to identify(..., reportedName=label)
+                "seconds" to secs,
+                "rx_bytes" to (rx[uid] ?: 0L),
+                "tx_bytes" to (tx[uid] ?: 0L)))
+        }
+        // Give admin a pre-sorted list by foreground time (saves the per-item sort there).
+        return out.sortedByDescending { (it["seconds"] as Long) }
     }
 
     // Package name of the foreground app right now. Empty string if unknown or no usage access.

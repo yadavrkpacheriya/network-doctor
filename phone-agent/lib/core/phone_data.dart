@@ -48,7 +48,10 @@ class PhoneData {
         final m = Map<String, dynamic>.from(r as Map);
         final pkg = (m['package'] ?? '').toString();
         if (pkg.isEmpty) continue;
-        final info = identify(pkg);
+        // 1.15.0: agent now sends 'label' from Android's PackageManager (the REAL app name the
+        // phone shows in Settings). We feed it as reportedName so identify() uses "Play Store"
+        // instead of the derived "Vending", "Phone" instead of "Dialer", etc.
+        final info = identify(pkg, reportedName: (m['label'] ?? '').toString());
         out.add(AppUse(
           pkg,
           name: info.name,
