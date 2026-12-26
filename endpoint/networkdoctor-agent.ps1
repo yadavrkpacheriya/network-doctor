@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.57"
+$AgentVersion = "2.9.58"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -442,12 +442,14 @@ function Invoke-AutoUpdate-OnRun {
         try {
             $wc = New-Object System.Net.WebClient
             $wc.Headers.Add("X-ND-Report", $RepKey)
+            $wc.Headers.Add("Accept-Encoding", "gzip")     # 2.9.58 (Make-it-fast): compress responses
             $info = $wc.DownloadString($u + "/api/agent-dist")
             if ($info -notmatch '"version"\s*:\s*"([0-9.]+)"') { continue }
             $remote = $Matches[1]
             try { if ([version]$remote -le [version]$AgentVersion) { return } } catch { return }   # already current
             $wc2 = New-Object System.Net.WebClient
             $wc2.Headers.Add("X-ND-Report", $RepKey)
+            $wc2.Headers.Add("Accept-Encoding", "gzip")
             $body = $wc2.DownloadString($u + "/api/agent-dist?f=networkdoctor-agent.ps1")
             if (-not $body -or $body.Length -lt 4000) { return }                                    # never a truncated file
             if ($body -notmatch '\$AgentVersion\s*=\s*"' + [regex]::Escape($remote) + '"') { return }
@@ -455,12 +457,28 @@ function Invoke-AutoUpdate-OnRun {
             # 2.9.54 (Rakesh, 25 Dec 14:19: "all pc agent should update itself more better with all functions"):
             # the auto-update now pulls EVERY shipped companion script, not just the three that happened to be
             # listed. nd-breach-fix.ps1 and nd-evidence.ps1 used to go stale because they weren't in the list.
+            # 2.9.58: ETag cache so an unchanged companion file is a 304 Not Modified (near-zero traffic).
+            $etagDir = Join-Path $DSTEarly ".etag"; try { New-Item -ItemType Directory -Force -Path $etagDir | Out-Null } catch {}
             foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd",
                                  "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1")) {
                 try {
-                    $wc3 = New-Object System.Net.WebClient; $wc3.Headers.Add("X-ND-Report", $RepKey)
-                    $t = $wc3.DownloadString($u + "/api/agent-dist?f=" + $extra)
-                    if ($t) { Set-Content -LiteralPath (Join-Path $DSTEarly $extra) -Value $t -Encoding UTF8 }
+                    $etagFile = Join-Path $etagDir ($extra + ".etag")
+                    $oldTag = ""; if (Test-Path -LiteralPath $etagFile) { $oldTag = (Get-Content -LiteralPath $etagFile -Raw).Trim() }
+                    $rq = [System.Net.HttpWebRequest]::Create($u + "/api/agent-dist?f=" + $extra)
+                    $rq.Method = "GET"; $rq.Timeout = 10000; $rq.Proxy = $null
+                    $rq.Headers.Add("X-ND-Report", $RepKey)
+                    $rq.Headers.Add("Accept-Encoding", "gzip")
+                    if ($oldTag) { $rq.Headers.Add("If-None-Match", $oldTag) }
+                    try {
+                        $rs = $rq.GetResponse()
+                        $newTag = $rs.Headers["ETag"]
+                        $rd = New-Object IO.StreamReader($rs.GetResponseStream()); $t = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
+                        if ($t) { Set-Content -LiteralPath (Join-Path $DSTEarly $extra) -Value $t -Encoding UTF8 }
+                        if ($newTag) { Set-Content -LiteralPath $etagFile -Value $newTag -Encoding ASCII }
+                    } catch [System.Net.WebException] {
+                        $resp = $_.Exception.Response
+                        if (-not $resp -or $resp.StatusCode.value__ -ne 304) { throw }   # 304 = unchanged, keep local
+                    }
                 } catch {}
             }
             # relaunch the fresh agent in the SAME mode so the newer code does the work the user asked for
@@ -487,25 +505,35 @@ if ($Mode -eq "fix") {
 
 function Http-Post($url, [byte[]]$bytes) {
     # Answers the size the app now holds for that file (0 or more), or -1 when the app could not be reached.
-    try {
-        $rq = [System.Net.HttpWebRequest]::Create($url)
-        $rq.Method = "POST"; $rq.Timeout = 5000; $rq.ReadWriteTimeout = 8000; $rq.Proxy = $null
-        $rq.KeepAlive = $false; $rq.ContentType = "application/octet-stream"
-        $rq.Headers.Add("X-ND-Report", $RepKey)
-        $rq.ContentLength = $bytes.Length
-        $st = $rq.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
-        $rs = $null
-        try { $rs = $rq.GetResponse() }
-        catch {
-            $ex = $_.Exception
-            while ($ex -and -not ($ex -is [System.Net.WebException])) { $ex = $ex.InnerException }
-            if ($ex) { $rs = $ex.Response }
-        }
-        if (-not $rs) { return [int64]-1 }
-        $rd = New-Object IO.StreamReader($rs.GetResponseStream()); $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
-        if ($txt -match '"size"\s*:\s*(\d+)') { return [int64]$Matches[1] }
-        return [int64]-1
-    } catch { return [int64]-1 }
+    # 2.9.58 (Make-it-reliable): transient failures get an exponential-backoff retry (3 attempts) before
+    # we give up. One flaky packet should not force the next full sync to re-send from zero.
+    $delays = @(0, 250, 1000)
+    foreach ($d in $delays) {
+        if ($d -gt 0) { Start-Sleep -Milliseconds $d }
+        try {
+            $rq = [System.Net.HttpWebRequest]::Create($url)
+            $rq.Method = "POST"; $rq.Timeout = 5000; $rq.ReadWriteTimeout = 8000; $rq.Proxy = $null
+            $rq.KeepAlive = $false; $rq.ContentType = "application/octet-stream"
+            $rq.Headers.Add("X-ND-Report", $RepKey)
+            $rq.ContentLength = $bytes.Length
+            $st = $rq.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
+            $rs = $null
+            try { $rs = $rq.GetResponse() }
+            catch {
+                $ex = $_.Exception
+                while ($ex -and -not ($ex -is [System.Net.WebException])) { $ex = $ex.InnerException }
+                if ($ex) { $rs = $ex.Response }
+            }
+            if (-not $rs) { continue }   # retry on no response
+            $code = 0
+            try { $code = [int]$rs.StatusCode } catch {}
+            $rd = New-Object IO.StreamReader($rs.GetResponseStream()); $txt = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
+            if ($code -ge 500 -and $code -lt 600) { continue }   # server-side transient: retry
+            if ($txt -match '"size"\s*:\s*(\d+)') { return [int64]$Matches[1] }
+            return [int64]-1                                      # app answered but not with size (403, 400, etc.) - don't retry
+        } catch { continue }
+    }
+    return [int64]-1
 }
 function Sync-Http {
     if (-not $RepKey -or -not $RepUrls) { return }

@@ -271,14 +271,30 @@ class PcLink {
     throw PcError(reason.isEmpty ? 'PC answered ${r.statusCode}' : reason);
   }
 
+  static final Map<String, String> _stateEtag = {};   // in-memory per-PC ETag for /api/state
+
   static Future<Map<String, dynamic>> state(PairedPc pc, {Duration timeout = const Duration(seconds: 20)}) async {
     if (pc.host == 'demo') {
       return Map<String, dynamic>.from(jsonDecode(await rootBundle.loadString('assets/demo_state.json')) as Map);
     }
     try {
-      final r = await _withFallback((base) => http.get(base, headers: _h(pc)), pc, '/api/state', 'load data',
+      // 1.135.0 (Make-it-fast: browser caching). Send If-None-Match with the last ETag we got from
+      // this PC. On 304 the body is empty and we return the last cached state - near-zero bandwidth
+      // when nothing changed. Rakesh's fleet polls /api/state constantly; most polls show no change.
+      final headers = Map<String, String>.from(_h(pc));
+      final lastTag = _stateEtag[pc.token];
+      if (lastTag != null && lastTag.isNotEmpty) headers['If-None-Match'] = lastTag;
+      final r = await _withFallback((base) => http.get(base, headers: headers), pc, '/api/state', 'load data',
           timeout: timeout);
-      if (r.statusCode != 200) _raiseHttp(r, pc.name);
+      if (r.statusCode == 304) {
+        final cached = await _cachedState(pc);
+        if (cached != null) return cached;
+        // cache missed - force a full fetch next time
+        _stateEtag.remove(pc.token);
+      }
+      if (r.statusCode != 200 && r.statusCode != 304) _raiseHttp(r, pc.name);
+      final tag = r.headers['etag'];
+      if (tag != null && tag.isNotEmpty) _stateEtag[pc.token] = tag;
       final data = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       await _cacheState(pc, data);          // keep the last good view so we can show it when nothing answers
       return data;
@@ -448,6 +464,10 @@ class PcLink {
   static Map<String, String> _h(PairedPc pc) => {
         'X-ND-Token': pc.token,
         if (pc.userToken.isNotEmpty) 'X-ND-User': pc.userToken,
+        // 1.135.0 (Rakesh, 26 Dec 09:29: "add and test all those for network doctor app and agents" -
+        // Make-it-fast reel, HTTP compression): ask the PC for gzip. 9.138 admin honors it on JSON
+        // responses - /api/state shrinks ~80% on the wire. http package auto-decodes transparently.
+        'Accept-Encoding': 'gzip',
         // 9.122 / 1.133.0 (Rakesh, 25 Dec 13:57: "I already signed in through my email for the phone
         // tab so it should sync with full app and work properly everywhere without needing to sign in
         // again and again"): when Cloud has a FRESH Google ID token for the owner email, send it on

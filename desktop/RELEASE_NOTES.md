@@ -1,3 +1,7 @@
+## Network Doctor 9.138
+
+*9.138 + agent 2.9.58 + mobile 1.135.0 - Make-it-fast/reliable (the "Build a Better App" checklist): gzip compression on /api/state and other JSON (clients that send Accept-Encoding: gzip save ~80% on the wire), ETag on /api/state and /api/agent-dist (unchanged polls return 304 Not Modified, near-zero body), exponential-backoff retry in the PC agent's Http-Post (3 attempts for transient failures), agent-side ETag cache for companion-script downloads (unchanged files skip re-download entirely). The mobile app and the PS1 agent both participate: polling and self-update traffic drop sharply, and flaky-network syncs resume instead of failing.*
+
 ## Network Doctor 9.93 + mobile 1.111.0 + phone agent 1.13.0
 
 *Phone agent 1.13.0 - MONITOR-ONLY: never blocks or filters any app.* Track & trace only (location, app usage time+data, call/SMS metadata, screen checks). All app-blocking, bedtime/time limits, adult-app blocking and the safe-content DNS VPN are turned OFF - YouTube, Play Store, UPI and every other app stay fully working. Any previously-running safe-content VPN is torn down automatically.

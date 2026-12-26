@@ -209,12 +209,27 @@ class ShareServer:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _send(self, h, code, obj):
+    def _send(self, h, code, obj, etag=None):
         body = json.dumps(obj, default=str).encode("utf-8")
+        # 9.138 (Rakesh, 26 Dec 09:29: "add and test all those for network doctor app and agents" -
+        # from the Make-it-fast reel: HTTP compression). Shrink /api/state and other big JSON by
+        # ~80% when the client advertises Accept-Encoding: gzip (mobile app, agent, Chrome). ~10 KB
+        # snapshot per poll * dozens of PCs * poll-every-5s = real bandwidth savings on a slow LAN.
+        enc = (h.headers.get("Accept-Encoding") or "").lower()
+        hdrs = []
+        if "gzip" in enc and len(body) > 512:
+            import gzip as _gz
+            body = _gz.compress(body, compresslevel=6)
+            hdrs.append(("Content-Encoding", "gzip"))
         h.send_response(code)
         h.send_header("Content-Type", "application/json; charset=utf-8")
         h.send_header("Content-Length", str(len(body)))
-        h.send_header("Cache-Control", "no-store")
+        h.send_header("Cache-Control", "no-cache" if etag else "no-store")
+        h.send_header("Vary", "Accept-Encoding")
+        if etag:
+            h.send_header("ETag", etag)
+        for k, v in hdrs:
+            h.send_header(k, v)
         h.end_headers()
         h.wfile.write(body)
 
@@ -341,7 +356,16 @@ class ShareServer:
                 # remote address current and still reaches the PC from outside after a tunnel-URL change (Rakesh, 17 Dec).
                 snap["remote"] = getattr(self, "remote_addr", "") or ""
                 snap["remote_on"] = bool(getattr(self, "remote_enabled", False))
-                return self._send(h, 200, snap)
+                # 9.138 (Make-it-fast: browser caching): ETag on /api/state. Mobile polls every few
+                # seconds; most polls show no change. 304 Not Modified sends zero body - saves ~95%
+                # of the polling bandwidth and the client just keeps showing what it has.
+                import hashlib as _hl
+                body_preview = json.dumps(snap, default=str, sort_keys=True).encode("utf-8")
+                etag = '"' + _hl.sha1(body_preview).hexdigest()[:16] + '"'
+                inm = (h.headers.get("If-None-Match") or "").strip()
+                if inm and inm == etag:
+                    h.send_response(304); h.send_header("ETag", etag); h.end_headers(); return
+                return self._send(h, 200, snap, etag=etag)
             # 9.122: helper to build args dict carrying the owner's Google ID token when present,
             # so EVERY auth-gated endpoint benefits from the one-Google-sign-in rule (not just /api/action).
             def _auth_args(extra=None):
@@ -721,7 +745,23 @@ class ShareServer:
         text = nd_agent.FILES.get(want)
         if text is None:
             return self._send(h, 404, {"error": "no such file"})
-        return self._send_file(h, want, text, "application/octet-stream")
+        # 9.138 (Make-it-fast: browser caching). ETag = sha1 of the file body + agent version. Agents
+        # send If-None-Match on subsequent fetches; when the file is unchanged we answer 304 (zero
+        # body). With 20+ PCs polling agent-dist, the saved bandwidth + server CPU is substantial.
+        import hashlib as _hl
+        etag = '"' + _hl.sha1((nd_agent.AGENT_VERSION + "|" + text).encode("utf-8")).hexdigest()[:16] + '"'
+        inm = (h.headers.get("If-None-Match") or "").strip()
+        if inm and inm == etag:
+            h.send_response(304); h.send_header("ETag", etag); h.end_headers(); return
+        body = text.encode("utf-8")
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        h.send_header("Content-Disposition", 'attachment; filename="%s"' % want)
+        h.send_header("Content-Length", str(len(body)))
+        h.send_header("ETag", etag)
+        h.send_header("Cache-Control", "no-cache")  # must revalidate each time, not 'no-store'
+        h.end_headers()
+        h.wfile.write(body)
 
     def _agent_want(self, h, client):
         """A PC agent asks whether IT has queued a job for it (netshield on/off, uncontain, ...). LAN only +
