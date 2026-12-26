@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.135"
+VERSION = "9.136"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13312,6 +13312,28 @@ class App(tk.Tk):
 
     def _raise_alert(self, sev, title, items, source):
         text = title + (" - " + "; ".join(items) if items else "")
+        # 9.136 (Rakesh, 26 Dec 09:10: 'these are all after 9.132 update'): the 9.132 fe80:: filter
+        # was inside _record_alert - fine for the stored log, but _log_event + _popup already fired
+        # with the ORIGINAL sev before _record_alert ran. Apply the exact same filter HERE, at the
+        # top, so the popup and the log get the downgraded sev too. Self-sourced 4625 and any fe80::
+        # count 3-99 both drop to info before anything else sees them.
+        try:
+            m = self._BF_RE.match(text)
+            if m:
+                if self._is_self_sourced_4625(text):
+                    sev = "info"
+                    if not text.startswith("["):
+                        text = "[ND fleet source - likely own PC's SMB probe] " + text
+                else:
+                    count = int(m.group(1))
+                    source_ip = m.group(4).strip().lower()
+                    if source_ip.startswith("fe80::") and 3 <= count < 100:
+                        sev = "info"
+                        if not text.startswith("["):
+                            text = ("[LAN fe80:: probe - cannot route beyond this subnet, "
+                                    "almost always Windows services] ") + text
+        except Exception:
+            pass
         self._log_event(sev, text, source)
         e = self._record_alert(sev, text, source)       # runs auto-fix; e tells us if the app is handling it
         fixing = bool(e and (e.get("autofix") or e.get("status") == "fixed"))
