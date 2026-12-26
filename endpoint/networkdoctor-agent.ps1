@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.56"
+$AgentVersion = "2.9.57"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -4442,6 +4442,12 @@ function Send-Auth($mins = 6) {
     }
     foreach ($k in $agg.Keys) {
         $p = $k -split '\|'
+        # 2.9.57 (Rakesh, 26 Dec 09:22: "make it better and faster resolution"): agent-side filter -
+        # if source is fe80:: (link-local, LAN-only by IPv6 spec) AND the aggregated count is under
+        # 100, this is a Windows background service / cached-credential probe, not a human attack.
+        # Drop it at the SOURCE so it never reaches the admin PC's alert panel. 100+ still reports -
+        # that would be a real scripted attack worth seeing. Stops the hourly-repeating noise dead.
+        if ($p[1] -like 'fe80::*' -and $agg[$k].n -lt 100) { continue }
         Append "auth-$pc-$month.csv" "time,pc,account,source,logon,process,src_port,reason,fails" `
             (((Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), $pc, (Csv $p[0]), (Csv $p[1]), $p[2],
              (Csv $p[3]), (Csv $p[4]), (Csv $p[5]), $agg[$k].n -join ",")

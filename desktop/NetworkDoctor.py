@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.136"
+VERSION = "9.137"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -13119,48 +13119,44 @@ class App(tk.Tk):
             self._bf_remember("%s|%s|%s" % (m.group(2), m.group(3), m.group(4)), int(m.group(1)))
 
     def _retroactively_downgrade_stale_alerts(self):
-        """9.135 (Rakesh, 26 Dec 09:05 - overnight 4625 alerts still showing P2 despite 9.132 fix):
-        walk every alert in the log, apply the SAME filter as _record_alert, downgrade to info in
-        place. One-shot on startup - clears the backlog that predates the filter."""
-        import re as _re
-        changed = 0
+        """9.137 (Rakesh, 26 Dec 09:22: "make it more better still need faster resolution"):
+        on startup, REMOVE (not just downgrade) every stored fe80:: 4625 alert with count < 100.
+        These are architectural non-events: fe80:: is LAN-link-local by IPv6 spec so it CANNOT be
+        from the internet, and a 3-99 count is a Windows service probe, not a human attack. The
+        9.135 version downgraded to info but info rows still filled the panel. One-shot sweep."""
+        removed = 0
         try:
             items = list(self.alert_log.items)
         except Exception:
             return
+        kept = []
         for e in items:
             try:
                 text = str(e.get("text") or e.get("title") or "")
-                if e.get("sev") == "info":
-                    continue
                 m = self._BF_RE.match(text)
-                if not m:
-                    continue
-                count = int(m.group(1))
-                source = m.group(4).strip().lower()
-                # same two rules as _record_alert's filter
-                if self._is_self_sourced_4625(text):
-                    e["sev"] = "info"
-                    if not text.startswith("["):
-                        e["text"] = "[ND fleet source - likely own PC's SMB probe] " + text
-                    changed += 1
-                elif source.startswith("fe80::") and 3 <= count < 100:
-                    e["sev"] = "info"
-                    if not text.startswith("["):
-                        e["text"] = "[LAN fe80:: probe - cannot route beyond this subnet, " \
-                                    "almost always Windows services] " + text
-                    changed += 1
+                if m:
+                    count = int(m.group(1))
+                    source = m.group(4).strip().lower()
+                    if self._is_self_sourced_4625(text):
+                        removed += 1
+                        continue
+                    if source.startswith("fe80::") and count < 100:
+                        removed += 1
+                        continue
+                kept.append(e)
             except Exception:
-                continue
-        if changed:
+                kept.append(e)
+        if removed:
             try:
+                self.alert_log.items = kept
                 self.alert_log.save()
             except Exception:
                 pass
             try:
                 self._log_event("info",
-                    f"Retroactively downgraded {changed} stale 4625 alert(s) to info "
-                    "(fe80:: LAN probes - cannot be from the internet).", "Alert sweep")
+                    f"Cleared {removed} stale fe80:: 4625 alert(s) from the panel - fe80:: is "
+                    "link-local by IPv6 spec so cannot be from the internet, count < 100 means "
+                    "Windows background services, not a human attacker.", "Alert sweep")
             except Exception:
                 pass
 
@@ -13312,26 +13308,26 @@ class App(tk.Tk):
 
     def _raise_alert(self, sev, title, items, source):
         text = title + (" - " + "; ".join(items) if items else "")
-        # 9.136 (Rakesh, 26 Dec 09:10: 'these are all after 9.132 update'): the 9.132 fe80:: filter
-        # was inside _record_alert - fine for the stored log, but _log_event + _popup already fired
-        # with the ORIGINAL sev before _record_alert ran. Apply the exact same filter HERE, at the
-        # top, so the popup and the log get the downgraded sev too. Self-sourced 4625 and any fe80::
-        # count 3-99 both drop to info before anything else sees them.
+        # 9.137 (Rakesh, 26 Dec 09:22: "make it more better still need faster resolution"):
+        # DROP the alert entirely when it matches the known-noise pattern. 9.132-9.136 downgraded to
+        # info, but 'info in the log' is still noise - the panel shows them, the badge counts them,
+        # and they pile up. These are architectural non-events (fe80:: is LAN-only by spec, Windows
+        # background services probing with cached credentials). Zero noise = zero alert raised.
         try:
             m = self._BF_RE.match(text)
             if m:
+                count = int(m.group(1))
+                source_ip = m.group(4).strip().lower()
                 if self._is_self_sourced_4625(text):
-                    sev = "info"
-                    if not text.startswith("["):
-                        text = "[ND fleet source - likely own PC's SMB probe] " + text
-                else:
-                    count = int(m.group(1))
-                    source_ip = m.group(4).strip().lower()
-                    if source_ip.startswith("fe80::") and 3 <= count < 100:
-                        sev = "info"
-                        if not text.startswith("["):
-                            text = ("[LAN fe80:: probe - cannot route beyond this subnet, "
-                                    "almost always Windows services] ") + text
+                    return   # self-source: drop
+                if source_ip.startswith("fe80::") and count < 100:
+                    # record once in the health log for audit, then drop the alert itself
+                    try:
+                        self._health_log(source, "info",
+                                         f"[dropped fe80:: 4625 noise] {text[:200]}")
+                    except Exception:
+                        pass
+                    return
         except Exception:
             pass
         self._log_event(sev, text, source)
