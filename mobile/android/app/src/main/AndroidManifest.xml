@@ -30,6 +30,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- 1.136.0 (Rakesh, 26 Dec: notifications were up to 30 min late via Workmanager): a tiny
+         DATA_SYNC foreground service holds the ntfy chunked stream open 24/7 so alerts arrive
+         instantly even when the app is backgrounded or killed by the OEM. No Firebase, no polling. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <!-- Phone clean-up: find duplicate / junk / big files in shared storage. All-files access on Android 11+, plain storage on older. -->
     <application
         android:usesCleartextTraffic="true"
@@ -63,6 +68,20 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- 1.136.0: foreground service that keeps the ntfy stream open so alerts arrive instantly. -->
+        <service
+            android:name=".NotifyStreamService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

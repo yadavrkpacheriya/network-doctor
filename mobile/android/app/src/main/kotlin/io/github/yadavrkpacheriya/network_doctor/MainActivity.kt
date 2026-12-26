@@ -26,6 +26,21 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+        // 1.136.0 (Rakesh, 26 Dec 11:39 "mobile notifications are 30+ min late - should sync at same
+        // time"): start the native foreground service that keeps the ntfy stream alive while the app
+        // is backgrounded or killed. Instant delivery with no Firebase, no second app.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "network_doctor/notify_stream")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        val topic = call.argument<String>("topic") ?: ""
+                        NotifyStreamService.start(applicationContext, topic)
+                        result.success(true)
+                    }
+                    "stop" -> { NotifyStreamService.stop(applicationContext); result.success(true) }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun currentSecurityType(): Int? {

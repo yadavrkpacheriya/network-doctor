@@ -16,10 +16,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
+
+// 1.136.0: method channel to the native foreground service that keeps the ntfy stream alive even
+// when the app is backgrounded or killed. Eliminates the 15-30 min Workmanager delay Rakesh saw
+// on 26 Dec ("notifications are more than 30 minutes late from pc alerts").
+const _nativeStream = MethodChannel('network_doctor/notify_stream');
 
 const _ntfyBase = 'https://ntfy.sh';
 const _topicKey = 'push_topic';
@@ -237,7 +243,18 @@ class NotifyService {
           ?.requestNotificationsPermission();
     } catch (_) {}
     await _registerBackground();
-    await _startStream(topic.isNotEmpty ? topic : (p.getString(_topicKey) ?? ''));
+    final t = topic.isNotEmpty ? topic : (p.getString(_topicKey) ?? '');
+    // 1.136.0: start the native foreground service for instant push even when the UI is closed.
+    // The Dart live stream (below) still handles the app-open path and dedups by message id.
+    if (t.isNotEmpty) {
+      try { await _nativeStream.invokeMethod('start', {'topic': t}); } catch (_) {}
+    }
+    await _startStream(t);
+  }
+
+  /// Stop the native listen service (e.g. user signed out of notifications).
+  static Future<void> stopNativeStream() async {
+    try { await _nativeStream.invokeMethod('stop'); } catch (_) {}
   }
 
   static Future<void> _registerBackground() async {
