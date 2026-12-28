@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.141"
+VERSION = "9.142"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8431,6 +8431,23 @@ class App(tk.Tk):
                           "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
                           "Phones and PCs are left on DHCP. Needs the router login saved below.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # 9.142 (Rakesh, 28 Dec 16:07 "make a reset button which directly reset every cmd given by
+        # network doctor to microtik router... it stopped my whole internet for an hour because of
+        # ip mac binding"). Preview-before-apply: shows every DHCP lease, firewall rule, mangle
+        # rule, address-list entry, queue, ARP entry and DHCP-DNS pin NetworkDoctor ever added.
+        # Also lists bad states (one MAC with 2 leases, one IP with 2 MACs, a managed switch sitting
+        # in DHCP) so Rakesh can see the problem AND pick the fix instead of a blind delete.
+        rr = nd_tabs.section_card(f, "Reset every change Network Doctor made on the router", "#b91c1c")
+        self.var_rreset_info = tk.StringVar(value="click 'Preview' to see what will change")
+        ttk.Button(rr, text="Preview changes & issues", command=self._router_reset_preview).pack(side="left")
+        ttk.Button(rr, text="Reset ND changes...", command=self._router_reset_confirm).pack(side="left", padx=6)
+        ttk.Label(rr, textvariable=self.var_rreset_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="Preview shows every item we added (DHCP reservations, firewall rules, DNS pin, priority "
+                          "queues, static ARP) plus bad states we can see (one PC with two IP reservations, two "
+                          "PCs on the same IP, a managed switch in DHCP). Reset removes only the items we added - "
+                          "it never deletes a lease or rule you set by hand. The DHCP DNS pin is reverted to the "
+                          "router default so the office never loses DNS if this PC is off.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         ph = nd_tabs.section_card(f, "Phone app link (office LAN only)", "#1d4ed8")
         self.var_share = tk.BooleanVar(value=self._settings().get("share_enabled", False))
         ttk.Checkbutton(ph, text="Allow the Network Doctor phone app to connect", variable=self.var_share,
@@ -12006,6 +12023,127 @@ class App(tk.Tk):
                  "working again." if ok else
                  "This PC lost DNS after a network change and the automatic fix did not restore it - set the "
                  "adapter DNS to 8.8.8.8 by hand, or set IP/DNS back to Automatic (DHCP)."), "DNS")))
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _router_reset_preview(self):
+        """9.142 (Rakesh, 28 Dec: "make a reset button... stopped my whole internet for an hour").
+        Query the router for every ND-tagged item + known bad states (duplicate leases, managed
+        switches in DHCP). Shows a plain summary + a scrollable detail window. No changes made."""
+        self.var_rreset_info.set("querying router...")
+
+        def work():
+            import nd_routeros as RO, nd_router_reset as RR
+            s = self._settings()
+            try:
+                rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                                 s.get("router_user") or "fanair", s.get("router_pw") or "",
+                                 timeout=8)
+                rt.connect()
+            except Exception as e:  # noqa: BLE001
+                self.after(0, lambda: self.var_rreset_info.set(f"router login failed: {e}"))
+                return
+            try:
+                data = RR.preview(rt)
+            finally:
+                try: rt.close()
+                except Exception: pass
+            self.after(0, lambda: self._router_reset_show(data))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
+    def _router_reset_show(self, data):
+        """Render the preview as a modal detail window. Called on the UI thread."""
+        import tkinter as tk
+        from tkinter import ttk
+        t = data["totals"]
+        headline = (f"{t['nd_leases']} ND leases · {t['nd_filter']} filter · {t['nd_mangle']} mangle · "
+                    f"{t['nd_addr_list']} addr-list · {t['nd_queues']} queue · {t['nd_arp']} ARP · "
+                    f"{t['pinned_dns']} DNS pin. Issues: {t['dup_mac']} MAC-duplicates, "
+                    f"{t['dup_ip']} IP-duplicates, {t['switch_dhcp']} switch in DHCP.")
+        self.var_rreset_info.set(headline)
+        win = tk.Toplevel(self); win.title("Router changes & issues (Network Doctor)")
+        win.geometry("980x640")
+        txt = tk.Text(win, wrap="word", font=("Consolas", 9))
+        txt.pack(fill="both", expand=True, side="left")
+        sb = ttk.Scrollbar(win, command=txt.yview); sb.pack(side="right", fill="y")
+        txt.configure(yscrollcommand=sb.set)
+        def line(s=""): txt.insert("end", s + "\n")
+        line("== Network Doctor's own items on the router (will be removed on Reset) ==\n")
+        for l in data["leases"]:
+            if l["kind"] == "nd":
+                line(f"  DHCP lease  {l['ip']:16s}  {l['mac']}  [{l['comment']}]")
+        for r in data["filter"]:  line(f"  Firewall    {r['chain']:10s} {r['action']:8s} [{r['comment']}]")
+        for r in data["mangle"]:  line(f"  Mangle      {r['chain']:10s} {r['action']:8s} [{r['comment']}]")
+        for r in data["addr_list"]:line(f"  Addr-list   {r['list']:14s} {r['address']:18s} [{r['comment']}]")
+        for r in data["queues"]:  line(f"  Queue       {r['name']:20s} target={r['target']} [{r['comment']}]")
+        for r in data["arp"]:     line(f"  Static ARP  {r['ip']:16s}  {r['mac']}  [{r['comment']}]")
+        for r in data["dhcp_dns"]:line(f"  DHCP DNS    {r['addr']:16s}  -> {r['dns_server']}  "
+                                       "(will revert to router default)")
+        if all(t.get(k, 0) == 0 for k in ("nd_leases", "nd_filter", "nd_mangle", "nd_addr_list",
+                                           "nd_queues", "nd_arp", "pinned_dns")):
+            line("  (none - nothing added by Network Doctor)")
+        line("\n== Bad states we can see (not auto-removed - you pick what to fix) ==\n")
+        for g in data["issues"]["duplicate_leases_by_mac"]:
+            line(f"  MAC {g['mac']} has {len(g['leases'])} leases:")
+            for l in g["leases"]: line(f"      {l['ip']}  [{l.get('comment','')}]")
+        for g in data["issues"]["duplicate_leases_by_ip"]:
+            line(f"  IP {g['ip']} has {len(g['leases'])} leases:")
+            for l in g["leases"]: line(f"      {l['mac']}  [{l.get('comment','')}]")
+        for r in data["issues"]["managed_switches_in_dhcp"]:
+            line(f"  Managed SWITCH in DHCP:  {r['ip']}  {r['mac']}  [{r['comment']}]")
+            line( "      (A managed switch should be set to a static IP in ITS OWN web UI. "
+                  "Leaving it on DHCP is why it keeps 'auto-changing' in the lease list.)")
+        if data.get("errors"):
+            line("\n== Errors during preview ==\n")
+            for e in data["errors"]: line(f"  {e}")
+        txt.configure(state="disabled")
+
+    def _router_reset_confirm(self):
+        """Apply the reset. Asks once, then removes every ND-tagged item + reverts DHCP DNS pins.
+        Does NOT auto-fix the duplicate-lease / managed-switch issues (those need per-item decisions)."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Remove every change Network Doctor made on the MikroTik?\n\n"
+                "- Deletes the DHCP reservations Network Doctor added (camera / NVR / switch / "
+                "printer / fixed-IP pins).\n"
+                "- Deletes the firewall + mangle + address-list + queue + static-ARP items we "
+                "added (comments starting with 'ND').\n"
+                "- Reverts the DHCP DNS pin to the router default - the office never loses DNS "
+                "if this PC is off.\n\n"
+                "Items you set by hand on the router are NEVER touched. The bad states shown on "
+                "Preview (duplicate leases, managed switch in DHCP) are NOT touched either - "
+                "those need per-item decisions on the Preview window."):
+            return
+        self.var_rreset_info.set("resetting...")
+
+        def work():
+            import nd_routeros as RO, nd_router_reset as RR
+            s = self._settings()
+            try:
+                rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                                 s.get("router_user") or "fanair", s.get("router_pw") or "",
+                                 timeout=8)
+                rt.connect()
+            except Exception as e:  # noqa: BLE001
+                self.after(0, lambda: self.var_rreset_info.set(f"router login failed: {e}"))
+                return
+            try:
+                res = RR.apply(rt)
+            finally:
+                try: rt.close()
+                except Exception: pass
+            n = sum(res["removed"].values())
+            msg = (f"removed {n} items (" +
+                   ", ".join(f"{k}:{v}" for k, v in res["removed"].items() if v) + ")")
+            if res.get("errors"):
+                msg += f"  · {len(res['errors'])} errors (see Preview)"
+            self.after(0, lambda: self.var_rreset_info.set(msg))
+            # Clear the "we pinned DNS" flag so the normal start-up code doesn't re-apply it.
+            try: self._dns_pointed = False
+            except Exception: pass
+
         import threading
         threading.Thread(target=work, daemon=True).start()
 

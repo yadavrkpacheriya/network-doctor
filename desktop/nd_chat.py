@@ -101,6 +101,18 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.142 (Rakesh, 28 Dec 16:07 "make a reset button which directly reset every cmd given by
+        # network doctor to microtik router... stopped my whole internet for an hour").
+        "name": "router_changes_preview",
+        "description": "Show every item Network Doctor added to the MikroTik router (DHCP reservations, firewall rules, mangle, address-list, queues, static ARP, DHCP DNS pins) AND bad states we can see (one MAC with 2+ leases, one IP with 2+ MACs, a managed switch sitting in DHCP). Read-only; changes nothing. Use when Rakesh asks 'what has network doctor done on the router', 'why is mukesh pc on two ips', 'show router changes', 'why did internet break', etc.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "router_reset_nd_changes",
+        "description": "Remove every ND-tagged item on the MikroTik and revert the DHCP DNS pin to router default. Items set by hand on the router are NEVER touched; the duplicate-lease / managed-switch issues are reported by router_changes_preview but NOT auto-removed (they need per-item decisions). Dangerous - ALWAYS call router_changes_preview first, state the totals to Rakesh, and ask for confirmation unless he explicitly said 'reset router now' / 'remove everything nd did'.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.140 (Rakesh, 26 Dec 11:51 "stale pc issue is still not solved").
         "name": "revive_stale_pc",
         "description": "Try to make a stale PC report again, right now. Returns the exact diagnosis + what was done. For the IT PC: /Run its scheduled task and verify a fresh report lands within 90s; escalates to re-creating the task if not. For every other PC: queue update-now on the LAN AND push the Setup enabler to the PC's Startup folder (installs the latest agent on next login) when SMB write is allowed. Use for 'revive KHUSBOO-PC', 'why is my pc stale', 'fix stale', 'wake up the admin pc', etc.",
@@ -166,6 +178,14 @@ SYSTEM_PROMPT = (
     "- 'update agents' / 'update all pc agents' / 'push latest to <PC>' -> push_agent_update "
     "(pc='ALL' for the whole fleet). NEVER say 'I can't push agent updates' - you can.\n"
     "- 'fix everything' / 'run fix all' -> fix_everything_now. No arguments.\n"
+    "- 'what has nd done on router' / 'why is <PC> on two ips' / 'router changes' / 'why did "
+    "internet break' -> router_changes_preview FIRST. Report totals + name the specific bad "
+    "state (duplicate MAC lease, managed switch in DHCP, etc.) in one line. Don't call "
+    "router_reset_nd_changes unless Rakesh says 'reset router now' / 'remove everything nd did'.\n"
+    "- A managed switch sitting in DHCP (switch_dhcp>0 or managed_switches_in_dhcp non-empty) is "
+    "why TP-Link switches keep 'auto-changing' in his lease list. Tell him: set the switch to a "
+    "static IP in its OWN web UI, then delete the DHCP lease. Do NOT just delete the lease - "
+    "the switch would drop off the network until its UI is reconfigured.\n"
     "- Every list_pcs row now carries is_old / is_stale / last_age_minutes / current_agent_version. "
     "USE those fields: don't say a PC is 'on an old agent' if is_old=false, and don't say it's "
     "'offline for 3 days' if is_stale=false. If both fields disagree with each other (e.g. agent "
@@ -473,6 +493,72 @@ class ChatPage:
                      "right-click handles those.")
         })
 
+    def _router_connect(self):
+        """Open a RouterOS connection using the admin's saved login. Returns (rt, None) on success,
+        (None, errmsg) on failure. Caller is responsible for rt.close() in a finally."""
+        import nd_routeros as RO
+        s = self.app._settings() if hasattr(self.app, "_settings") else {}
+        try:
+            rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                             s.get("router_user") or "fanair", s.get("router_pw") or "",
+                             timeout=8)
+            rt.connect()
+            return rt, None
+        except Exception as e:  # noqa: BLE001
+            return None, str(e)
+
+    def _tool_router_changes_preview(self, args):
+        import nd_router_reset as RR
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"error": f"router login failed: {err}"})
+        try:
+            data = RR.preview(rt)
+        finally:
+            try: rt.close()
+            except Exception: pass
+        # Strip ROS internal ids from the chat response - they're long and useless to Claude.
+        def slim(rows, keys):
+            return [{k: r.get(k, "") for k in keys} for r in rows]
+        return json.dumps({
+            "totals": data["totals"],
+            "nd_leases":    slim([l for l in data["leases"] if l["kind"] == "nd"],
+                                  ["ip", "mac", "comment"]),
+            "nd_filter":    slim(data["filter"], ["chain", "action", "comment"]),
+            "nd_mangle":    slim(data["mangle"], ["chain", "action", "comment"]),
+            "nd_addr_list": slim(data["addr_list"], ["list", "address", "comment"]),
+            "nd_queues":    slim(data["queues"], ["name", "target", "comment"]),
+            "nd_arp":       slim(data["arp"], ["ip", "mac", "comment"]),
+            "nd_dhcp_dns":  slim(data["dhcp_dns"], ["addr", "dns_server"]),
+            "issues": {
+                "duplicate_leases_by_mac": [
+                    {"mac": g["mac"], "ips": [l["ip"] for l in g["leases"]],
+                     "comments": [l.get("comment", "") for l in g["leases"]]}
+                    for g in data["issues"]["duplicate_leases_by_mac"]],
+                "duplicate_leases_by_ip": [
+                    {"ip": g["ip"], "macs": [l["mac"] for l in g["leases"]],
+                     "comments": [l.get("comment", "") for l in g["leases"]]}
+                    for g in data["issues"]["duplicate_leases_by_ip"]],
+                "managed_switches_in_dhcp": slim(data["issues"]["managed_switches_in_dhcp"],
+                                                  ["ip", "mac", "comment"]),
+            },
+            "errors": data.get("errors") or [],
+        })
+
+    def _tool_router_reset_nd_changes(self, args):
+        import nd_router_reset as RR
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"error": f"router login failed: {err}"})
+        try:
+            res = RR.apply(rt)
+        finally:
+            try: rt.close()
+            except Exception: pass
+        try: self.app._dns_pointed = False
+        except Exception: pass
+        return json.dumps(res)
+
     def _tool_revive_stale_pc(self, args):
         """9.140: make a stale PC report again, now. Different paths for own PC vs remote."""
         import socket as _sk
@@ -625,6 +711,8 @@ class ChatPage:
             if name == "push_agent_update": return self._tool_push_agent_update(args)
             if name == "fix_everything_now": return self._tool_fix_everything_now(args)
             if name == "revive_stale_pc": return self._tool_revive_stale_pc(args)
+            if name == "router_changes_preview": return self._tool_router_changes_preview(args)
+            if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

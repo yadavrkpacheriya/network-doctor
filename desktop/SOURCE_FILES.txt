@@ -50,6 +50,7 @@ nd_phones.py
 nd_tagrestore.py
 nd_xlsx.py
 nd_dpdp.py
+nd_router_reset.py
 nd_dpdp_compliance.py
 nd_identity.py
 nd_ipintel.py
