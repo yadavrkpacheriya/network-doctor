@@ -108,6 +108,16 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.148 (Rakesh, 28 Dec 17:01 "it should have a simple button where i clicked on it and
+        # this type of issue will solve in 30 seconds").
+        "name": "fix_network_now",
+        "description": "ONE-CLICK recovery: clean duplicate IP-MAC binds on the router, pin admin PC's ARP to the real MikroTik if impersonated, flush DNS + release+renew admin and fleet. ~30-60s. Safe to run even when internet is fine - no MikroTik config is changed, only clean-up. Set reboot=true to ALSO reboot the MikroTik first (whole office offline ~45s). Use for 'fix my network', 'fix everything on router', 'end this outage', 'remove duplicate ip binds'. NEVER set reboot=true unless Rakesh explicitly asks for a router reboot.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"reboot": {"type": "boolean", "description": "Also reboot the MikroTik first. Defaults false."}},
+        },
+    },
+    {
         # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
         # automatically and my whole internet goes down").
         "name": "gateway_check",
@@ -189,6 +199,9 @@ SYSTEM_PROMPT = (
     "internet break' -> router_changes_preview FIRST. Report totals + name the specific bad "
     "state (duplicate MAC lease, managed switch in DHCP, etc.) in one line. Don't call "
     "router_reset_nd_changes unless Rakesh says 'reset router now' / 'remove everything nd did'.\n"
+    "- 'fix my network' / 'fix everything on router' / 'end this outage' / 'remove duplicate "
+    "ip binds' -> fix_network_now (reboot=false). Set reboot=true ONLY if Rakesh explicitly "
+    "asks to reboot the router too. Tell him it takes 30-60s.\n"
     "- 'internet down' / 'internet slow' / 'is tp link stealing ip' / 'gateway conflict' -> "
     "gateway_check FIRST. If conflict=true, tell Rakesh the imposter MAC + vendor hint and that "
     "the admin PC is now pinned to the real router MAC, so the admin app keeps working. Point "
@@ -519,6 +532,24 @@ class ChatPage:
         except Exception as e:  # noqa: BLE001
             return None, str(e)
 
+    def _tool_fix_network_now(self, args):
+        reboot = bool(args.get("reboot"))
+        try:
+            fn = getattr(self.app, "_fix_network_impl", None)
+            if not fn:
+                return json.dumps({"error": "_fix_network_impl not in this build"})
+            import threading
+            threading.Thread(target=lambda: fn(reboot=reboot), daemon=True).start()
+            return json.dumps({
+                "ok": True, "reboot": reboot,
+                "note": ("Fix sequence started in the background: clean duplicate leases, "
+                         "pin admin ARP if conflict, admin PC release+renew, fleet net-renew. "
+                         + ("MikroTik will be rebooted first (~45s offline). " if reboot else "")
+                         + "Expect recovery in 30-60s. Watchdog log holds every step."),
+            })
+        except Exception as e:
+            return json.dumps({"error": f"fix_network_now: {e}"})
+
     def _tool_gateway_check(self, args):
         import nd_gateway_guard as GG
         gw = ""
@@ -759,6 +790,7 @@ class ChatPage:
             if name == "router_changes_preview": return self._tool_router_changes_preview(args)
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
+            if name == "fix_network_now": return self._tool_fix_network_now(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

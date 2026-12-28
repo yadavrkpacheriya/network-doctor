@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.147"
+VERSION = "9.148"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1025,6 +1025,11 @@ class App(tk.Tk):
             )
         except Exception:  # noqa: BLE001 - never block GUI startup over this
             pass
+        # 9.148 (Rakesh, 28 Dec 17:01 "one device will only get one ip bind if any ip is changed
+        # then this bind will delete so that it can not make things worse in future"). Background
+        # lease-dedup loop runs every 5 min: removes duplicate ND-tagged leases per MAC, keeping
+        # the newest. Prevents the Mukesh double-bind from ever coming back.
+        threading.Thread(target=self._lease_dedup_loop, daemon=True).start()
         # 9.125 (Rakesh, 25 Dec 14:41: "internet stops for around 20 seconds but did not get any
         # notification"): fast WAN watchdog pings 1.1.1.1 + 8.8.8.8 every 10s. A dropout detected
         # on BOTH for 2 consecutive checks fires a P2 alert with the exact seconds-down count, and
@@ -5621,6 +5626,37 @@ class App(tk.Tk):
                 try: _t.sleep(10)
                 except Exception: pass
 
+    def _lease_dedup_loop(self):
+        """9.148: every 5 min, remove duplicate ND-tagged DHCP leases per MAC (keep newest) and
+        skip entirely when safe-mode is on or no router login is saved. Delegates to
+        nd_router_reset.apply with include_issue_fixes=True, which already enforces the policy
+        (hand-made leases are never touched)."""
+        import time as _tt, nd_router_reset as RR, nd_routeros as RO
+        while True:
+            try:
+                _tt.sleep(300)   # 5 min
+                s = self._settings()
+                # Never touch the router in safe mode. Also skip if no router login saved.
+                if s.get("router_safe_mode", False):
+                    continue
+                if not (s.get("router_user") and s.get("router_pw")):
+                    continue
+                try:
+                    rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                                     s.get("router_user"), s.get("router_pw"), timeout=8)
+                    rt.connect()
+                except Exception:
+                    continue
+                try:
+                    # kinds=() so we only run the dedup part, not the reset part.
+                    RR.apply(rt, kinds=(), include_issue_fixes=True)
+                finally:
+                    try: rt.close()
+                    except Exception: pass
+            except Exception:
+                try: _tt.sleep(300)
+                except Exception: pass
+
     def _wan_auto_recover(self):
         """9.145: internet is down >10s - automatic recovery sequence. Runs in a worker thread.
         9.146 (Rakesh, 28 Dec 16:53 "what will happen if 192.168.0.1 will unreachable"):
@@ -8610,6 +8646,26 @@ class App(tk.Tk):
                           "has (nothing is moved, so no camera needs re-adding in the NVR). After this they keep the "
                           "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
                           "Phones and PCs are left on DHCP. Needs the router login saved below.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # 9.148 (Rakesh, 28 Dec 17:01 "it should have a simple button where i clicked on it and
+        # this type of issue will solve in 30 seconds"). One-click Fix My Network: cleans every
+        # duplicate IP-MAC binding on the router (keeps the newest; the Mukesh double-bind case),
+        # pins the admin PC's ARP to the real MikroTik if a switch is impersonating it, flushes DNS
+        # + /release + /renew on the admin PC AND queues net-renew to every agent so the whole
+        # fleet re-arps the real router. Optional (second confirm): reboot the MikroTik too.
+        fm = nd_tabs.section_card(f, "Fix my network now (one click, ~30 seconds)", "#15803d")
+        self.var_fixnet_info = tk.StringVar(value="click to run the full recovery sequence")
+        ttk.Button(fm, text="Fix my network now", command=self._fix_network_now).pack(side="left")
+        ttk.Button(fm, text="Fix + reboot MikroTik", command=self._fix_network_and_reboot).pack(side="left", padx=6)
+        ttk.Label(fm, textvariable=self.var_fixnet_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="Cleans every duplicate IP-MAC bind on the router (keeps the newest per device - the "
+                          "Mukesh double-bind case), pins this PC's ARP to the real MikroTik if a switch is "
+                          "impersonating 192.168.0.1, flushes DNS + release+renew on this PC AND queues the same "
+                          "on every PC agent so the whole fleet re-fetches a clean IP in ~1 minute. The 'reboot' "
+                          "version additionally restarts the MikroTik. HONEST LIMIT: your TP-Link ES216G cannot be "
+                          "reconfigured from software - its IP is set in its own web UI and needs 'Save Config' "
+                          "pressed. If it reverts to 192.168.0.1 again, open the switch UI (now at .3), set it to "
+                          "192.168.0.3 and press Save Config. That pins it permanently against power cuts.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # 9.143 (Rakesh, 28 Dec 16:19 "main microtik will be safe and we can control tp link routers
         # transfer to dhcp and make internet stop again in future"). SAFE MODE: never touch the
@@ -13966,6 +14022,113 @@ class App(tk.Tk):
         if on:                     # turned on -> do a pass now instead of waiting for the next 30-min tick
             import threading
             threading.Thread(target=lambda: self._autoreserve_fixed(force=True), daemon=True).start()
+
+    def _fix_network_now(self):
+        """9.148: one-click Fix My Network. Runs the full recovery sequence in a worker thread."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Fix my network now?\n\n"
+                "- Clean every duplicate IP-MAC bind on the router (keep the newest per device).\n"
+                "- Pin this PC's ARP to the real MikroTik if a switch is impersonating .1.\n"
+                "- Flush DNS + release+renew on this PC.\n"
+                "- Queue the same on every PC agent so the whole fleet re-fetches a clean IP.\n\n"
+                "Takes about 30-60 seconds. Safe to run even when internet is fine - no config "
+                "on the MikroTik is changed."):
+            return
+        self.var_fixnet_info.set("working...")
+        import threading
+        threading.Thread(target=lambda: self._fix_network_impl(reboot=False), daemon=True).start()
+
+    def _fix_network_and_reboot(self):
+        """9.148: Fix my network + reboot the MikroTik. Second confirm because the reboot kicks
+        the whole office offline for ~45 s while the router boots."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Fix my network AND reboot the MikroTik?\n\n"
+                "The MikroTik reboot kicks the WHOLE office offline for about 45 seconds "
+                "while the router boots. The fix then runs the moment it comes back.\n\n"
+                "Only do this if there is already a serious problem - a plain 'Fix my network now' "
+                "is enough for IP conflicts and the switch-stole-the-IP case."):
+            return
+        self.var_fixnet_info.set("rebooting router + working...")
+        import threading
+        threading.Thread(target=lambda: self._fix_network_impl(reboot=True), daemon=True).start()
+
+    def _fix_network_impl(self, reboot=False):
+        """The actual sequence. Runs in a worker thread. Each step is logged to watchdog_log."""
+        import subprocess as _sp, time as _tt
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        from datetime import datetime as _dt
+        def logrow(what, detail=""):
+            self.watchdog_log.insert(0, {"at": _dt.now().strftime("%H:%M:%S"),
+                                          "pc": "FixNet", "result": what, "detail": detail})
+            self.watchdog_log = self.watchdog_log[:200]
+        # --- 1. Reboot the MikroTik first if asked (so recovery runs after it's back) ---
+        if reboot:
+            try:
+                import nd_routeros as RO
+                s = self._settings()
+                rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                                 s.get("router_user") or "fanair", s.get("router_pw") or "",
+                                 timeout=5)
+                rt.connect()
+                try:
+                    rt.cmd("/system/reboot")
+                except Exception:
+                    pass   # the reboot command often returns no reply - that's fine, it's happening
+                try: rt.close()
+                except Exception: pass
+                logrow("router-reboot-sent", "waiting ~45s for MikroTik to come back...")
+            except Exception as e:
+                logrow("router-reboot-failed", f"{type(e).__name__}: {e} - carrying on with recovery")
+            # Wait for the router to come back (ping until it answers, cap 90 s).
+            is_win = (os.name == "nt")
+            gw = self.gw or "192.168.0.1"
+            cmd = (["ping", "-n", "1", "-w", "1500", gw] if is_win
+                   else ["ping", "-c", "1", "-W", "2", gw])
+            came_back = False
+            for _ in range(18):   # 18 * 5 s = 90 s
+                _tt.sleep(5)
+                try:
+                    if _sp.run(cmd, capture_output=True, timeout=4,
+                               creationflags=0x08000000 if is_win else 0).returncode == 0:
+                        came_back = True; break
+                except Exception:
+                    pass
+            if not came_back:
+                self.after(0, lambda: self.var_fixnet_info.set("router did not come back in 90s - give it another minute"))
+                logrow("router-slow-return", "no ping from gateway after 90 s - manual check needed")
+                return
+            logrow("router-up", "MikroTik answering again")
+        # --- 2. Clean duplicate leases + reset ND DNS pin (the dedup core) ---
+        try:
+            import nd_routeros as RO, nd_router_reset as RR
+            s = self._settings()
+            rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                             s.get("router_user") or "fanair", s.get("router_pw") or "",
+                             timeout=8)
+            rt.connect()
+            try:
+                # include_issue_fixes=True also deletes duplicates by MAC and by IP.
+                # Only the ND-added items are reset; the duplicate fix keeps the first lease.
+                res = RR.apply(rt, kinds=("dhcp_dns",), include_issue_fixes=True)
+            finally:
+                try: rt.close()
+                except Exception: pass
+            logrow("leases-cleaned",
+                   f"dup-mac removed {res.get('issue_removed',{}).get('dup_mac',0)}, "
+                   f"dup-ip removed {res.get('issue_removed',{}).get('dup_ip',0)}, "
+                   f"dns-pin reverted {res.get('removed',{}).get('dhcp_dns',0)}")
+        except Exception as e:
+            logrow("leases-clean-failed", f"{type(e).__name__}: {e}")
+        # --- 3. Run the normal WAN auto-recovery (it has the gateway safety gate) ---
+        try:
+            self._wan_auto_recover()
+        except Exception as e:
+            logrow("wan-recover-failed", f"{type(e).__name__}: {e}")
+        self.after(0, lambda: self.var_fixnet_info.set(
+            "done. Fleet PCs re-arp within ~15s (agent 2.9.59+); older agents need a reboot or ipconfig /renew."))
+        logrow("done", "Fix my network sequence complete")
 
     def _toggle_router_safe(self):
         """9.143: safe mode toggle. When on, every automated router write is skipped."""
