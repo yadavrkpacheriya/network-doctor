@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.142"
+VERSION = "9.143"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8431,6 +8431,23 @@ class App(tk.Tk):
                           "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
                           "Phones and PCs are left on DHCP. Needs the router login saved below.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # 9.143 (Rakesh, 28 Dec 16:19 "main microtik will be safe and we can control tp link routers
+        # transfer to dhcp and make internet stop again in future"). SAFE MODE: never touch the
+        # MikroTik from any automated path - the hourly auto-pin and the auto-DNS-pin both become
+        # no-ops. Buttons on Setup (Pin my PC, Pin all now, Reset) still work when the user clicks,
+        # so nothing is taken away; the background can't blow up the router on its own anymore.
+        sm = nd_tabs.section_card(f, "Keep the MikroTik safe (no background router changes)", "#0e7490")
+        self.var_router_safe = tk.BooleanVar(value=self._settings().get("router_safe_mode", False))
+        ttk.Checkbutton(sm, text="Safe mode - never change the MikroTik unless I click a button",
+                        variable=self.var_router_safe, command=self._toggle_router_safe).pack(side="left")
+        ttk.Label(f, text="On: the hourly auto-pin of permanent devices, the auto-DNS pin, and every other "
+                          "background router write are all skipped. You can still pin a PC, pin all permanent "
+                          "devices or reset ND's changes from the buttons above - those clicks go through. "
+                          "Turn this on if a bad change on the router has knocked out internet before. "
+                          "The TP-Link ES216G is a Layer-2 managed switch (VLANs + ports + simple QoS) - "
+                          "it can't run DHCP for you, so DHCP always has to stay on the MikroTik; what safe "
+                          "mode gives you is that ND no longer edits it on its own.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # 9.142 (Rakesh, 28 Dec 16:07 "make a reset button which directly reset every cmd given by
         # network doctor to microtik router... it stopped my whole internet for an hour because of
         # ip mac binding"). Preview-before-apply: shows every DHCP lease, firewall rule, mangle
@@ -9382,6 +9399,11 @@ class App(tk.Tk):
         no hand-editing of DNS (3 Dec). Idempotent (skips networks already pointing here); never raises; logs
         once when it actually changes something, and remembers it did so it doesn't log every 30 min."""
         if not self._settings().get("dnsfilter_always_on"):
+            return
+        # 9.143 Safe-mode: DNS pin is exactly what killed Rakesh's internet for an hour (the office
+        # kept asking a PC that went off). In safe mode, never auto-pin; user can still do it from
+        # the Setup button (manual) if they want.
+        if self._settings().get("router_safe_mode", False):
             return
         try:
             import nd_routeros as RO
@@ -13765,6 +13787,12 @@ class App(tk.Tk):
             import threading
             threading.Thread(target=lambda: self._autoreserve_fixed(force=True), daemon=True).start()
 
+    def _toggle_router_safe(self):
+        """9.143: safe mode toggle. When on, every automated router write is skipped."""
+        on = bool(self.var_router_safe.get())
+        self._settings()["router_safe_mode"] = on
+        self._save_settings()
+
     def _autoreserve_fixed(self, force=False):
         """Pin every PERMANENT device (router, switches/APs, cameras, NVR/DVR, printers, biometric) to a FIXED IP
         by writing a reserved static DHCP lease MAC->IP on the router, automatically, so IP conflicts and the
@@ -13777,6 +13805,13 @@ class App(tk.Tk):
         Runs off the window thread, guarded by a setting (default on), self-throttled, and never raises - a router
         hiccup must never affect the office. Returns nothing; logs a one-line summary when it changes anything."""
         if not force and not self._settings().get("auto_reserve_fixed", True):
+            return
+        # 9.143 (Rakesh, 28 Dec 16:19 "main microtik will be safe and we can control tp link routers
+        # transfer to dhcp and make internet stop again in future"). Safe-mode: never touch the
+        # MikroTik from any automated path. A manual click (force=True) still goes through, but the
+        # background scan + the hourly auto-pin skip the router entirely so a classifier mistake or
+        # a mis-detected MAC can no longer kill office internet the way last week's binding did.
+        if not force and self._settings().get("router_safe_mode", False):
             return
         c = self.router_client(ask=False)
         if not c:
