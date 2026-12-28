@@ -1,3 +1,7 @@
+## Network Doctor 9.141
+
+*9.141 - Hide the View (Table/List) dropdown on pages where it does nothing (Rakesh, 28 Dec 16:01 "same look everywhere if anyone is selected then what is the use for that"). The dropdown toggles columns-vs-one-line on Treeview-based pages (Devices, Cameras, Computers, Alerts, Usage, ...); on Home / Chat (AI) / Assistant / Setup the layout is cards or custom widgets and the choice is ignored. show_view() now detects whether the current page has any registered Treeview and packs/unpacks the dropdown accordingly, so the control only appears where it actually changes the display.*
+
 ## Network Doctor 9.140
 
 *9.140 - Stale-PC heal loop + revive_stale_pc chat tool (Rakesh, 26 Dec 11:51 "stale pc issue is still not solved"). The admin PC self-heal used to run ONCE at startup, 30 s after the GUI came up - if the SYSTEM agent died again later, the IT PC went stale again and nothing kicked it until the next app restart. Now it loops every 10 min, VERIFIES by watching the local pc-<OWN>.json mtime for 90 s after schtasks /Run, and escalates to re-creating the scheduled task + re-writing the bundled agent when /Run didn't produce a fresh report. Chat also learns a new revive_stale_pc tool: for the IT PC it kicks the self-heal immediately; for any other PC it queues update-now on the LAN + pushes the Setup enabler to that PC's Startup folder.*

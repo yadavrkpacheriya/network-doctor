@@ -4063,10 +4063,56 @@ class SectionNav:
             self.on_view()
 
     def show_view(self):
-        """Show the view the page you just opened is using."""
+        """Show the view the page you just opened is using. 9.141 (Rakesh, 28 Dec 16:01
+        "same look everywhere if anyone is selected then what is the use for that"): the
+        Table/List dropdown only does anything on pages that have a Treeview (Devices,
+        Cameras, Computers, Alerts, Usage, ...). On Home / Chat (AI) / Assistant / Setup
+        the layout is cards or custom widgets and the dropdown's choice is ignored - which
+        looked like a broken control. Hide the dropdown + its 'View' label entirely on
+        those pages, show it again the moment the user opens a page that actually uses it."""
         try:
             self._view_var.set("List" if nd_view.mode_for(self.cur or "") == nd_view.LIST else "Table")
         except Exception:  # noqa: BLE001
+            pass
+        try:
+            has_tree = False
+            for tv in list(getattr(nd_view, "_trees", []) or []):
+                try:
+                    if not tv.winfo_exists():
+                        continue
+                    # walk up the widget tree from the Treeview to find which page it lives in
+                    w = tv
+                    for _ in range(40):
+                        if not w:
+                            break
+                        if w is self.pages.get(self.cur):
+                            has_tree = True; break
+                        w = w.master
+                    if has_tree:
+                        break
+                except Exception:
+                    continue
+            # the 'View' label was packed just before the dropdown; find it by its text
+            lbl = None
+            try:
+                for ch in self._view_menu.master.pack_slaves():
+                    if isinstance(ch, tk.Label) and str(ch.cget("text")) == "View":
+                        lbl = ch; break
+            except Exception:
+                lbl = None
+            if has_tree:
+                try: self._view_menu.pack(side="left")
+                except Exception: pass
+                if lbl is not None:
+                    try: lbl.pack(side="left", padx=(16, 4), before=self._view_menu)
+                    except Exception: pass
+            else:
+                try: self._view_menu.pack_forget()
+                except Exception: pass
+                if lbl is not None:
+                    try: lbl.pack_forget()
+                    except Exception: pass
+        except Exception:
             pass
 
     def _hover(self, key, on):
