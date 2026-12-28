@@ -108,6 +108,13 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
+        # automatically and my whole internet goes down").
+        "name": "gateway_check",
+        "description": "Check if any device on the LAN has stolen the router's IP (the thing that broke Rakesh's internet twice). Reads the MikroTik's real MAC via RouterOS AND the admin PC's ARP cache for the gateway IP, and compares. Also attempts to PIN the admin PC's ARP to the real router MAC so the admin app keeps working during a conflict. Use for 'is internet down because of switch', 'why is internet slow', 'did tp link steal the ip again', 'gateway conflict'.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "router_reset_nd_changes",
         "description": "Remove every ND-tagged item on the MikroTik and revert the DHCP DNS pin to router default. Items set by hand on the router are NEVER touched; the duplicate-lease / managed-switch issues are reported by router_changes_preview but NOT auto-removed (they need per-item decisions). Dangerous - ALWAYS call router_changes_preview first, state the totals to Rakesh, and ask for confirmation unless he explicitly said 'reset router now' / 'remove everything nd did'.",
         "input_schema": {"type": "object", "properties": {}},
@@ -182,6 +189,11 @@ SYSTEM_PROMPT = (
     "internet break' -> router_changes_preview FIRST. Report totals + name the specific bad "
     "state (duplicate MAC lease, managed switch in DHCP, etc.) in one line. Don't call "
     "router_reset_nd_changes unless Rakesh says 'reset router now' / 'remove everything nd did'.\n"
+    "- 'internet down' / 'internet slow' / 'is tp link stealing ip' / 'gateway conflict' -> "
+    "gateway_check FIRST. If conflict=true, tell Rakesh the imposter MAC + vendor hint and that "
+    "the admin PC is now pinned to the real router MAC, so the admin app keeps working. Point "
+    "him at the TP-Link ES216G web UI to reset the switch's IP; other PCs need a reboot or an "
+    "'ipconfig /release && /renew && /flushdns' via send_phone_cmd/pc-cmd.\n"
     "- A managed switch sitting in DHCP (switch_dhcp>0 or managed_switches_in_dhcp non-empty) is "
     "why TP-Link switches keep 'auto-changing' in his lease list. Tell him: set the switch to a "
     "static IP in its OWN web UI, then delete the DHCP lease. Do NOT just delete the lease - "
@@ -507,6 +519,39 @@ class ChatPage:
         except Exception as e:  # noqa: BLE001
             return None, str(e)
 
+    def _tool_gateway_check(self, args):
+        import nd_gateway_guard as GG
+        gw = ""
+        try: gw = (self.app.gw or "192.168.0.1")
+        except Exception: gw = "192.168.0.1"
+        rt, err = self._router_connect()
+        router_m = ""
+        if not err:
+            try:
+                router_m = GG.router_mac(rt, gw)
+            finally:
+                try: rt.close()
+                except Exception: pass
+        seen_m = GG.admin_pc_arp_for(gw)
+        pinned = False
+        if router_m and seen_m and seen_m.lower() != router_m.lower():
+            pinned = GG.pin_admin_arp(gw, router_m)
+        return json.dumps({
+            "gateway_ip": gw,
+            "router_mac_from_routeros": router_m,
+            "router_mac_in_admin_arp": seen_m,
+            "conflict": bool(router_m and seen_m and seen_m.lower() != router_m.lower()),
+            "imposter_vendor_hint": (GG._vendor_from_oui(seen_m) if seen_m and router_m and seen_m.lower() != router_m.lower() else ""),
+            "admin_static_arp_pinned": pinned,
+            "router_login_error": err or "",
+            "note": ("If conflict=true, a second device on the LAN is answering the router's "
+                     "IP. On Rakesh's network this is almost always the TP-Link ES216G reverting "
+                     "to its default 192.168.0.1 after a config wipe. The admin PC has been "
+                     "pinned to the real router MAC so this app keeps working; every other PC "
+                     "needs either a reboot or 'ipconfig /release && /renew && /flushdns' (or "
+                     "the equivalent agent command). Fix the switch itself in its own web UI."),
+        })
+
     def _tool_router_changes_preview(self, args):
         import nd_router_reset as RR
         rt, err = self._router_connect()
@@ -713,6 +758,7 @@ class ChatPage:
             if name == "revive_stale_pc": return self._tool_revive_stale_pc(args)
             if name == "router_changes_preview": return self._tool_router_changes_preview(args)
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
+            if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

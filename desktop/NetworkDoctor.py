@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.143"
+VERSION = "9.144"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1009,6 +1009,22 @@ class App(tk.Tk):
         # the admin wants their own PC's agent ALIVE now. Kick off a one-shot self-heal at startup
         # that short-circuits to just the local schtasks /Run (see _heal_own_agent_once).
         threading.Thread(target=self._heal_own_agent_once, daemon=True).start()
+        # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
+        # automatically and my whole internet goes down... i don't want to see that again and feel
+        # helpless for an hour"): gateway guard. Learns the MikroTik's real MAC once per hour; every
+        # 30 s compares to the admin PC's ARP cache for the gateway IP; on mismatch pins a static
+        # ARP so the admin app keeps working AND raises a P1 naming the imposter MAC.
+        try:
+            import nd_gateway_guard as GG
+            GG.start_guard(
+                self,
+                gw_ip_fn=lambda: (self.gw or "192.168.0.1"),
+                settings_fn=self._settings,
+                alert_fn=lambda sev, title, body: self._record_alert_plain(
+                    sev, title + " - " + body, "Network", kind="gateway_conflict"),
+            )
+        except Exception:  # noqa: BLE001 - never block GUI startup over this
+            pass
         # 9.125 (Rakesh, 25 Dec 14:41: "internet stops for around 20 seconds but did not get any
         # notification"): fast WAN watchdog pings 1.1.1.1 + 8.8.8.8 every 10s. A dropout detected
         # on BOTH for 2 consecutive checks fires a P2 alert with the exact seconds-down count, and
