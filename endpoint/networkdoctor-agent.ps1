@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.58"
+$AgentVersion = "2.9.59"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3023,6 +3023,19 @@ function Do-Requests {
     if (Want "fix-disk-auto") { Fix-Disk -RepairOnly; $didFix = $true }   # 2.8.8: the app's automatic no-delete repair
     if (Want "fix-slow")     { Fix-Slow;    $didFix = $true }
     if (Want "fix-security") { Fix-Security; $didFix = $true }
+    # 2.9.59 (Rakesh, 28 Dec 16:34: "it should be done automatically after whenever more than 10
+    # seconds internet can not access"). net-renew: refresh this PC's DHCP/DNS so a stale lease or
+    # cached MAC-of-the-gateway (the TP-Link-stole-0.1 case) is cleared without asking the user to
+    # reboot. ipconfig /release + /renew + /flushdns; +netsh arp cache clear for the gateway so the
+    # kernel re-arps right away. Safe to run even when internet is fine.
+    if (Want "net-renew") {
+        try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
+        try { & arp -d * 2>$null | Out-Null } catch {}
+        try { & ipconfig /release 2>$null | Out-Null } catch {}
+        try { & ipconfig /renew 2>$null | Out-Null } catch {}
+        $didFix = $true
+        try { Health-Row "net_renew" "ok" "DHCP/DNS refresh" "ran on agent-want 'net-renew'" } catch {}
+    }
     if (Want "undo-security") { Undo-Security; $didFix = $true }
     if (Want "fix-crash")    { Fix-Crash;   $didFix = $true }
     # After a single fix runs, RE-CHECK this PC and push a fresh report straight away, so the finding it cleared

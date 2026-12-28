@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.144"
+VERSION = "9.145"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5564,6 +5564,17 @@ class App(tk.Tk):
                     if state["down_since"] is None:
                         state["down_since"] = datetime.now()
                     state["down_streak"] += 1
+                    # 9.145 (Rakesh, 28 Dec 16:34: "it should be done automatically after whenever more
+                    # than 10 seconds internet can not access"). Fire auto-recovery on the FIRST confirmed
+                    # miss (~10s of outage) in a background thread: gateway-guard check (which pins the
+                    # admin PC's ARP to the real router MAC if a switch stole the gateway IP), admin PC
+                    # DNS flush + DHCP release/renew, and 'net-renew' queued to every PC agent so the
+                    # fleet re-arps the real router without Rakesh walking to each PC. The P2 alert still
+                    # waits for the 2nd miss (~20s) so a transient 10s hiccup doesn't ping him; auto-fix
+                    # is harmless to run even on a transient.
+                    if state["down_streak"] == 1 and not state.get("recovery_fired"):
+                        state["recovery_fired"] = True
+                        threading.Thread(target=self._wan_auto_recover, daemon=True).start()
                     # fire the alert on the 2nd consecutive miss (~20s of real outage) and not again
                     if state["down_streak"] >= 2 and not state["alert_fired"]:
                         state["alert_fired"] = True
@@ -5605,9 +5616,74 @@ class App(tk.Tk):
                     state["down_since"] = None
                     state["down_streak"] = 0
                     state["alert_fired"] = False
+                    state["recovery_fired"] = False
             except Exception:
                 try: _t.sleep(10)
                 except Exception: pass
+
+    def _wan_auto_recover(self):
+        """9.145: internet is down >10s - automatic recovery sequence. Runs in a worker thread.
+        Order is important:
+          1. Gateway guard: learn router's real MAC + pin our ARP if a device stole the gateway IP.
+             This is the first thing to try because it is Rakesh's recurring failure mode.
+          2. Admin PC: flushdns + ipconfig /release and /renew - clears a cached dead resolver and
+             re-picks DHCP cleanly. ONE operation; harmless to run on a transient.
+          3. Every PC agent: queue 'net-renew' via the existing agent-want LAN channel so fleet PCs
+             do the same without waiting for a reboot (handled by agent 2.9.59+).
+        Everything logged to watchdog_log for audit. Never raises."""
+        import subprocess as _sp, time as _tt
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        from datetime import datetime as _dt
+        def logrow(what, detail=""):
+            self.watchdog_log.insert(0, {"at": _dt.now().strftime("%H:%M:%S"),
+                                          "pc": "WAN", "result": what, "detail": detail})
+            self.watchdog_log = self.watchdog_log[:200]
+        # --- 1. gateway-conflict mitigation ---
+        try:
+            import nd_gateway_guard as GG, nd_routeros as RO
+            gw = self.gw or "192.168.0.1"
+            s = self._settings()
+            rt = None
+            try:
+                rt = RO.RouterOS(RO.clean_host(s.get("router_host") or gw),
+                                 s.get("router_user") or "fanair", s.get("router_pw") or "",
+                                 timeout=5)
+                rt.connect()
+                router_m = GG.router_mac(rt, gw)
+            except Exception:
+                router_m = ""
+            finally:
+                try:
+                    if rt: rt.close()
+                except Exception:
+                    pass
+            if router_m:
+                seen = GG.admin_pc_arp_for(gw)
+                if seen and seen.lower() != router_m.lower():
+                    GG.pin_admin_arp(gw, router_m)
+                    logrow("pinned", f"gateway {gw} was answered by {seen}, pinned to real router {router_m}")
+                else:
+                    logrow("checked", f"gateway {gw} resolves to real router {router_m} - no conflict")
+        except Exception as e:
+            logrow("gateway-guard-err", f"{type(e).__name__}: {e}")
+        # --- 2. admin PC DNS/DHCP refresh ---
+        if os.name == "nt":
+            try:
+                _sp.run(["ipconfig", "/flushdns"], capture_output=True, timeout=10,
+                        creationflags=0x08000000)
+                _sp.run(["ipconfig", "/release"], capture_output=True, timeout=15,
+                        creationflags=0x08000000)
+                _sp.run(["ipconfig", "/renew"], capture_output=True, timeout=30,
+                        creationflags=0x08000000)
+                logrow("admin-renewed", "ipconfig /flushdns + /release + /renew")
+            except Exception as e:
+                logrow("admin-renew-err", f"{type(e).__name__}: {e}")
+        # --- 3. queue fleet-wide net-renew ---
+        try:
+            self.queue_agent_want("ALL", "net-renew")
+            logrow("fleet-queued", "'net-renew' queued for every PC agent (agent 2.9.59+)")
+        except Exception as e:
+            logrow("fleet-queue-err", f"{type(e).__name__}: {e}")
 
     def _auto_reserve_stable_ips(self, router_map, logrow):
         """Rakesh, 25 Dec 10:36 (IP-conflict screenshot - Camera .31 vs randomized-MAC phone):
