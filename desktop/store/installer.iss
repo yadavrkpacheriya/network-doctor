@@ -55,7 +55,12 @@ Name: "{group}\Uninstall Network Doctor"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Network Doctor"; Filename: "{app}\NetworkDoctor.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\NetworkDoctor.exe"; Description: "Launch Network Doctor now"; Flags: nowait postinstall skipifsilent
+; 9.154 (Rakesh, 28 Dec 17:47): fixed CreateProcess code 740 on install. The installer is per-user
+; (PrivilegesRequired=lowest), so a direct CreateProcess on an EXE manifested requireAdministrator
+; is refused by Windows. 'shellexec' makes Inno use ShellExecute which honours the EXE's manifest
+; and triggers UAC properly. 'runasoriginaluser' also helps when the installer itself was elevated
+; via the "Install for all users" dialog.
+Filename: "{app}\NetworkDoctor.exe"; Description: "Launch Network Doctor now"; Flags: nowait postinstall skipifsilent shellexec runasoriginaluser
 
 [UninstallDelete]
 ; The self-updater can drop a sibling NetworkDoctor.new.exe / a leftover update .cmd next to the exe -
