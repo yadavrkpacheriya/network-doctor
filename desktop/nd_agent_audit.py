@@ -75,12 +75,32 @@ def audit(folder, current_version, now=None):
         missing = [name for name, chk in REQUIRED_FIELDS if not chk(d)]
         is_stale = age_s > 3600                              # no report in >1 h
         is_old = bool(ver) and _cmp(ver, current_version) < 0
+        # 2.9.61 self_check surfaces agent-side trouble admin otherwise can't see.
+        sc = d.get("self_check") if isinstance(d.get("self_check"), dict) else {}
+        agent_issues = []
+        if sc:
+            if sc.get("send_ok") is False:
+                agent_issues.append("http-send-fail")
+            if sc.get("task_keep_ok") is False:
+                agent_issues.append("task-keepalive-missing")
+            if sc.get("task_boot_ok") is False:
+                agent_issues.append("task-boot-missing")
+            if sc.get("task_watch_ok") is False:
+                agent_issues.append("task-watchdog-missing")
+            if sc.get("wmi_ok") is False:
+                agent_issues.append("wmi-broken")
+            if sc.get("is_system") is False:
+                agent_issues.append("not-running-as-SYSTEM")
+            if sc.get("rep_urls", 1) == 0:
+                agent_issues.append("no-report-url")
         if is_stale:
             verdict = "stale"
         elif is_old:
             verdict = "old_agent"
         elif missing:
             verdict = "missing"
+        elif agent_issues:
+            verdict = "self_check_fail"
         else:
             verdict = "ok"
         rows.append({
@@ -89,32 +109,45 @@ def audit(folder, current_version, now=None):
             "ip": d.get("ip", ""),
             "age_min": age_s // 60,
             "missing": missing,
+            "agent_issues": agent_issues,
+            "agent_up_s": sc.get("agent_up_s") if sc else None,
             "verdict": verdict,
         })
     summary = {
-        "total":      len(rows),
-        "ok":         sum(1 for r in rows if r["verdict"] == "ok"),
-        "stale":      sum(1 for r in rows if r["verdict"] == "stale"),
-        "old_agent":  sum(1 for r in rows if r["verdict"] == "old_agent"),
-        "missing":    sum(1 for r in rows if r["verdict"] == "missing"),
-        "current_version": current_version,
+        "total":            len(rows),
+        "ok":               sum(1 for r in rows if r["verdict"] == "ok"),
+        "stale":            sum(1 for r in rows if r["verdict"] == "stale"),
+        "old_agent":        sum(1 for r in rows if r["verdict"] == "old_agent"),
+        "missing":          sum(1 for r in rows if r["verdict"] == "missing"),
+        "self_check_fail":  sum(1 for r in rows if r["verdict"] == "self_check_fail"),
+        "current_version":  current_version,
     }
     rows.sort(key=lambda r: (0 if r["verdict"] == "stale" else
                              1 if r["verdict"] == "old_agent" else
-                             2 if r["verdict"] == "missing" else 3,
+                             2 if r["verdict"] == "self_check_fail" else
+                             3 if r["verdict"] == "missing" else 4,
                              -r["age_min"]))
     return {"rows": rows, "summary": summary}
 
 
 def apply_fixes(app, audit_result):
     """Queue the right fix for each per-PC verdict and return what was queued. Never raises."""
-    pushed = {"update_now": [], "enabler": [], "skipped": []}
+    pushed = {"update_now": [], "enabler": [], "self_heal": [], "skipped": []}
     rows = audit_result.get("rows") or []
     for r in rows:
         pc = r["pc"]
         v = r["verdict"]
         if v == "ok":
             pushed["skipped"].append(pc); continue
+        # 2.9.61 self_check_fail: agent is reachable + current but a task went missing. Queue
+        # 'self-heal' want so the agent repairs its own tasks on the next poll.
+        if v == "self_check_fail":
+            try:
+                app.queue_agent_want(pc, "self-heal")
+                pushed["self_heal"].append(pc)
+            except Exception:
+                pass
+            continue
         # Queue update-now on the LAN agent-want channel for every non-ok PC. Agents on 2.3.2+
         # self-update from it; older ones ignore it harmlessly.
         try:

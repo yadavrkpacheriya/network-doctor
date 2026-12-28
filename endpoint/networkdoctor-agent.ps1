@@ -9,7 +9,8 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.60"
+$AgentVersion = "2.9.61"
+$script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3031,6 +3032,12 @@ function Do-Requests {
     # GATE. Ping the gateway first. If the router itself is DOWN we must NOT /release - renew
     # would never complete (router IS the DHCP server) and this PC would end up with no IP at
     # all. Only flush DNS and wait; the admin app re-queues net-renew when the router comes back.
+    # 2.9.61 self-heal want: admin found this PC's tasks missing via the new self_check field and
+    # wants the agent to rebuild them. Cheap and additive.
+    if (Want "self-heal") {
+        try { Self-Heal; $didFix = $true } catch {}
+        try { Health-Row "self_heal" "ok" "Agent tasks repaired" "ran on agent-want 'self-heal'" } catch {}
+    }
     if (Want "net-renew") {
         $gw = ""
         try {
@@ -4390,10 +4397,28 @@ function Send-Details {
              tpm=$tpm; secure_boot=$secureboot; activated=$activated; auto_login=$autologin; updates=$updates;
              last_update=$lastUpdate; bios=$biosVer; firmware=$biosVer;
              cpu_load=$cpuPct; mem_used_pct=$memPct; top_procs=$top; downloads=@($downloads) }
+    # 2.9.61 (Rakesh, 28 Dec 17:22 "make the agents more better so that it can do which meant to
+    # done by it"): self-check block tells the admin what the agent CAN and CAN'T do right now,
+    # so the Agent Audit tab shows real diagnosis per PC instead of just "last report time".
+    $tkKeep = $false; try { schtasks /Query /TN $KeepName 2>$null | Out-Null; $tkKeep = ($LASTEXITCODE -eq 0) } catch {}
+    $tkBoot = $false; try { schtasks /Query /TN $BootName 2>$null | Out-Null; $tkBoot = ($LASTEXITCODE -eq 0) } catch {}
+    $tkWatch= $false; try { schtasks /Query /TN $WdName   2>$null | Out-Null; $tkWatch= ($LASTEXITCODE -eq 0) } catch {}
+    $selfCheck = @{
+        agent_up_s      = [int]((Get-Date) - $script:StartTime).TotalSeconds
+        send_ok         = -not [string]::IsNullOrEmpty($script:RepGood)
+        send_fail_last  = [string]$script:SendFail
+        rep_urls        = @($RepUrls).Count
+        task_keep_ok    = $tkKeep
+        task_boot_ok    = $tkBoot
+        task_watch_ok   = $tkWatch
+        wmi_ok          = ($cs -ne $null)
+        ps_version      = [string]$PSVersionTable.PSVersion.ToString()
+        is_system       = ([string]$env:USERNAME -eq 'SYSTEM')
+    }
     $body = @{ hostname=$pc; user=$user; os=[string]$osi.Caption; hw=$hw; adapters=@($ads); machine_id=$machineId;
                time=(Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); actions=@('PC agent report');
                last_care=[string]$script:LastCare; agent=$AgentVersion;
-               ipv6=@($ipv6) } | ConvertTo-Json -Depth 5
+               ipv6=@($ipv6); self_check=$selfCheck } | ConvertTo-Json -Depth 5
     foreach ($d in Dirs) { [void](Write-Report $d "pc-$pc.json" $body $false $null) }
 }
 
@@ -5827,9 +5852,19 @@ while ($true) {
     if ($tick % 20 -eq 0) { Pause-Resume }                # every ~60s: did IT press Stop / Start for this PC?
     if ($tick % 20 -eq 0) {                               # every ~60s: tamper check
         if (Uninstall-Allowed) { Do-Uninstall }          # IT turned it off from Network Doctor -> remove cleanly
-        elseif ($tick -eq 20 -or $tick % 200 -eq 0) { Self-Heal }   # ~10 min: make sure nothing was removed by a
-                                                         # user. Was every minute: ~6 schtasks/icacls processes a
-                                                         # minute on every PC, and a folder ACL rewrite (14 Dec).
+        else {
+            # 2.9.61 (Rakesh, 28 Dec 17:22 "make the agents more better so that it can do which
+            # meant to done by it"): cheap task-health probe every minute. If any of the four core
+            # tasks is GONE, trigger Self-Heal immediately instead of waiting up to 10 min for
+            # the slow pass. The probe is just four schtasks /Query calls - no ACL rewrites.
+            $missing = $false
+            foreach ($tn in @($KeepName, $WdName, $BgName, $BootName)) {
+                schtasks /Query /TN $tn 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) { $missing = $true; break }
+            }
+            if ($missing) { try { Self-Heal } catch {} }
+            elseif ($tick -eq 20 -or $tick % 200 -eq 0) { Self-Heal }   # ~10 min: full pass anyway
+        }
     }
     # PAUSED: monitoring is stopped by IT. Keep only the lifelines - tamper check (above), self-update and
     # uninstall (below) - so the agent survives, stays undeletable, and can be resumed or updated; skip all
