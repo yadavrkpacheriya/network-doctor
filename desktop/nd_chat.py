@@ -118,6 +118,12 @@ TOOLS = [
         },
     },
     {
+        # 9.149 (Rakesh, 28 Dec 17:11 "done but make sure it will stay like that").
+        "name": "switch_check",
+        "description": "Check every watched TP-Link switch is still at its expected IP (not reverted to .1 / the gateway). Uses the MikroTik's ARP table so it sees the whole LAN, not just the admin PC's cache. Returns per-switch state: ok / moved / at-gateway / missing. Use for 'is tp link still at .3', 'did the switch revert', 'check watched switches'.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
         # automatically and my whole internet goes down").
         "name": "gateway_check",
@@ -550,6 +556,28 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": f"fix_network_now: {e}"})
 
+    def _tool_switch_check(self, args):
+        import nd_gateway_guard as GG
+        s = self.app._settings() if hasattr(self.app, "_settings") else {}
+        watched = s.get("watched_switches") or []
+        if not watched:
+            return json.dumps({"ok": True, "watched": [], "note":
+                "No switches are being watched. Rakesh should add his TP-Link under Setup > "
+                "Watch my TP-Link switches, with the IP it's at + its MAC. Then this tool can "
+                "verify it is still there."})
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"error": f"router login failed: {err}"})
+        try:
+            gw = ""
+            try: gw = (self.app.gw or "192.168.0.1")
+            except Exception: gw = "192.168.0.1"
+            findings = GG.check_watched_switches(rt, watched, gw)
+        finally:
+            try: rt.close()
+            except Exception: pass
+        return json.dumps({"watched": findings, "gateway_ip": gw})
+
     def _tool_gateway_check(self, args):
         import nd_gateway_guard as GG
         gw = ""
@@ -791,6 +819,7 @@ class ChatPage:
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "fix_network_now": return self._tool_fix_network_now(args)
+            if name == "switch_check": return self._tool_switch_check(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

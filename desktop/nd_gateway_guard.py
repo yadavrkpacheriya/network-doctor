@@ -133,6 +133,55 @@ def pin_admin_arp(gw_ip, gw_mac, iface_name=""):
     return bool(r and r.returncode == 0)
 
 
+def check_watched_switches(router, watched, gw_ip):
+    """9.149 (Rakesh, 28 Dec 17:11 "done but make sure it will stay like that"):
+    After Rakesh presses Save Configuration on the TP-Link ES216G at a safe IP (say .3), we
+    want to verify every 30 s that it is STILL at that IP and has NOT reverted to .1 (the
+    default that caused both outages).
+
+    Args
+    ----
+    router  : connected RouterOS instance (read-only; we ask it for its ARP table because
+              RouterOS sees the whole LAN not just the admin PC's cache).
+    watched : list of dicts {mac, expected_ip, label} from settings['watched_switches'].
+    gw_ip   : the gateway IP string (so we flag a watched-switch MAC that moved to gateway).
+
+    Returns a list of findings, each {label, mac, expected_ip, seen_ip, state} where state
+    is one of 'ok' / 'moved' / 'at-gateway' / 'missing'. Never raises."""
+    if not router or not watched:
+        return []
+    try:
+        arp = router.cmd("/ip/arp/print")
+    except Exception:
+        return []
+    by_mac = {}
+    for a in arp:
+        m = _norm_mac(a.get("mac-address"))
+        ip = (a.get("address") or "").strip()
+        if m and ip:
+            by_mac.setdefault(m, []).append(ip)
+    out = []
+    for w in watched:
+        wm = _norm_mac(w.get("mac"))
+        wip = (w.get("expected_ip") or "").strip()
+        label = w.get("label") or "switch"
+        if not wm:
+            continue
+        seen = by_mac.get(wm) or []
+        if not seen:
+            out.append({"label": label, "mac": wm, "expected_ip": wip,
+                        "seen_ip": "", "state": "missing"}); continue
+        if gw_ip and gw_ip in seen:
+            out.append({"label": label, "mac": wm, "expected_ip": wip,
+                        "seen_ip": gw_ip, "state": "at-gateway"}); continue
+        if wip and wip not in seen:
+            out.append({"label": label, "mac": wm, "expected_ip": wip,
+                        "seen_ip": seen[0], "state": "moved"}); continue
+        out.append({"label": label, "mac": wm, "expected_ip": wip,
+                    "seen_ip": seen[0], "state": "ok"})
+    return out
+
+
 def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
     """Start the background guard loop in a daemon thread. Called by the admin app once
     at startup.
@@ -157,6 +206,7 @@ def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
         last_pinned_mac = ""
         last_pinned_at = 0.0
         prev_gw_alive = True
+        last_switch_state = {}      # mac -> last reported state (dedup alerts across ticks)
         while True:
             try:
                 gw = gw_ip_fn() or "192.168.0.1"
@@ -172,23 +222,59 @@ def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
                     prev_gw_alive = True
                     learned_mac = ""; learned_at = 0.0  # force a re-learn of the real MAC
                 # learn or refresh the router MAC roughly once per hour (and immediately
-                # when we don't have one yet).
-                if not learned_mac or (time.time() - learned_at) > 3600:
+                # when we don't have one yet). We also use the same RouterOS session to
+                # check each watched switch, so this call pulls double duty.
+                s = settings_fn() or {}
+                watched = s.get("watched_switches") or []
+                need_mac_refresh = (not learned_mac or (time.time() - learned_at) > 3600)
+                if need_mac_refresh or watched:
                     try:
                         import nd_routeros as RO
-                        s = settings_fn() or {}
                         rt = RO.RouterOS(RO.clean_host(s.get("router_host") or gw),
                                          s.get("router_user") or "fanair",
                                          s.get("router_pw") or "",
                                          timeout=8)
                         rt.connect()
                         try:
-                            m = router_mac(rt, gw)
+                            if need_mac_refresh:
+                                m = router_mac(rt, gw)
+                                if m:
+                                    learned_mac = m; learned_at = time.time()
+                            # 9.149: verify every watched switch is still at its expected IP
+                            if watched:
+                                findings = check_watched_switches(rt, watched, gw)
+                                for f in findings:
+                                    key = f["mac"]
+                                    prev = last_switch_state.get(key, "")
+                                    state = f["state"]
+                                    if state != prev:
+                                        last_switch_state[key] = state
+                                        if state == "at-gateway":
+                                            body = (f"{f['label']} (MAC {f['mac']}) is NOW answering "
+                                                    f"the gateway IP {gw} - it has reverted to its "
+                                                    "default IP. This is the condition that killed "
+                                                    "office internet twice. Open the switch web UI "
+                                                    f"(it was at {f['expected_ip']}), set it back to "
+                                                    f"{f['expected_ip']} and press SAVE CONFIGURATION.")
+                                            try: alert_fn("P1", f"Watched switch reverted to the gateway IP", body)
+                                            except Exception: pass
+                                        elif state == "moved":
+                                            body = (f"{f['label']} (MAC {f['mac']}) moved from "
+                                                    f"{f['expected_ip']} to {f['seen_ip']}. If this "
+                                                    "was intentional, update the watched-switch "
+                                                    "entry in Setup. If not, check that nobody has "
+                                                    "pressed reset on the switch.")
+                                            try: alert_fn("P2", f"Watched switch IP changed", body)
+                                            except Exception: pass
+                                        elif state == "missing":
+                                            body = (f"{f['label']} (MAC {f['mac']}) is not answering "
+                                                    "ARP on the LAN. Switch may be powered off, "
+                                                    "unplugged or dead.")
+                                            try: alert_fn("P2", f"Watched switch is offline", body)
+                                            except Exception: pass
                         finally:
                             try: rt.close()
                             except Exception: pass
-                        if m:
-                            learned_mac = m; learned_at = time.time()
                     except Exception:
                         pass
                 if not learned_mac:

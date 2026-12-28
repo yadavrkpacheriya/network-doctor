@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.148"
+VERSION = "9.149"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8647,6 +8647,23 @@ class App(tk.Tk):
                           "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
                           "Phones and PCs are left on DHCP. Needs the router login saved below.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # 9.149 (Rakesh, 28 Dec 17:11 "done but make sure it will stay like that"). Watch-list
+        # for the TP-Link switches: once you press Save Config on the ES216G at (say) .3, add
+        # it here with its MAC. The gateway guard then verifies every 30 s that it is STILL at
+        # .3 and NOT at .1. The moment a watched switch's MAC appears at the gateway IP, a P1
+        # alert fires and names the switch - so if the Save Config ever gets lost, Rakesh hears
+        # about it within a minute, not after an hour of outage.
+        ws = nd_tabs.section_card(f, "Watch my TP-Link switches - alert me if their IP changes", "#0369a1")
+        self.var_ws_info = tk.StringVar(value=self._watched_switches_summary())
+        ttk.Button(ws, text="Add this switch...", command=self._add_watched_switch).pack(side="left")
+        ttk.Button(ws, text="Show list", command=self._show_watched_switches).pack(side="left", padx=6)
+        ttk.Label(ws, textvariable=self.var_ws_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="After you set a TP-Link switch to a permanent IP (like 192.168.0.3) and press 'Save "
+                          "Configuration' in its web UI, add its MAC here. Every 30 seconds the app checks that "
+                          "it is still at that IP via the MikroTik's ARP table. If it ever reverts to 192.168.0.1 "
+                          "(the default that broke internet twice) you get a P1 alert within a minute - not an "
+                          "hour later.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # 9.148 (Rakesh, 28 Dec 17:01 "it should have a simple button where i clicked on it and
         # this type of issue will solve in 30 seconds"). One-click Fix My Network: cleans every
         # duplicate IP-MAC binding on the router (keeps the newest; the Mukesh double-bind case),
@@ -14135,6 +14152,77 @@ class App(tk.Tk):
         on = bool(self.var_router_safe.get())
         self._settings()["router_safe_mode"] = on
         self._save_settings()
+
+    # ---------- 9.149: watched switches (make sure Save Config stays applied) ----------
+    def _watched_switches_summary(self):
+        ws = self._settings().get("watched_switches") or []
+        if not ws:
+            return "no switches watched yet"
+        return f"{len(ws)} switch(es) being watched"
+
+    def _add_watched_switch(self):
+        """Prompt for a switch's expected IP + MAC + label, save it, refresh the summary."""
+        from tkinter import simpledialog, messagebox
+        ip = simpledialog.askstring(APP,
+                "What IP is your TP-Link switch at (e.g. 192.168.0.3)?\n\n"
+                "This should be the IP you set in the switch's web UI and pressed Save Config for.",
+                parent=self)
+        if not ip:
+            return
+        ip = ip.strip()
+        import re as _re
+        if not _re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$", ip):
+            messagebox.showerror(APP, "That doesn't look like an IP address.")
+            return
+        mac = simpledialog.askstring(APP,
+                "What is the switch's MAC address?\n\n"
+                "You can read it from the switch's web UI (System > Device Info) or run "
+                f"'arp -a {ip}' in cmd.", parent=self)
+        if not mac:
+            return
+        mac = mac.strip().lower().replace("-", ":")
+        if not _re.match(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", mac):
+            messagebox.showerror(APP, "That doesn't look like a MAC address.")
+            return
+        label = simpledialog.askstring(APP, "Name this switch (e.g. 'TP-Link ES216G')",
+                                        parent=self, initialvalue="TP-Link ES216G") or ("switch " + ip)
+        ws = list(self._settings().get("watched_switches") or [])
+        # dedup by MAC
+        ws = [w for w in ws if (w.get("mac") or "").lower() != mac]
+        ws.append({"mac": mac, "expected_ip": ip, "label": label})
+        self._settings()["watched_switches"] = ws
+        self._save_settings()
+        self.var_ws_info.set(self._watched_switches_summary())
+        messagebox.showinfo(APP, f"Watching {label} at {ip} (MAC {mac}).\n\n"
+                                 "The gateway guard checks every 30 seconds. "
+                                 "You get a P1 alert within a minute if this switch ever reverts to the gateway IP.")
+
+    def _show_watched_switches(self):
+        """Modal list with a 'Remove' button per entry."""
+        import tkinter as tk
+        from tkinter import ttk
+        ws = list(self._settings().get("watched_switches") or [])
+        win = tk.Toplevel(self); win.title("Watched switches")
+        win.geometry("620x320")
+        if not ws:
+            ttk.Label(win, text="No switches watched yet.").pack(padx=14, pady=14)
+            return
+        for i, w in enumerate(ws):
+            row = ttk.Frame(win); row.pack(fill="x", padx=14, pady=4)
+            ttk.Label(row, text=f"{w.get('label','switch')}  -  {w.get('expected_ip','?')}  -  {w.get('mac','?')}",
+                      font=("Segoe UI", 10)).pack(side="left")
+            ttk.Button(row, text="Remove",
+                       command=lambda idx=i: self._remove_watched_switch(idx, win)).pack(side="right")
+
+    def _remove_watched_switch(self, idx, win):
+        ws = list(self._settings().get("watched_switches") or [])
+        if 0 <= idx < len(ws):
+            del ws[idx]
+            self._settings()["watched_switches"] = ws
+            self._save_settings()
+            self.var_ws_info.set(self._watched_switches_summary())
+        try: win.destroy()
+        except Exception: pass
 
     def _autoreserve_fixed(self, force=False):
         """Pin every PERMANENT device (router, switches/APs, cameras, NVR/DVR, printers, biometric) to a FIXED IP
