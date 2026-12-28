@@ -154,9 +154,23 @@ def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
         learned_mac = ""
         learned_at = 0.0
         last_alert_mac = ""
+        last_pinned_mac = ""
+        last_pinned_at = 0.0
+        prev_gw_alive = True
         while True:
             try:
                 gw = gw_ip_fn() or "192.168.0.1"
+                # 9.147 (Rakesh, 28 Dec 16:58 "double check everything all interconnected and
+                # related functions are parts which can make things worse or good both"):
+                # Invalidate the cached router MAC after any gateway-down ride, because the router
+                # may have come back up with different hardware or a swapped interface. Trusting a
+                # stale MAC + pinning it to the admin PC would strand the admin PC permanently.
+                gw_alive_now = admin_pc_arp_for(gw) != ""
+                if prev_gw_alive and not gw_alive_now:
+                    prev_gw_alive = False
+                elif gw_alive_now and not prev_gw_alive:
+                    prev_gw_alive = True
+                    learned_mac = ""; learned_at = 0.0  # force a re-learn of the real MAC
                 # learn or refresh the router MAC roughly once per hour (and immediately
                 # when we don't have one yet).
                 if not learned_mac or (time.time() - learned_at) > 3600:
@@ -184,7 +198,9 @@ def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
                 if seen and seen != learned_mac:
                     # IMPOSTER. Pin ourselves to the real MAC first (keep the admin app
                     # working), then alert.
-                    try: pin_admin_arp(gw, learned_mac)
+                    try:
+                        pin_admin_arp(gw, learned_mac)
+                        last_pinned_mac = learned_mac; last_pinned_at = time.time()
                     except Exception: pass
                     if seen != last_alert_mac:
                         last_alert_mac = seen
@@ -209,6 +225,20 @@ def start_guard(app, gw_ip_fn, settings_fn, alert_fn, interval=30):
                 elif seen and seen == learned_mac and last_alert_mac:
                     # Recovered: clear the one-shot flag so the next event alerts again.
                     last_alert_mac = ""
+                # 9.147: auto-clear a stale static-ARP pin after 24 h of no conflict. The pin was
+                # a safety measure during an outage; keeping it forever means a replaced router
+                # with a new MAC can never be reached by the admin PC. One day without trouble is
+                # plenty.
+                if last_pinned_mac and (time.time() - last_pinned_at) > 86400:
+                    try:
+                        import subprocess as _sp, os as _os
+                        _sp.run(["netsh", "interface", "ip", "delete", "neighbors",
+                                 "Ethernet", gw],
+                                capture_output=True, timeout=6,
+                                creationflags=0x08000000 if _os.name == "nt" else 0)
+                    except Exception:
+                        pass
+                    last_pinned_mac = ""; last_pinned_at = 0.0
             except Exception:
                 pass
             time.sleep(interval)

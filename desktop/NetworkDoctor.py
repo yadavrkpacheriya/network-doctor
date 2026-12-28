@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.146"
+VERSION = "9.147"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5755,8 +5755,37 @@ class App(tk.Tk):
             if not c:
                 return
             with c:
+                _all_leases = c.cmd("/ip/dhcp-server/lease/print")
                 existing = {(x.get("mac-address") or "").upper().replace("-", ":"): x
-                            for x in c.cmd("/ip/dhcp-server/lease/print")}
+                            for x in _all_leases}
+                # 9.147 (Rakesh, 28 Dec 16:58 "double check everything all interconnected and
+                # related functions are parts which can make things worse or good both"):
+                # Also map by IP so we never create an IP conflict (two MACs on one IP). And find
+                # EXISTING duplicate leases we or someone else created, so we clean them up here
+                # before adding anything new - this is the Mukesh-has-two-IP-binds root cause.
+                _existing_by_ip = {}
+                _dupes_by_mac = {}
+                for _x in _all_leases:
+                    _m = (_x.get("mac-address") or "").upper().replace("-", ":")
+                    _ip = (_x.get("address") or "").strip()
+                    if _ip:
+                        _existing_by_ip.setdefault(_ip, []).append(_x)
+                    if _m:
+                        _dupes_by_mac.setdefault(_m, []).append(_x)
+                # Clean up duplicate-by-MAC leases this ND wrote (comment starts with 'ND:').
+                # Keep the newest ND lease; remove older ND duplicates. Never touch hand-made.
+                for _m, _ls in _dupes_by_mac.items():
+                    if len(_ls) < 2:
+                        continue
+                    _nd = [x for x in _ls if (x.get("comment") or "").startswith("ND")]
+                    if len(_nd) < 2:
+                        continue
+                    _nd.sort(key=lambda x: (x.get("comment") or ""), reverse=True)  # newest comment date first
+                    for _extra in _nd[1:]:
+                        try:
+                            c.cmd("/ip/dhcp-server/lease/remove", _id=_extra.get(".id"))
+                        except Exception:
+                            pass
                 # Devices from the app's own 7-day stability record.
                 tagged = T.tags_of(self.db)
                 stable = []
@@ -5799,6 +5828,19 @@ class App(tk.Tk):
                 added = 0
                 for mac, ip, nm, is_infra in stable:
                     tag = "infra" if is_infra else "stable"
+                    # 9.147: do NOT create an IP conflict. If the target IP is already held by a
+                    # DIFFERENT MAC (anyone - another device, a hand-made lease), skip this one and
+                    # log it. Pinning a second MAC to the same IP is what caused the duplicate
+                    # bindings on Mukesh's PC and the 1-hour internet outage.
+                    _hold = _existing_by_ip.get(ip) or []
+                    _other_mac_on_ip = next((x for x in _hold
+                                              if (x.get("mac-address") or "").upper().replace("-", ":") != mac),
+                                             None)
+                    if _other_mac_on_ip:
+                        logrow(nm, "ip-conflict-skip",
+                               f"{ip} already held by {_other_mac_on_ip.get('mac-address')} "
+                               f"({_other_mac_on_ip.get('comment','')}) - skipped to avoid double bind")
+                        continue
                     try:
                         c.cmd("/ip/dhcp-server/lease/add",
                               address=ip,
@@ -18222,6 +18264,13 @@ class App(tk.Tk):
             # (Rakesh, 20 Nov). Seed it once; after that the user's own edits to reserved_ips are kept.
             if "reserved_ips" not in self._set:
                 self._set["reserved_ips"] = ["192.168.0.70"]
+            # 9.147 (Rakesh, 28 Dec 16:58 "double check everything all interconnected"):
+            # Brand-new installs start with router_safe_mode ON by default, so the app CAN'T edit
+            # the MikroTik on its own until the user opts in from Setup. Existing installs keep
+            # whatever they had. Only sets the default when the key is MISSING - never flips an
+            # explicit False the user already saved.
+            if "router_safe_mode" not in self._set:
+                self._set["router_safe_mode"] = True
         return self._set
 
     def _save_settings(self):
