@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.59"
+$AgentVersion = "2.9.60"
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
 #       only the fallback when that file is missing, so a self-update never resets your real share. =====
@@ -3026,15 +3026,34 @@ function Do-Requests {
     # 2.9.59 (Rakesh, 28 Dec 16:34: "it should be done automatically after whenever more than 10
     # seconds internet can not access"). net-renew: refresh this PC's DHCP/DNS so a stale lease or
     # cached MAC-of-the-gateway (the TP-Link-stole-0.1 case) is cleared without asking the user to
-    # reboot. ipconfig /release + /renew + /flushdns; +netsh arp cache clear for the gateway so the
-    # kernel re-arps right away. Safe to run even when internet is fine.
+    # reboot. Safe to run even when internet is fine.
+    # 2.9.60 (Rakesh, 28 Dec 16:53 "what will happen if 192.168.0.1 will unreachable"): SAFETY
+    # GATE. Ping the gateway first. If the router itself is DOWN we must NOT /release - renew
+    # would never complete (router IS the DHCP server) and this PC would end up with no IP at
+    # all. Only flush DNS and wait; the admin app re-queues net-renew when the router comes back.
     if (Want "net-renew") {
-        try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
-        try { & arp -d * 2>$null | Out-Null } catch {}
-        try { & ipconfig /release 2>$null | Out-Null } catch {}
-        try { & ipconfig /renew 2>$null | Out-Null } catch {}
+        $gw = ""
+        try {
+            $gw = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } |
+                   Select-Object -First 1).IPv4DefaultGateway.NextHop
+        } catch {}
+        if (-not $gw) { $gw = "192.168.0.1" }
+        $gwOk = $false
+        try {
+            $gwOk = (Test-Connection -ComputerName $gw -Count 1 -Quiet -ErrorAction SilentlyContinue)
+        } catch { $gwOk = $false }
+        if (-not $gwOk) {
+            # Router unreachable - releasing now would strand this PC. Only flush caches.
+            try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
+            try { Health-Row "net_renew" "skipped" "DHCP refresh skipped" "gateway $gw unreachable - would strand this PC; flushdns only" } catch {}
+        } else {
+            try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
+            try { & arp -d * 2>$null | Out-Null } catch {}
+            try { & ipconfig /release 2>$null | Out-Null } catch {}
+            try { & ipconfig /renew 2>$null | Out-Null } catch {}
+            try { Health-Row "net_renew" "ok" "DHCP/DNS refresh" "ran on agent-want 'net-renew'" } catch {}
+        }
         $didFix = $true
-        try { Health-Row "net_renew" "ok" "DHCP/DNS refresh" "ran on agent-want 'net-renew'" } catch {}
     }
     if (Want "undo-security") { Undo-Security; $didFix = $true }
     if (Want "fix-crash")    { Fix-Crash;   $didFix = $true }

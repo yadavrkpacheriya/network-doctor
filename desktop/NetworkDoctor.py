@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.145"
+VERSION = "9.146"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5623,7 +5623,14 @@ class App(tk.Tk):
 
     def _wan_auto_recover(self):
         """9.145: internet is down >10s - automatic recovery sequence. Runs in a worker thread.
+        9.146 (Rakesh, 28 Dec 16:53 "what will happen if 192.168.0.1 will unreachable"):
+        CRITICAL safety gate added. If the gateway itself is unreachable, we must NOT /release
+        DHCP - that would drop the admin PC's IP and never get it back (the MikroTik is the
+        DHCP server). Same for every fleet PC. Gateway-down is NOT recoverable by renewing
+        DHCP - it needs the MikroTik to come back; we only flush DNS and wait.
         Order is important:
+          0. PROBE: ping the gateway. If it's unreachable we are in router-is-down mode,
+             NOT the switch-stole-the-IP mode; skip everything that touches DHCP.
           1. Gateway guard: learn router's real MAC + pin our ARP if a device stole the gateway IP.
              This is the first thing to try because it is Rakesh's recurring failure mode.
           2. Admin PC: flushdns + ipconfig /release and /renew - clears a cached dead resolver and
@@ -5638,10 +5645,35 @@ class App(tk.Tk):
             self.watchdog_log.insert(0, {"at": _dt.now().strftime("%H:%M:%S"),
                                           "pc": "WAN", "result": what, "detail": detail})
             self.watchdog_log = self.watchdog_log[:200]
-        # --- 1. gateway-conflict mitigation ---
+        gw = self.gw or "192.168.0.1"
+        # --- 0. gateway reachability probe (DECIDES the rest of the plan) ---
+        gw_alive = False
+        try:
+            is_win = (os.name == "nt")
+            cmd = (["ping", "-n", "1", "-w", "1500", gw] if is_win
+                   else ["ping", "-c", "1", "-W", "2", gw])
+            gw_alive = _sp.run(cmd, capture_output=True, timeout=4,
+                               creationflags=0x08000000 if is_win else 0).returncode == 0
+        except Exception:
+            gw_alive = False
+        if not gw_alive:
+            # Router is down (rebooting, powered off, uplink cut). Do NOT release DHCP anywhere -
+            # a renew would never complete (no DHCP server), so the admin PC AND every fleet PC
+            # would end up with no IP at all. Only flushdns (local caches) and wait. When the
+            # router comes back, the next watchdog tick triggers the normal path.
+            logrow("router-down", f"gateway {gw} unreachable - MikroTik may be rebooting/off. "
+                                   "Skipping DHCP release/renew (would strand every PC); only "
+                                   "flushdns. Will retry when the router answers again.")
+            if os.name == "nt":
+                try:
+                    _sp.run(["ipconfig", "/flushdns"], capture_output=True, timeout=10,
+                            creationflags=0x08000000)
+                except Exception:
+                    pass
+            return
+        # --- 1. gateway-conflict mitigation (gateway IS up, so something is answering it) ---
         try:
             import nd_gateway_guard as GG, nd_routeros as RO
-            gw = self.gw or "192.168.0.1"
             s = self._settings()
             rt = None
             try:
@@ -5664,9 +5696,23 @@ class App(tk.Tk):
                     logrow("pinned", f"gateway {gw} was answered by {seen}, pinned to real router {router_m}")
                 else:
                     logrow("checked", f"gateway {gw} resolves to real router {router_m} - no conflict")
+            else:
+                # Gateway IP pings but RouterOS API didn't answer - the MikroTik may be booting, or
+                # the imposter (a switch at .1) is answering ICMP while the real router is down.
+                # Skip release/renew in this ambiguous case.
+                logrow("router-api-silent",
+                       f"gateway {gw} pings but RouterOS API didn't answer. Skipping DHCP renew "
+                       "to be safe (ambiguous router state).")
+                if os.name == "nt":
+                    try:
+                        _sp.run(["ipconfig", "/flushdns"], capture_output=True, timeout=10,
+                                creationflags=0x08000000)
+                    except Exception:
+                        pass
+                return
         except Exception as e:
             logrow("gateway-guard-err", f"{type(e).__name__}: {e}")
-        # --- 2. admin PC DNS/DHCP refresh ---
+        # --- 2. admin PC DNS/DHCP refresh (only when gateway is confirmed real router) ---
         if os.name == "nt":
             try:
                 _sp.run(["ipconfig", "/flushdns"], capture_output=True, timeout=10,
