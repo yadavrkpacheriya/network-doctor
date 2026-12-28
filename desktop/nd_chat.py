@@ -118,6 +118,18 @@ TOOLS = [
         },
     },
     {
+        # 9.150 (Rakesh, 28 Dec 17:17 "check all agents which are stale or many things are missing
+        # from them. they are still not sending many data").
+        "name": "agent_audit",
+        "description": "Audit every PC agent on file: list each one's version, how stale its report is (minutes), and which fields it is NOT sending (CPU name, RAM/disk size, encryption/firewall state, IPv6, Windows user). Verdict per PC: stale / old_agent / missing / ok. Read-only. Use for 'audit agents', 'which pcs are stale', 'what data are agents missing', 'check all agents'.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "agent_audit_fix",
+        "description": "Run agent_audit then queue the right fix per non-OK PC: update-now on the LAN for stale/old/missing-data PCs, and the Setup enabler push to Startup folder for truly ancient (pre-2.3.2) PCs. Does nothing to OK PCs. Use for 'fix all agents', 'update every pc agent', 'push latest to stale pcs'. Returns counts.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.149 (Rakesh, 28 Dec 17:11 "done but make sure it will stay like that").
         "name": "switch_check",
         "description": "Check every watched TP-Link switch is still at its expected IP (not reverted to .1 / the gateway). Uses the MikroTik's ARP table so it sees the whole LAN, not just the admin PC's cache. Returns per-switch state: ok / moved / at-gateway / missing. Use for 'is tp link still at .3', 'did the switch revert', 'check watched switches'.",
@@ -556,6 +568,27 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": f"fix_network_now: {e}"})
 
+    def _tool_agent_audit(self, args):
+        import nd_agent_audit as AA, nd_agent as NA, nd_endpoint as EP
+        folder = EP.default_dirs(self.app._settings().get("endpoint_dir") or "")
+        res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
+        # Trim to top non-OK for chat payload size
+        rows = [r for r in res["rows"] if r["verdict"] != "ok"]
+        return json.dumps({"summary": res["summary"],
+                           "non_ok": rows[:50],
+                           "note": "Call agent_audit_fix to queue update-now on all non-OK PCs."})
+
+    def _tool_agent_audit_fix(self, args):
+        import nd_agent_audit as AA, nd_agent as NA, nd_endpoint as EP
+        folder = EP.default_dirs(self.app._settings().get("endpoint_dir") or "")
+        res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
+        pushed = AA.apply_fixes(self.app, res)
+        return json.dumps({"summary": res["summary"],
+                           "queued_update_now": len(pushed["update_now"]),
+                           "queued_setup_enabler": len(pushed["enabler"]),
+                           "skipped_ok": len(pushed["skipped"]),
+                           "note": "Agents pick up update-now on their next ~45s poll; Setup enabler installs the current agent at next PC login."})
+
     def _tool_switch_check(self, args):
         import nd_gateway_guard as GG
         s = self.app._settings() if hasattr(self.app, "_settings") else {}
@@ -820,6 +853,8 @@ class ChatPage:
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "fix_network_now": return self._tool_fix_network_now(args)
             if name == "switch_check": return self._tool_switch_check(args)
+            if name == "agent_audit": return self._tool_agent_audit(args)
+            if name == "agent_audit_fix": return self._tool_agent_audit_fix(args)
             if name == "open_tab":        return self._tool_open_tab(args)
             if name == "recent_alerts":   return self._tool_recent_alerts(args)
             if name == "cloud_debug":     return self._tool_cloud_debug(args)

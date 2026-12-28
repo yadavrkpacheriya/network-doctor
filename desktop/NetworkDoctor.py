@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.149"
+VERSION = "9.150"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8647,6 +8647,21 @@ class App(tk.Tk):
                           "same IP after every power cut - no IP conflicts, no loops, and no need to re-check them. "
                           "Phones and PCs are left on DHCP. Needs the router login saved below.",
                   foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+        # 9.150 (Rakesh, 28 Dec 17:17 "check all agents which are stale or many things are missing
+        # from them. they are still not sending many data"). One-click audit + fix all agents.
+        aa = nd_tabs.section_card(f, "Audit every PC agent - find stale / old / missing-data PCs", "#9333ea")
+        self.var_agaudit_info = tk.StringVar(value="click 'Audit' to see each PC's state")
+        ttk.Button(aa, text="Audit now", command=self._agent_audit_show).pack(side="left")
+        ttk.Button(aa, text="Fix all non-OK PCs", command=self._agent_audit_fix).pack(side="left", padx=6)
+        ttk.Label(aa, textvariable=self.var_agaudit_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
+        ttk.Label(f, text="Audit checks every PC Network Doctor has heard from: agent version vs the current one, "
+                          "how stale the newest report is, and which fields the agent isn't filling (CPU name, "
+                          "RAM/disk size, encryption/firewall state, IPv6, Windows user). 'Fix all' queues "
+                          "update-now on the LAN for every non-OK PC; truly ancient agents (pre-2.3.2) can't "
+                          "self-update, so for those the Setup enabler is also pushed to their Startup folder - "
+                          "they install the current agent at next login. Nothing is done to a PC that is already "
+                          "OK.",
+                  foreground="#667085", wraplength=1100, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
         # 9.149 (Rakesh, 28 Dec 17:11 "done but make sure it will stay like that"). Watch-list
         # for the TP-Link switches: once you press Save Config on the ES216G at (say) .3, add
         # it here with its MAC. The gateway guard then verifies every 30 s that it is STILL at
@@ -14213,6 +14228,70 @@ class App(tk.Tk):
                       font=("Segoe UI", 10)).pack(side="left")
             ttk.Button(row, text="Remove",
                        command=lambda idx=i: self._remove_watched_switch(idx, win)).pack(side="right")
+
+    # ---------- 9.150: agent audit (stale / old / missing data) ----------
+    def _agent_audit_show(self):
+        """Run the audit off-thread and open a scrollable detail window with each PC's verdict."""
+        import threading
+        def work():
+            import nd_agent_audit as AA, nd_agent as NA
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
+            self.after(0, lambda: self._agent_audit_render(res))
+        threading.Thread(target=work, daemon=True).start()
+        self.var_agaudit_info.set("auditing...")
+
+    def _agent_audit_render(self, res):
+        import tkinter as tk
+        from tkinter import ttk
+        s = res["summary"]
+        self.var_agaudit_info.set(
+            f"{s['total']} PCs - OK:{s['ok']} stale:{s['stale']} old:{s['old_agent']} missing:{s['missing']}")
+        win = tk.Toplevel(self); win.title("Agent audit (Network Doctor)")
+        win.geometry("980x640")
+        txt = tk.Text(win, wrap="word", font=("Consolas", 9)); txt.pack(fill="both", expand=True, side="left")
+        sb = ttk.Scrollbar(win, command=txt.yview); sb.pack(side="right", fill="y")
+        txt.configure(yscrollcommand=sb.set)
+        def line(s=""): txt.insert("end", s + "\n")
+        line(f"Current agent version: {s['current_version']}")
+        line(f"PCs on file: {s['total']}  -  OK: {s['ok']}  stale: {s['stale']}  "
+             f"old: {s['old_agent']}  missing-data: {s['missing']}\n")
+        for v, title in (("stale", "== Stale (no report in >1 h) =="),
+                          ("old_agent", "== Old agent (below current version) =="),
+                          ("missing", "== Missing data (agent not reporting a field admin needs) =="),
+                          ("ok", "== OK =="),):
+            bucket = [r for r in res["rows"] if r["verdict"] == v]
+            if not bucket: continue
+            line(title)
+            for r in bucket:
+                miss = (" miss=" + ",".join(r["missing"])) if r["missing"] else ""
+                line(f"  {r['pc']:22s}  agent {r['agent'] or '-':8s}  "
+                     f"age {r['age_min']:4d} min  ip {r['ip']:14s}{miss}")
+            line("")
+        txt.configure(state="disabled")
+
+    def _agent_audit_fix(self):
+        """Audit then queue the right fix per non-OK PC. Non-blocking."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "Fix all non-OK agents?\n\n"
+                "- Queues update-now on the LAN for every stale / old / missing-data PC.\n"
+                "- For pre-2.3.2 PCs (can't self-update) ALSO pushes the Setup enabler to "
+                "their Startup folder - installs at next login.\n"
+                "- Does nothing to PCs that are already OK.\n\n"
+                "Cheap and safe to run as often as you like."):
+            return
+        self.var_agaudit_info.set("working...")
+        import threading
+        def work():
+            import nd_agent_audit as AA, nd_agent as NA
+            folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+            res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
+            pushed = AA.apply_fixes(self, res)
+            n_u = len(pushed["update_now"]); n_e = len(pushed["enabler"]); n_s = len(pushed["skipped"])
+            self.after(0, lambda: self.var_agaudit_info.set(
+                f"queued update-now on {n_u} PCs, Setup enabler on {n_e}, skipped {n_s} OK"))
+        threading.Thread(target=work, daemon=True).start()
 
     def _remove_watched_switch(self, idx, win):
         ws = list(self._settings().get("watched_switches") or [])
