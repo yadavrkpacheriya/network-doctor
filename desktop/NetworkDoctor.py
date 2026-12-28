@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.151"
+VERSION = "9.152"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1030,6 +1030,12 @@ class App(tk.Tk):
         # lease-dedup loop runs every 5 min: removes duplicate ND-tagged leases per MAC, keeping
         # the newest. Prevents the Mukesh double-bind from ever coming back.
         threading.Thread(target=self._lease_dedup_loop, daemon=True).start()
+        # 9.152 (Rakesh, 28 Dec 17:31 "do it"). Background agent-audit + auto-fix loop: on startup
+        # (after 2 min) and then every 30 min, run the audit and queue the right fix per non-OK PC
+        # without waiting for Rakesh to click. Logs each pass into watchdog_log so there's an audit
+        # trail. Safe-mode doesn't apply - this queues agent commands and SMB-pushes to Startup
+        # folders; it never writes to the MikroTik.
+        threading.Thread(target=self._agent_audit_auto_loop, daemon=True).start()
         # 9.125 (Rakesh, 25 Dec 14:41: "internet stops for around 20 seconds but did not get any
         # notification"): fast WAN watchdog pings 1.1.1.1 + 8.8.8.8 every 10s. A dropout detected
         # on BOTH for 2 consecutive checks fires a P2 alert with the exact seconds-down count, and
@@ -5625,6 +5631,40 @@ class App(tk.Tk):
             except Exception:
                 try: _t.sleep(10)
                 except Exception: pass
+
+    def _agent_audit_auto_loop(self):
+        """9.152: run the agent audit + apply_fixes in the background. First pass 2 min after
+        startup (let the GUI settle + let the first scan populate pc-*.json), then every 30 min.
+        Each pass writes one line to watchdog_log naming how many PCs were in each verdict and
+        how many fixes were queued. Never raises - any error is logged and the loop continues."""
+        import time as _tt
+        from datetime import datetime as _dt
+        _tt.sleep(120)   # 2 min after startup
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        def logrow(what, detail=""):
+            self.watchdog_log.insert(0, {"at": _dt.now().strftime("%H:%M:%S"),
+                                          "pc": "AgentAudit", "result": what, "detail": detail})
+            self.watchdog_log = self.watchdog_log[:200]
+        while True:
+            try:
+                import nd_agent_audit as AA, nd_agent as NA
+                folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
+                res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
+                s = res["summary"]
+                # If nothing is wrong, just log a one-liner and sleep.
+                if s["stale"] == 0 and s["old_agent"] == 0 and s["missing"] == 0 and s["self_check_fail"] == 0:
+                    logrow("all-ok", f"{s['total']} PCs - all OK on agent {s['current_version']}")
+                else:
+                    pushed = AA.apply_fixes(self, res)
+                    logrow("auto-fixed",
+                           f"OK:{s['ok']} stale:{s['stale']} old:{s['old_agent']} "
+                           f"missing:{s['missing']} self_check_fail:{s['self_check_fail']} "
+                           f"- queued update-now:{len(pushed['update_now'])} "
+                           f"self-heal:{len(pushed['self_heal'])} enabler:{len(pushed['enabler'])}")
+            except Exception as e:
+                logrow("err", f"{type(e).__name__}: {e}")
+            try: _tt.sleep(1800)   # every 30 min
+            except Exception: break
 
     def _lease_dedup_loop(self):
         """9.148: every 5 min, remove duplicate ND-tagged DHCP leases per MAC (keep newest) and
