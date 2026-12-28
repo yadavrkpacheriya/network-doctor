@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.152"
+VERSION = "9.153"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -6316,10 +6316,16 @@ class App(tk.Tk):
                     last = getattr(self, "_last_ip_reserve_pass", 0)
                     if _t.time() - last > 3600:  # hourly
                         self._last_ip_reserve_pass = _t.time()
-                        # Clean stale reservations FIRST so a MAC that moved frees its old IP
-                        # before the adder considers reserving its new IP.
-                        self._cleanup_stale_reservations(router_map, logrow)
-                        self._auto_reserve_stable_ips(router_map, logrow)
+                        # 9.153 (Rakesh, 28 Dec 17:36 "make sure microtik stay safe with cmds
+                        # which will not make things worse again"): respect safe-mode here too.
+                        # These are the OTHER two auto-write paths that could touch the MikroTik
+                        # on their own; they were the last unprotected ones (9.143 gated the
+                        # _autoreserve_fixed path; 9.147 added safe default True for new installs).
+                        if not self._settings().get("router_safe_mode", False):
+                            # Clean stale reservations FIRST so a MAC that moved frees its old IP
+                            # before the adder considers reserving its new IP.
+                            self._cleanup_stale_reservations(router_map, logrow)
+                            self._auto_reserve_stable_ips(router_map, logrow)
                 except Exception:
                     pass
 

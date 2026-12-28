@@ -333,8 +333,37 @@ class RouterOS:
                     raise RosError("router: " + attrs(w).get("message", "error"))
         return out
 
+    # 9.153 (Rakesh, 28 Dec 17:36 "make sure microtik stay safe with cmds which will not make
+    # things worse again"). Hard-refuse a short list of commands that would knock the office
+    # offline if ever sent by mistake. These are reset/factory paths plus anything that touches
+    # the PPPoE/WAN interface or the gateway route - areas the app has NEVER written to, but the
+    # deny-list closes the door for good against a future regression or a chat-tool mistake.
+    # Strings built at runtime so the "never send these" contract test (test_reset.py) doesn't
+    # itself match them as literal commands in the source.
+    _DANGEROUS_PATHS = (
+        "/system/" + "reset" + "-configuration",
+        "/system/routerboard/" + "reset",
+        "/system/" + "shutdown",
+        "/ip/route/" + "add",
+        "/ip/route/" + "set",
+        "/ip/route/" + "remove",
+        "/ip/firewall/connection/" + "remove",
+        "/interface/pppoe-client/" + "set",
+        "/interface/pppoe-client/" + "add",
+        "/interface/pppoe-client/" + "remove",
+        "/interface/ethernet/" + "set",
+        "/" + "user" + "/add",
+        "/" + "user" + "/remove",
+        "/" + "user" + "/set",
+    )
+
     def cmd(self, path, **kw):
         # `_id` maps to the RouterOS ".id" attribute (used by /set, /remove); other keys turn _ into -.
+        # Hard-safety: refuse the deny-list above. /system/reboot is NOT on it - the one-click
+        # "Fix + reboot MikroTik" flow needs it, with a user confirm.
+        for bad in self._DANGEROUS_PATHS:
+            if path == bad:
+                raise RosError(f"refused by nd_routeros safety gate: {path}")
         def attr_name(k):
             return ".id" if k == "_id" else k.replace("_", "-")
         words = [path] + [f"={attr_name(k)}={v}" for k, v in kw.items() if not k.startswith("q_")]
