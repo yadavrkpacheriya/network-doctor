@@ -1,3 +1,7 @@
+## Network Doctor 9.172
+
+*9.172 - Not-responding-on-maximize killed (Rakesh, 29 Dec 15:26 "still not responding even when i just trying to make maximize the app on full screen"). Tk fires MANY <Configure> events during a maximize animation - one per intermediate size as the window grows to the screen edge. The Canvas handler was calling _graph() (a full redraw with dozens of create_line/create_text calls) on every single one of them. On maximize to a 1920x1080 screen that is 20-30 full redraws back-to-back on the UI thread = guaranteed Not Responding. Fix: debounced the Canvas resize handler to 150 ms - only the final event triggers a redraw, intermediate frames are discarded. Added a reusable _debounce(key, ms, fn) helper the rest of the app can now use for any similar burst-event handler.*
+
 ## Network Doctor 9.171
 
 *9.171 - CI fix (Rakesh, 29 Dec 15:15 "update not available till now"). The 9.168 rename of the merged AI section (alerts_s -> ai_s) left stale "alerts_s" references in tests/test_offline_mode.py. That test only runs on Windows CI (needs real tkinter), so it passed locally and I shipped 9.168 / 9.169 / 9.170 without seeing the breakage. Three releases' worth of installer builds failed silently on CI - that's why no auto-update was reaching Rakesh. Test updated; 9.168 through 9.171 will build and auto-update should land them all together.*

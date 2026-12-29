@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.171"
+VERSION = "9.172"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -2465,7 +2465,14 @@ class App(tk.Tk):
         pv.add(gf, weight=1)
         self.cv = tk.Canvas(gf, bg="white", height=130, highlightthickness=1, highlightbackground="#d0d5dd")
         self.cv.pack(fill="both", expand=True, pady=(2, 2))
-        self.cv.bind("<Configure>", lambda e: self.mon and self._graph())
+        # 9.172 (Rakesh, 29 Dec 15:26 "still not responding even when i just trying to make
+        # maximize the app on full screen"). Tk fires MANY <Configure> events during a maximize
+        # animation (one per intermediate size), and the old handler called _graph() - a full
+        # Canvas redraw with dozens of create_line/create_text calls - on every single one.
+        # That is the direct cause of the Not Responding during maximize. Debounce to 150 ms:
+        # only run _graph once the resize has settled.
+        self.cv.bind("<Configure>", lambda e: self._debounce("graph_resize", 150,
+                                                              lambda: self.mon and self._graph()))
         pw = ttk.PanedWindow(pv, orient="horizontal")
         pv.add(pw, weight=4)
         a, b = ttk.Frame(pw), ttk.Frame(pw)
@@ -5777,6 +5784,31 @@ class App(tk.Tk):
             except Exception:
                 try: _t.sleep(10)
                 except Exception: pass
+
+    def _debounce(self, key, delay_ms, fn):
+        """9.172: schedule fn() to run `delay_ms` after the LAST call with this key.
+
+        Tk fires many <Configure> events during a window maximize/restore animation; running a
+        heavy redraw on every one is a direct cause of Not Responding. Wrap the handler in this
+        and only the final call fires. Safe no-op if a prior call's after() id was dropped
+        (window destroyed)."""
+        pend = getattr(self, "_debounce_pend", None)
+        if pend is None:
+            pend = self._debounce_pend = {}
+        prev = pend.get(key)
+        if prev is not None:
+            try: self.after_cancel(prev)
+            except Exception: pass
+        def _fire():
+            pend.pop(key, None)
+            try: fn()
+            except Exception: pass
+        try:
+            pend[key] = self.after(delay_ms, _fire)
+        except Exception:
+            # If after() fails (window destroyed during shutdown), run inline so nothing is lost.
+            try: fn()
+            except Exception: pass
 
     def _ui_watchdog_start(self):
         """9.162 (Rakesh, 29 Dec 11:02 "my own pc is hanging even after update the app, even
