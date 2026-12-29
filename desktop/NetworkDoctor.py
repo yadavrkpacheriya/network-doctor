@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.158"
+VERSION = "9.159"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5639,11 +5639,24 @@ class App(tk.Tk):
                 try: _t.sleep(10)
                 except Exception: pass
 
+    def _pc_is_busy(self, cpu_pct=60, mem_pct=85):
+        """9.159 (Rakesh, 29 Dec 10:22 "app is stop responding again and again"): cheap gate so
+        every background auto-loop can skip a tick when the admin PC is already under load.
+        Prevents ND's own loops from piling onto a busy moment and making the freeze worse."""
+        try:
+            import psutil
+            if psutil.cpu_percent(interval=0.2) > cpu_pct: return True
+            if psutil.virtual_memory().percent > mem_pct: return True
+        except Exception:
+            pass
+        return False
+
     def _diag_auto_loop(self):
         """9.158: 24x7 self-diagnose. Runs nd_diag.analyze(self) every 15 min; on any NEW
         critical finding, raises an admin alert and logs the summary to watchdog_log. Cached
         findings exposed to Chat (AI) via the existing app_diagnose tool. No LLM tokens used -
-        this is the rules-based diagnostic engine Rakesh asked be always-on."""
+        this is the rules-based diagnostic engine Rakesh asked be always-on.
+        9.159: skips the tick when admin PC is already busy, to avoid piling onto a freeze."""
         import time as _tt
         from datetime import datetime as _dt
         _tt.sleep(180)   # 3 min after startup - let first scan + reports populate
@@ -5655,6 +5668,9 @@ class App(tk.Tk):
             self.watchdog_log = self.watchdog_log[:200]
         while True:
             try:
+                if self._pc_is_busy():
+                    # skip this tick; PC is already struggling
+                    _tt.sleep(60); continue
                 import nd_diag
                 findings = nd_diag.analyze(self) or []
                 self._diag_cached = findings
@@ -5710,6 +5726,8 @@ class App(tk.Tk):
             self.watchdog_log = self.watchdog_log[:200]
         while True:
             try:
+                if self._pc_is_busy():                             # 9.159: skip when PC is busy
+                    _tt.sleep(300); continue
                 import nd_agent_audit as AA, nd_agent as NA
                 folder = EP.default_dirs(self._settings().get("endpoint_dir") or "")
                 res = AA.audit(folder, current_version=getattr(NA, "AGENT_VERSION", ""))
@@ -5743,6 +5761,8 @@ class App(tk.Tk):
                 if s.get("router_safe_mode", False):
                     continue
                 if not (s.get("router_user") and s.get("router_pw")):
+                    continue
+                if self._pc_is_busy():                             # 9.159: skip when PC is busy
                     continue
                 try:
                     rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),

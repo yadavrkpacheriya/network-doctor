@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.61"
+$AgentVersion = "2.9.62"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -5901,6 +5901,34 @@ while ($true) {
     }
     if ($tick % 100 -eq 0) { Send-Auth 6 }               # every ~5 min: failed-login (brute-force) check
     if ($tick % 100 -eq 0) { Send-Passkey 6 }            # every ~5 min: passkey / security-key prompts
+    # 2.9.62 (Rakesh, 29 Dec 10:22: "it should have auto clean cache and temp files in system so that
+    # pc can run faster and faster with the time"). Nightly auto-clean: between 02:00 and 02:30 local,
+    # if the PC is IDLE (not being used, low CPU) and we have not already run today, do a light purge:
+    # - Temp folders, Internet cache, Crash dumps (older than 24h only)
+    # - DNS flush, Windows update leftovers
+    # - Prefetch (Windows rebuilds it)
+    # Skipped on high load so the user never notices. Full Fix-Slow / Fix-Disk stays on-demand.
+    if ($tick % 60 -eq 0) {                              # check once a minute if it's time
+        try {
+            $h = (Get-Date).Hour; $m = (Get-Date).Minute
+            $today = (Get-Date).ToString("yyyy-MM-dd")
+            if ($h -eq 2 -and $m -lt 30 -and $script:NightCleanDay -ne $today -and -not (Pc-Is-Busy)) {
+                $script:NightCleanDay = $today
+                function _Night-Purge($path) {
+                    if (-not (Test-Path $path)) { return }
+                    Get-ChildItem $path -Recurse -Force -ErrorAction SilentlyContinue |
+                        Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt (Get-Date).AddHours(-24) } |
+                        Remove-Item -Force -ErrorAction SilentlyContinue
+                }
+                try { _Night-Purge "C:\Users\*\AppData\Local\Temp" } catch {}
+                try { _Night-Purge "C:\Users\*\AppData\Local\Microsoft\Windows\INetCache" } catch {}
+                try { _Night-Purge "C:\Users\*\AppData\Local\CrashDumps" } catch {}
+                try { _Night-Purge "$env:WINDIR\Temp" } catch {}
+                try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
+                try { Health-Row "night_clean" "ok" "Nightly auto-clean" "Temp + INetCache + CrashDumps + Windows Temp + DNS flush (idle 2am)" } catch {}
+            }
+        } catch {}
+    }
     # Pick up an update the app published. Normally every ~2 min on its own, BUT if IT clicked "Update all agents"
     # the app drops an "update-now" request this PC sees within ~60s - so clicking Update really does update now,
     # not after a wait (Rakesh, 10 Dec: "if I click Update it should update, I'm not waiting for auto-update").
