@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.64"
+$AgentVersion = "2.9.66"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -474,7 +474,18 @@ function Invoke-AutoUpdate-OnRun {
                         $rs = $rq.GetResponse()
                         $newTag = $rs.Headers["ETag"]
                         $rd = New-Object IO.StreamReader($rs.GetResponseStream()); $t = $rd.ReadToEnd(); $rd.Close(); $rs.Close()
-                        if ($t) { Set-Content -LiteralPath (Join-Path $DSTEarly $extra) -Value $t -Encoding UTF8 }
+                        if ($t) {
+                            # 2.9.65 (Rakesh, 29 Dec 14:02 "fix my pc is also not working properly"): .cmd files
+                            # MUST be written with Windows CRLF line endings, otherwise @echo off can misbehave
+                            # on cmd.exe and every command prompts to the console. Set-Content behaviour differs
+                            # across PowerShell versions, so write raw bytes to guarantee CRLF for .cmd only.
+                            if ($extra.ToLower().EndsWith(".cmd")) {
+                                $tn = ($t -replace "`r`n", "`n") -replace "`n", "`r`n"
+                                [System.IO.File]::WriteAllBytes((Join-Path $DSTEarly $extra), [System.Text.Encoding]::UTF8.GetBytes($tn))
+                            } else {
+                                Set-Content -LiteralPath (Join-Path $DSTEarly $extra) -Value $t -Encoding UTF8
+                            }
+                        }
                         if ($newTag) { Set-Content -LiteralPath $etagFile -Value $newTag -Encoding ASCII }
                     } catch [System.Net.WebException] {
                         $resp = $_.Exception.Response
@@ -5027,7 +5038,16 @@ function Update-Over-Http {
         } catch { return $false }
         foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd", "nd-incident-check.ps1")) {
             $t = Http-Get ($u + "/api/agent-dist?f=" + $extra)
-            if ($t) { try { Set-Content -LiteralPath (Join-Path $DST $extra) -Value $t -Encoding UTF8 } catch {} }
+            if ($t) {
+                try {
+                    if ($extra.ToLower().EndsWith(".cmd")) {
+                        $tn = ($t -replace "`r`n", "`n") -replace "`n", "`r`n"
+                        [System.IO.File]::WriteAllBytes((Join-Path $DST $extra), [System.Text.Encoding]::UTF8.GetBytes($tn))
+                    } else {
+                        Set-Content -LiteralPath (Join-Path $DST $extra) -Value $t -Encoding UTF8
+                    }
+                } catch {}
+            }
         }
         return $true
     }
@@ -5970,6 +5990,69 @@ while ($true) {
             }
         } catch {}
     }
+    # 2.9.65 (Rakesh, 29 Dec 12:57: "how we can do that through network doctor" - DPDP §8(5)
+    # personal-data discovery). Once a week on Monday 14:00-14:30 local, scan Documents and
+    # Downloads for PAN/Aadhaar/Indian-mobile patterns and POST the FILE PATHS ONLY (no contents)
+    # to /api/pd-scan. Idle-gated via $overloaded so it never contributes to a slow PC.
+    try {
+        $now = Get-Date
+        if ($now.DayOfWeek -eq 'Monday' -and $now.Hour -eq 14 -and $now.Minute -lt 30) {
+            $pdLastKey = "HKCU:\Software\NetworkDoctor"
+            $pdLastVal = "pd_scan_last"
+            try { if (-not (Test-Path $pdLastKey)) { New-Item -Path $pdLastKey -Force | Out-Null } } catch {}
+            $lastStr = $null
+            try { $lastStr = (Get-ItemProperty -Path $pdLastKey -Name $pdLastVal -ErrorAction SilentlyContinue).$pdLastVal } catch {}
+            $need = $true
+            if ($lastStr) { try { if (((Get-Date) - [datetime]$lastStr).TotalHours -lt 20) { $need = $false } } catch {} }
+            if ($need -and -not $overloaded) {
+                $findings = New-Object System.Collections.ArrayList
+                $panRx     = '\b[A-Z]{5}[0-9]{4}[A-Z]\b'
+                $aadhaarRx = '\b[2-9][0-9]{3}[\s-]?[0-9]{4}[\s-]?[0-9]{4}\b'
+                $mobileRx  = '(?:\+?91[\s-]?|0)?[6-9][0-9]{9}\b'
+                $roots = @()
+                try { Get-ChildItem "C:\Users" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    $roots += (Join-Path $_.FullName "Documents")
+                    $roots += (Join-Path $_.FullName "Downloads")
+                    $roots += (Join-Path $_.FullName "Desktop")
+                } } catch {}
+                $exts = @('.txt','.csv','.log','.xml','.json','.html','.htm','.rtf')
+                foreach ($root in $roots) {
+                    if (-not (Test-Path $root)) { continue }
+                    try {
+                        Get-ChildItem -Path $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+                            Where-Object { $_.Length -lt 20MB -and ($exts -contains $_.Extension.ToLower()) } |
+                            Select-Object -First 500 |
+                            ForEach-Object {
+                                $f = $_
+                                try {
+                                    $txt = [System.IO.File]::ReadAllText($f.FullName)
+                                    $pat = $null
+                                    if     ($txt -match $panRx)     { $pat = 'pan' }
+                                    elseif ($txt -match $aadhaarRx) { $pat = 'aadhaar' }
+                                    elseif ($txt -match $mobileRx)  { $pat = 'mobile' }
+                                    if ($pat) {
+                                        $null = $findings.Add(@{
+                                            path    = $f.FullName
+                                            pattern = $pat
+                                            mtime   = [double]((Get-Date $f.LastWriteTime -UFormat %s))
+                                            size    = [int64]$f.Length
+                                        })
+                                    }
+                                } catch {}
+                            }
+                    } catch {}
+                    if ($findings.Count -ge 2000) { break }
+                }
+                $payload = @{ pc = $env:COMPUTERNAME; files = $findings } | ConvertTo-Json -Depth 4 -Compress
+                $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+                foreach ($u in $RepUrls) {
+                    try { Http-Post "$u/api/pd-scan" $bytes | Out-Null; break } catch {}
+                }
+                try { Set-ItemProperty -Path $pdLastKey -Name $pdLastVal -Value (Get-Date).ToString('o') } catch {}
+                try { Health-Row "pd_scan" "ok" "DPDP personal-data scan" ("Found {0} files with PAN/Aadhaar/mobile patterns (paths only, no contents)" -f $findings.Count) } catch {}
+            }
+        }
+    } catch {}
     # Pick up an update the app published. Normally every ~2 min on its own, BUT if IT clicked "Update all agents"
     # the app drops an "update-now" request this PC sees within ~60s - so clicking Update really does update now,
     # not after a wait (Rakesh, 10 Dec: "if I click Update it should update, I'm not waiting for auto-update").

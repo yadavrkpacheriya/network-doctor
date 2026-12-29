@@ -84,8 +84,17 @@ def publish(endpoint_dir):
             # a same-or-newer master is already there (another IT PC, or this version) - nothing to push
             return current
         for name, text in FILES.items():
-            with open(os.path.join(dist, name), "w", encoding="utf-8", newline="") as f:
-                f.write(text)
+            # 9.166 (Rakesh, 29 Dec 14:02): .cmd files MUST be written with Windows CRLF line
+            # endings - otherwise `@echo off` can misbehave on cmd.exe and the user sees every
+            # command echoed to the console (fix-launch.cmd showed a wall of raw commands).
+            if name.lower().endswith(".cmd"):
+                crlf = chr(13) + chr(10)
+                text = text.replace(crlf, chr(10)).replace(chr(10), crlf)
+                with open(os.path.join(dist, name), "wb") as f:
+                    f.write(text.encode("utf-8"))
+            else:
+                with open(os.path.join(dist, name), "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
         with open(ver_path, "w", encoding="utf-8") as f:
             f.write(AGENT_VERSION)
         return AGENT_VERSION

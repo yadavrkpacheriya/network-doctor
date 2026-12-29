@@ -240,6 +240,31 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.166 (Rakesh, 29 Dec 12:57 "how we can do that through network doctor"): DPDP compliance.
+        "name": "dpdp_dashboard",
+        "description": "Return the full DPDP compliance snapshot: fleet safeguards score (DPDP §8(5)), personal-data discovery results (where PAN/Aadhaar/mobile patterns were found on PCs), active 72-hour breach-notification timers (§8(6)), and retention-policy flagged files (§8(7)). Use when Rakesh asks about DPDP, data protection readiness, or compliance status.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "dpdp_open_breach",
+        "description": "Start a 72-hour DPDP breach-notification timer. Use when Rakesh or the app detects a personal-data breach (unauthorized access, data exfiltration, lost device with PII). The timer counts down to the §8(6) regulatory deadline. Pass text=what happened and optionally pcs=list of affected PCs.",
+        "input_schema": {"type": "object", "properties": {
+            "text": {"type": "string"}, "pcs": {"type": "array", "items": {"type": "string"}}},
+            "required": ["text"]},
+    },
+    {
+        "name": "dpdp_mark_notified",
+        "description": "Close an open DPDP breach timer because Rakesh has notified the Data Protection Board. Pass breach_id (from dpdp_dashboard), optionally who notified and a short note.",
+        "input_schema": {"type": "object", "properties": {
+            "breach_id": {"type": "string"}, "who": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["breach_id"]},
+    },
+    {
+        "name": "dpdp_retention_list",
+        "description": "List files from the personal-data discovery scan that are older than the retention policy (default 7 years). Returns path, PC, pattern type and age in days, sorted oldest first.",
+        "input_schema": {"type": "object", "properties": {"days": {"type": "integer"}}},
+    },
+    {
         # 9.162 (Rakesh, 29 Dec 11:02 "my own pc is hanging even after update the app, even
         # network doctor is hanging mostly").
         "name": "admin_app_restart",
@@ -1092,6 +1117,10 @@ class ChatPage:
             if name == "reset_category": return self._tool_reset_category(args)
             if name == "admin_app_restart": return self._tool_admin_app_restart(args)
             if name == "ui_watchdog_log": return self._tool_ui_watchdog_log(args)
+            if name == "dpdp_dashboard": return self._tool_dpdp_dashboard(args)
+            if name == "dpdp_open_breach": return self._tool_dpdp_open_breach(args)
+            if name == "dpdp_mark_notified": return self._tool_dpdp_mark_notified(args)
+            if name == "dpdp_retention_list": return self._tool_dpdp_retention(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)

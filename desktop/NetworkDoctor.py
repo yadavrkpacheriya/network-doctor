@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.165"
+VERSION = "9.166"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11865,11 +11865,20 @@ class App(tk.Tk):
         # Drain at most POLL_BUDGET messages per tick so a burst (event storm, many job results) can never
         # freeze the window - the UI gets to repaint between batches. If more are waiting, come back in 10ms
         # instead of the usual 100ms so nothing lags (Rakesh, 24 Nov: PC app stops responding many times a day).
+        # 9.166 (Rakesh, 29 Dec 14:02 "not responding again and again"): additional WALL-CLOCK budget.
+        # A single "call" callback can take 500 ms and freeze the window for that long even under the
+        # message-count budget. Break out of the loop as soon as this poll pass exceeds 30 ms total,
+        # whatever the count, and come back in 10 ms. Protects against one slow callback = one small freeze.
         processed = 0
         more = False
+        import time as _tt
+        _start = _tt.monotonic()
         try:
             while True:
                 if processed >= self.POLL_BUDGET:
+                    more = True
+                    break
+                if (_tt.monotonic() - _start) * 1000 > 30:    # 30 ms wall-clock cap
                     more = True
                     break
                 msg = self.q.get_nowait()
@@ -17436,6 +17445,24 @@ class App(tk.Tk):
                 return {"ok": True, "filename": f"NetworkDoctor-{who}.txt", "text": text}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+        if name == "endpoint_dir":
+            # 9.166: share server asks where to drop /api/pd-scan payloads.
+            cfg = self._settings().get("endpoint_dir") or ""
+            try:
+                import nd_endpoint as _EP
+                return {"dir": _EP.reports_dir(cfg)}
+            except Exception:
+                return {"dir": cfg}
+        if name == "phones_dir":
+            # phone-agent 1.19.0: where Kotlin-only heartbeats + notif deltas land.
+            cfg = self._settings().get("endpoint_dir") or ""
+            try:
+                import nd_endpoint as _EP, os as _os
+                d = _os.path.join(_EP.reports_dir(cfg), "phones")
+                _os.makedirs(d, exist_ok=True)
+                return {"dir": d}
+            except Exception:
+                return {"dir": cfg}
         if name == "setup_cmd":
             # Build the 1-file agent setup (clean-replace, embeds the saved share + tamper secret) so the phone
             # or another PC can download it on demand (Rakesh, 28 Nov). Returned as text; the HTTP layer streams

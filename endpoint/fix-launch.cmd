@@ -1,47 +1,84 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 title Fix my PC
+color 0B
+mode con: cols=78 lines=22
+
 set "ST=%ProgramData%\NetworkDoctor\fix-status.txt"
 del "%ST%" >nul 2>&1
-echo(
-echo    Cleaning and optimising your PC... you can keep working.
-echo    (A Windows repair, if needed, can take 15-30 minutes - that is normal.)
-echo(
+
 schtasks /Run /TN "NetworkDoctor Fix" >nul 2>&1
 if errorlevel 1 (
-    echo    Could not start. Please tell IT.
-    echo(
+    cls
+    echo.
+    echo    Could not start the repair. Please tell IT.
+    echo.
     pause
     exit /b 1
 )
 
 set "LAST="
+set "STEP=-"
 set /a tries=0
+
 :loop
 set "LINE="
 if exist "%ST%" set /p LINE=<"%ST%"
-if not "%LINE%"=="%LAST%" (
+if not "%LINE%"=="" if not "%LINE%"=="%LAST%" (
     for /f "tokens=1,2,3,4 delims=|" %%a in ("%LINE%") do (
-        if /I "%%a"=="DONE"   ( echo    Done^!  Freed about %%b MB.  & if not "%%d"=="" echo    Note: %%d & goto done )
-        if /I "%%a"=="FAILED" ( echo    Could not finish: %%b  -  please tell IT.  & goto done )
-        if /I "%%a"=="RUNNING" ( echo       - %%b )
+        if /I "%%a"=="DONE"    ( set "FREED=%%b" & set "NOTE=%%d" & if not "%%d"=="" echo    Note: %%d & goto done_ok )
+        if /I "%%a"=="FAILED"  ( set "FREED=%%b" & goto done_fail )
+        if /I "%%a"=="RUNNING" set "STEP=%%b"
     )
     set "LAST=%LINE%"
 )
 set /a tries+=1
-rem ~40 minutes max of waiting (480 x 5s), then let the user go - the task keeps running in the background
-if %tries% GEQ 480 (
-    echo(
-    echo    Still working in the background ^(Windows repair takes a while^). It is safe to close this window.
-    goto done
-)
-timeout /t 5 >nul 2>&1
+
+cls
+echo.
+echo    Network Doctor is cleaning and optimising your PC.
+echo    You can keep working - this runs in the background.
+echo.
+set /a secs=tries*5
+set /a mins=secs/60
+echo    Current step: !STEP!
+echo    Elapsed:      !mins! min
+echo.
+echo    (A full Windows repair can take 15-20 minutes - that is normal.)
+echo    Press CTRL+C to close this window; the repair keeps running.
+
+rem 240 tries x 5s = 20 minutes - most fixes finish well under this
+if %tries% GEQ 240 goto done_bg
+
+timeout /t 5 /nobreak >nul 2>&1
 goto loop
 
-:done
-echo(
-echo    This window closes in a few seconds - or press any key to close it now.
-rem auto-close after the work is done: timeout counts down AND closes on any key press (Rakesh, 11 Dec: it was
-rem stuck on pause and never closed). /nobreak is NOT used, so a click/keypress closes it immediately.
-timeout /t 8 >nul 2>&1
+:done_ok
+cls
+echo.
+echo    Done! Freed about %FREED% MB.
+if not "%NOTE%"=="" echo    Note: %NOTE%
+echo.
+echo    This window closes in 10 seconds (press any key to close now).
+timeout /t 10 >nul 2>&1
+exit /b 0
+
+:done_fail
+cls
+echo.
+echo    Could not finish: %STEP%
+echo    Please tell IT.
+echo.
+echo    This window closes in 15 seconds (press any key to close now).
+timeout /t 15 >nul 2>&1
+exit /b 1
+
+:done_bg
+cls
+echo.
+echo    Still working in the background - it is safe to close this window.
+echo    The repair task will finish on its own and the status will update
+echo    in Network Doctor.
+echo.
+timeout /t 15 >nul 2>&1
 exit /b 0

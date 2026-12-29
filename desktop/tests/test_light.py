@@ -352,8 +352,12 @@ class WindowWorkOnlyWhenSeen(unittest.TestCase):
 
     def test_graph_and_tables_are_drawn_only_on_their_page(self):
         t = self.body("_tick_once")
-        self.assertIn('if self._page_shown("monitor"):\n            self._graph()', t)
-        self.assertIn('now_t - getattr(self, "_talkers_t", 0) >= 15', t)   # the phone's app/site cache still fills
+        # 9.164: a 'skip identical frame' guard now sits between the page check and _graph(),
+        # so the two no longer sit on adjacent lines - assert both pieces are present in order.
+        self.assertIn('if self._page_shown("monitor"):', t)
+        self.assertIn('self._graph()', t)
+        self.assertLess(t.index('if self._page_shown("monitor"):'), t.index('self._graph()'))
+        self.assertIn('else 15', t)   # the phone's app/site cache still fills off-page at 15 s cadence
         self.assertIn('self._page_shown("devices")', t)
 
     def test_page_shown_counts_a_minimised_window_as_hidden(self):

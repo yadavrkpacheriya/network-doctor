@@ -327,6 +327,10 @@ class ShareServer:
                 # killed by the OS. Carries device state + notification deltas. Routed to the same
                 # phone_report handler so it lands in the existing report pipeline.
                 return self._phone_heartbeat(h, client)
+            if path == "/api/pd-scan" and method == "POST":
+                # 9.166 (Rakesh, 29 Dec 12:57): agent uploads a pd-scan.json listing where PAN /
+                # Aadhaar / phone-number patterns appear on this PC. File paths only, no contents.
+                return self._pd_scan(h, client)
             if path.startswith("/api/rd/") and self.rd is not None:
                 return self._rd_agent(h, path, method, client)
             if path == "/api/setup-cmd" and method == "GET" and _lan_only(client):
@@ -848,6 +852,57 @@ class ShareServer:
         except Exception:
             pass
         return self._send(h, 200, {"ok": True})
+
+    def _pd_scan(self, h, client):
+        """9.166 DPDP personal-data discovery: agent posts {pc:'name', files:[{path, pattern,
+        mtime, size}, ...]}. Stored at <endpoint_dir>/pd-scans/pc-<name>.json so the admin
+        dashboard can roll it up. File PATHS only, never contents - no PII leaves the agent PC.
+        LAN-only by the outer gate; carries no secret a LAN device couldn't obtain, and the file
+        content is already something the agent's user can read."""
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n > 1024 * 1024:               # 1 MB cap - a typical scan is <100 KB
+                self._drain(h)
+                return self._send(h, 413, {"error": "too large"})
+            body = h.rfile.read(n).decode("utf-8-sig", "replace")
+            data = json.loads(body or "{}")
+            if not isinstance(data, dict):
+                raise ValueError
+            pc = str(data.get("pc", "")).strip()[:80]
+            if not pc:
+                return self._send(h, 400, {"error": "pc required"})
+            files = data.get("files")
+            if not isinstance(files, list):
+                files = []
+            # defensive: cap entries, drop malformed
+            clean = []
+            for f in files[:5000]:
+                if not isinstance(f, dict): continue
+                clean.append({"path": str(f.get("path", ""))[:400],
+                               "pattern": str(f.get("pattern", ""))[:16].lower(),
+                               "mtime": float(f.get("mtime") or 0),
+                               "size": int(f.get("size") or 0)})
+        except Exception:
+            return self._send(h, 400, {"error": "bad request"})
+        try:
+            import os as _os
+            base = self.command_fn("endpoint_dir", {}) if self.command_fn else None
+            folder = (base or {}).get("dir") if isinstance(base, dict) else None
+            if not folder:
+                import tempfile as _tf
+                folder = _os.path.join(_tf.gettempdir(), "nd-endpoint")
+            pd_dir = _os.path.join(folder, "pd-scans")
+            _os.makedirs(pd_dir, exist_ok=True)
+            safe = "".join(c for c in pc if c.isalnum() or c in "-_") or "unknown"
+            out_path = _os.path.join(pd_dir, f"pc-{safe}.json")
+            payload = {"pc": pc, "generated_at": time.time(), "files": clean, "from_ip": client}
+            tmp = out_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            _os.replace(tmp, out_path)
+        except Exception:
+            pass
+        return self._send(h, 200, {"ok": True, "received": len(clean)})
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised
