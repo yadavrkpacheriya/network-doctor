@@ -240,6 +240,18 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.162 (Rakesh, 29 Dec 11:02 "my own pc is hanging even after update the app, even
+        # network doctor is hanging mostly").
+        "name": "admin_app_restart",
+        "description": "Restart the admin Network Doctor app (NetworkDoctor.exe) on this IT PC. Use when the app has been hanging and Rakesh wants to recycle it from his phone without touching the frozen window. Kills the current process and relaunches via the scheduled Autostart task. Takes ~10-15 seconds; chat is unavailable during that window but comes back when the new instance is up.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ui_watchdog_log",
+        "description": "Return the most recent UI-freeze stack dumps (if any). Each dump names every thread that was running while the UI was stalled >12 s, so we can see WHICH background thread was blocking. Read-only. Use when Rakesh says 'the app froze' / 'what hung'.",
+        "input_schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+    },
+    {
         # 9.158 (Rakesh, 29 Dec 10:17 "need reset button for these everything or specific things").
         "name": "reset_category",
         "description": "Granular ND reset - undo one specific slice OR everything. Valid category: 'all' | 'leases' (IP-MAC bindings) | 'site_blocks' | 'device_blocks' | 'bandwidth_limits' | 'dns' (the DHCP DNS pin) | 'firewall' | 'queues' | 'arp'. Aliases: 'ip_mac_bindings' -> 'leases', 'websites' -> 'site_blocks', 'throttles' -> 'bandwidth_limits', 'devices' -> 'device_blocks'. Only ND-tagged items are touched - hand-made rules are never removed. Not safe-mode-gated - this is an explicit user action. Use for 'reset blocked sites', 'remove all bandwidth limits', 'clear every IP-MAC bind', 'reset dns pin'.",
@@ -856,6 +868,39 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_admin_app_restart(self, args):
+        """9.162: kill + relaunch NetworkDoctor.exe via the Autostart scheduled task."""
+        import subprocess, os as _os, sys as _sys, threading as _th
+        if _os.name != "nt":
+            return json.dumps({"error": "admin_app_restart runs only on Windows"})
+        def do():
+            try:
+                # Relaunch via the Autostart task first (runs as current user); 5 s later kill us.
+                subprocess.Popen(["schtasks", "/Run", "/TN", "NetworkDoctor Autostart"],
+                                 creationflags=0x08000000)
+            except Exception:
+                try:
+                    exe = _sys.executable
+                    subprocess.Popen([exe], creationflags=0x08000000)
+                except Exception: pass
+            import time as _t; _t.sleep(5)
+            try: self.app.destroy()
+            except Exception: pass
+            try: _os._exit(0)
+            except Exception: pass
+        _th.Thread(target=do, daemon=True).start()
+        return json.dumps({"ok": True, "note": "Restart queued. Chat drops for ~10-15s then returns."})
+
+    def _tool_ui_watchdog_log(self, args):
+        """9.162: return the most recent UI-freeze stack dumps so we can trace what was holding
+        the GIL during the hang."""
+        n = int(args.get("n") or 5)
+        n = max(1, min(20, n))
+        rows = getattr(self.app, "watchdog_log", []) or []
+        stalls = [r for r in rows if r.get("pc") == "UIWatch" and r.get("result") == "stall"][:n]
+        return json.dumps({"stalls": stalls,
+                            "note": "empty list = no UI freeze detected since app started"})
+
     def _tool_reset_category(self, args):
         import nd_router_reset as RR
         rt, err = self._router_connect()
@@ -1045,6 +1090,8 @@ class ChatPage:
             if name == "router_changes_preview": return self._tool_router_changes_preview(args)
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "reset_category": return self._tool_reset_category(args)
+            if name == "admin_app_restart": return self._tool_admin_app_restart(args)
+            if name == "ui_watchdog_log": return self._tool_ui_watchdog_log(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)

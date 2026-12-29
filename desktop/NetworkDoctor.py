@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.161"
+VERSION = "9.162"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1013,6 +1013,8 @@ class App(tk.Tk):
         # BELOW_NORMAL + background I/O so the admin app is invisible to the scheduler when the
         # user is doing something else.
         self._lower_own_priority()
+        # 9.162: UI liveness probe + thread-stack dump on freeze.
+        self._ui_watchdog_start()
         # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
         # automatically and my whole internet goes down... i don't want to see that again and feel
         # helpless for an hour"): gateway guard. Learns the MikroTik's real MAC once per hour; every
@@ -5643,6 +5645,53 @@ class App(tk.Tk):
                 try: _t.sleep(10)
                 except Exception: pass
 
+    def _ui_watchdog_start(self):
+        """9.162 (Rakesh, 29 Dec 11:02 "my own pc is hanging even after update the app, even
+        network doctor is hanging mostly"): UI-thread liveness probe. The UI thread bumps a
+        heartbeat variable every 2 s. A separate daemon thread checks it every 5 s; if the
+        heartbeat is >12 s stale it means the UI loop is blocked. When that happens we DUMP
+        every thread's current stack to watchdog_log so next time the user reports a freeze we
+        can see WHICH background thread was holding the GIL. Costs nothing on a healthy app -
+        just one integer bump per 2 s + one check per 5 s."""
+        import time as _tt, threading as _th, sys as _sys, traceback as _tb
+        self._ui_heartbeat = _tt.time()
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        def tick():
+            try:
+                self._ui_heartbeat = _tt.time()
+            finally:
+                try: self.after(2000, tick)
+                except Exception: pass
+        try: self.after(2000, tick)
+        except Exception: pass
+        def probe():
+            from datetime import datetime as _dt
+            while True:
+                try:
+                    _tt.sleep(5)
+                    age = _tt.time() - getattr(self, "_ui_heartbeat", _tt.time())
+                    if age < 12: continue
+                    # UI is FROZEN - dump every thread's stack.
+                    lines = []
+                    frames = _sys._current_frames()
+                    for t in _th.enumerate():
+                        f = frames.get(t.ident)
+                        head = f"[{t.name}] (id={t.ident})"
+                        if not f:
+                            lines.append(head + "  <no frame>")
+                            continue
+                        stack = _tb.format_stack(f)[-3:]   # last 3 frames per thread
+                        lines.append(head + "\n    " + "    ".join(stack))
+                    dump = "UI stalled %d s. Threads:\n" % int(age) + "\n".join(lines[:40])
+                    self.watchdog_log.insert(0, {
+                        "at": _dt.now().strftime("%H:%M:%S"),
+                        "pc": "UIWatch", "result": "stall", "detail": dump[:4000]})
+                    self.watchdog_log = self.watchdog_log[:200]
+                except Exception:
+                    pass
+        import threading as _th2
+        _th2.Thread(target=probe, daemon=True, name="nd-ui-watchdog").start()
+
     def _lower_own_priority(self):
         """9.160 (Rakesh, 29 Dec 10:34 "no app no agent should make the system slow or hang,
         instead it should make systems faster"). Drop our OWN process to BELOW_NORMAL priority
@@ -5670,14 +5719,28 @@ class App(tk.Tk):
     def _pc_is_busy(self, cpu_pct=60, mem_pct=85):
         """9.159 (Rakesh, 29 Dec 10:22 "app is stop responding again and again"): cheap gate so
         every background auto-loop can skip a tick when the admin PC is already under load.
-        Prevents ND's own loops from piling onto a busy moment and making the freeze worse."""
+        9.162 (Rakesh, 29 Dec 11:02 "my own pc is hanging even after update the app"): the
+        original version called psutil.cpu_percent(interval=0.2) on EVERY check. Each call
+        BLOCKS the calling thread for 200 ms. Multiple background loops each sampling
+        independently = seconds of GIL contention per minute, which was itself contributing to
+        the hangs. Now we cache the result for 15 s (shared across every loop) and use the
+        non-blocking interval=None variant so the gate is essentially free."""
+        import time as _t
         try:
+            cache_until = getattr(self, "_busy_cache_until", 0.0)
+            now = _t.time()
+            if now < cache_until:
+                return getattr(self, "_busy_cache_val", False)
             import psutil
-            if psutil.cpu_percent(interval=0.2) > cpu_pct: return True
-            if psutil.virtual_memory().percent > mem_pct: return True
+            # interval=None returns the value SINCE THE LAST CALL (no sleep). First call returns 0.0.
+            cpu = psutil.cpu_percent(interval=None)
+            mem = psutil.virtual_memory().percent
+            busy = (cpu > cpu_pct) or (mem > mem_pct)
+            self._busy_cache_val = busy
+            self._busy_cache_until = now + 15      # share one sample across every loop for 15 s
+            return busy
         except Exception:
-            pass
-        return False
+            return False
 
     def _diag_auto_loop(self):
         """9.158: 24x7 self-diagnose. Runs nd_diag.analyze(self) every 15 min; on any NEW
