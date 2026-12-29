@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.62"
+$AgentVersion = "2.9.63"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -5901,18 +5901,17 @@ while ($true) {
     }
     if ($tick % 100 -eq 0) { Send-Auth 6 }               # every ~5 min: failed-login (brute-force) check
     if ($tick % 100 -eq 0) { Send-Passkey 6 }            # every ~5 min: passkey / security-key prompts
-    # 2.9.62 (Rakesh, 29 Dec 10:22: "it should have auto clean cache and temp files in system so that
-    # pc can run faster and faster with the time"). Nightly auto-clean: between 02:00 and 02:30 local,
-    # if the PC is IDLE (not being used, low CPU) and we have not already run today, do a light purge:
-    # - Temp folders, Internet cache, Crash dumps (older than 24h only)
-    # - DNS flush, Windows update leftovers
-    # - Prefetch (Windows rebuilds it)
-    # Skipped on high load so the user never notices. Full Fix-Slow / Fix-Disk stays on-demand.
+    # 2.9.63 (Rakesh, 29 Dec 10:29: "made the cleaning 1 to 130 in day because in night pcs are
+    # off mostly"). Moved auto-clean from 02:00-02:30 to 13:00-13:30 local (1 PM - 1:30 PM Asia/
+    # Calcutta lunch slot). PCs in his office are off at night so the earlier window never fired
+    # on most of the fleet. The idle-gate (Pc-Is-Busy) still protects an active user - if someone
+    # is working through lunch, the clean skips for the day; it runs tomorrow when they're idle.
+    # Once-per-day guard ensures no repeat even if idle persists past the window.
     if ($tick % 60 -eq 0) {                              # check once a minute if it's time
         try {
             $h = (Get-Date).Hour; $m = (Get-Date).Minute
             $today = (Get-Date).ToString("yyyy-MM-dd")
-            if ($h -eq 2 -and $m -lt 30 -and $script:NightCleanDay -ne $today -and -not (Pc-Is-Busy)) {
+            if ($h -eq 13 -and $m -lt 30 -and $script:NightCleanDay -ne $today -and -not (Pc-Is-Busy)) {
                 $script:NightCleanDay = $today
                 function _Night-Purge($path) {
                     if (-not (Test-Path $path)) { return }
@@ -5925,7 +5924,7 @@ while ($true) {
                 try { _Night-Purge "C:\Users\*\AppData\Local\CrashDumps" } catch {}
                 try { _Night-Purge "$env:WINDIR\Temp" } catch {}
                 try { & ipconfig /flushdns 2>$null | Out-Null } catch {}
-                try { Health-Row "night_clean" "ok" "Nightly auto-clean" "Temp + INetCache + CrashDumps + Windows Temp + DNS flush (idle 2am)" } catch {}
+                try { Health-Row "day_clean" "ok" "Daily auto-clean (1pm)" "Temp + INetCache + CrashDumps + Windows Temp + DNS flush (idle 1pm)" } catch {}
             }
         } catch {}
     }

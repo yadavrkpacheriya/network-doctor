@@ -1,3 +1,7 @@
+## Network Doctor 9.160
+
+*9.160 + agent 2.9.63 - Auto-clean moved from 2 AM to 1 PM (Rakesh, 29 Dec 10:29 "made the cleaning 1 to 130 in day because in night pcs are off mostly"). Window is now 13:00-13:30 Asia/Calcutta local, which matches the office lunch slot. The idle-gate (Pc-Is-Busy) still protects an active user - if someone is working through lunch the clean skips for that day and runs tomorrow when they're idle. Once-per-day guard unchanged. Log tag renamed day_clean (was night_clean).*
+
 ## Network Doctor 9.159
 
 *9.159 + agent 2.9.62 - Admin unresponsiveness fix + nightly auto-clean on every PC (Rakesh, 29 Dec 10:22 "app is stop responding again and again and not properly working it should have auto clean cache and temp files in system so that pc can run faster and faster with the time"). Admin side: new _pc_is_busy() gate (cpu > 60% OR mem > 85%) now short-circuits the three auto-loops Rakesh noticed were piling up during busy moments - _diag_auto_loop, _lease_dedup_loop, _agent_audit_auto_loop all skip the tick when the admin PC is already under load, so ND no longer adds to a freeze. Agent 2.9.62: nightly auto-clean. Between 02:00 and 02:30 local, if the PC is IDLE (Pc-Is-Busy returns false) and the clean hasn't already run today, the agent silently purges files older than 24 h from %TEMP%, INetCache, CrashDumps, Windows Temp and flushes DNS. Light enough that the user never notices, but compounds over weeks so the PC stays fast. Full Fix-Slow / Fix-Disk stays on-demand for the heavy work.*
