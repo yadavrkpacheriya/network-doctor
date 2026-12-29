@@ -69,23 +69,17 @@ class WakeAlarmReceiver : BroadcastReceiver() {
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ND:WakeAlarm").apply { setReferenceCounted(false) }
         try {
             wl.acquire(10_000L)  // 10s is plenty for one pollCommands + one heartbeat round-trip
-            // 1.16.0 (Rakesh, 29 Dec 09:11 "Agents still need improvement" - phone details showed
-            // agent 1.15.0 last seen 17h ago). pingWake only works when the Flutter engine is alive
-            // (MainActivity.liveChannel set). On Realme/OPlus the OS routinely kills the whole
-            // process, leaving pingWake a silent no-op until the user manually re-opens the app.
-            // If the engine is gone, COLD-START MainActivity hidden so Dart boots up and the first
-            // heartbeat lands within a minute, not never.
+            // 1.18.0 (Rakesh, 29 Dec 11:34 "Mobile agent is opening again and again which is making
+            // phone not usable properly"). The 1.16.0 cold-start chain fixed the 17h-stale problem
+            // but caused a worse one: on aggressive OEMs the OS kills Flutter so often that this
+            // alarm's foreground-launch ran every 15 min, visibly interrupting whatever the user was
+            // doing. Removed entirely. Now: if Flutter is alive, pingWake as before; if not, send a
+            // lightweight Kotlin-only heartbeat directly to the admin PC so staleness stays bounded
+            // without opening the app. Dart catches up when the user next opens it on their own.
             if (MainActivity.liveChannel != null) {
                 MainActivity.pingWake()
             } else {
-                try {
-                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                    if (launch != null) {
-                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                                         Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                        context.startActivity(launch)
-                    }
-                } catch (_: Exception) {}
+                sendKotlinHeartbeat(context)
             }
         } finally {
             try { if (wl.isHeld) wl.release() } catch (_: Exception) {}
@@ -95,5 +89,32 @@ class WakeAlarmReceiver : BroadcastReceiver() {
             // alive even when the user force-stops the app's process.
             schedule(context)
         }
+    }
+
+    /** 1.18.0: lightweight stay-alive ping to admin PC when Flutter is dead - Kotlin-only, no UI. */
+    private fun sendKotlinHeartbeat(ctx: android.content.Context) {
+        try {
+            // Read saved admin URL + device id from the same SharedPreferences Flutter uses. If none
+            // are set yet the first run has not happened; nothing to send.
+            val prefs = ctx.getSharedPreferences(
+                "FlutterSharedPreferences", android.content.Context.MODE_PRIVATE)
+            val adminUrl = prefs.getString("flutter.admin_url", null) ?: return
+            val devId = prefs.getString("flutter.device_id", null) ?: return
+            val name = prefs.getString("flutter.device_name", "") ?: ""
+            Thread {
+                try {
+                    val url = java.net.URL("$adminUrl/api/phone/heartbeat")
+                    val body = """{"device_id":"$devId","name":"$name","v":"${BuildConfig.VERSION_NAME}","src":"wake"}"""
+                    val c = url.openConnection() as java.net.HttpURLConnection
+                    c.requestMethod = "POST"
+                    c.connectTimeout = 5000; c.readTimeout = 5000
+                    c.doOutput = true
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.outputStream.use { it.write(body.toByteArray()) }
+                    c.inputStream.use { it.read() }       // discard body, just needs the round-trip
+                    c.disconnect()
+                } catch (_: Exception) {}
+            }.start()
+        } catch (_: Exception) {}
     }
 }

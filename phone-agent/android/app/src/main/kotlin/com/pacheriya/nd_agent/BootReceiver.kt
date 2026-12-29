@@ -25,15 +25,11 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         try { WakeAlarmReceiver.schedule(ctx) } catch (_: Exception) {}
-        // Try to cold-start the Flutter engine so the first heartbeat runs within ~1 min of boot.
-        // Android 10+ restricts activity starts from background, but allows them for a short window
-        // after BOOT_COMPLETED - this is exactly that window.
-        try {
-            val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                ctx.startActivity(launch)
-            }
-        } catch (_: Exception) {}
+        // 1.18.0 (Rakesh, 29 Dec 11:34 "Mobile agent is opening again and again which is making
+        // phone not usable properly"). Removed the cold-start of MainActivity - opening the app
+        // on boot (and after every self-update via MY_PACKAGE_REPLACED) was interrupting whatever
+        // Rakesh was doing. The WakeAlarm chain is re-scheduled above; that gives us a 15-min
+        // ping cadence without opening the UI. The agent reports as fully live the next time the
+        // user opens the app themselves.
     }
 }
