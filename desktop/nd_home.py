@@ -630,15 +630,40 @@ class HomeTab:
         self.app.var_status.set("Dismissed %d recurring issue(s) - they won't show on the banner again." % len(rows))
 
     def refresh(self):
+        # 9.163 (Rakesh, 29 Dec 11:05 "nd is hanging"): _fill_threats + _needs_claude_rows do
+        # file I/O (reading brain files, scanning repeat-offender history). Running them on the
+        # UI thread every 6 s was a steady contributor to small freezes. Now: kick them off onto
+        # a worker thread and cache the result. The UI render uses the cached snapshot (same
+        # tick or a few seconds old - imperceptible), while the worker refreshes it in the
+        # background for the NEXT refresh. First refresh does the work inline so we have data to
+        # show.
         app = self.app
-        try:
-            self._fill_threats()
-        except Exception:
-            pass
-        try:
-            rows, _ = self._needs_claude_rows()
-        except Exception:  # noqa: BLE001
-            rows = []
+        import threading, time as _t
+        cache = getattr(self, "_refresh_cache", None)
+        age = _t.time() - getattr(self, "_refresh_cache_at", 0)
+        if cache is None:
+            # first call - must do it inline, nothing to show otherwise
+            try: self._fill_threats()
+            except Exception: pass
+            try: rows, _ = self._needs_claude_rows()
+            except Exception: rows = []
+            self._refresh_cache = {"rows": rows}
+            self._refresh_cache_at = _t.time()
+        else:
+            rows = cache.get("rows") or []
+            if age > 20 and not getattr(self, "_refresh_working", False):
+                self._refresh_working = True
+                def _bg():
+                    try:
+                        try: self._fill_threats()
+                        except Exception: pass
+                        try: r, _ = self._needs_claude_rows()
+                        except Exception: r = []
+                        self._refresh_cache = {"rows": r}
+                        self._refresh_cache_at = _t.time()
+                    finally:
+                        self._refresh_working = False
+                threading.Thread(target=_bg, daemon=True).start()
         if rows:
             top = ", ".join((r["title"] or r["kind"]) for r in rows[:3])
             self.var_claude.set("%d problem(s) keep coming back and need a permanent fix: %s%s"

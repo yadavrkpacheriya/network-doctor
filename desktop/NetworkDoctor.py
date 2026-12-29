@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.162"
+VERSION = "9.163"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11536,8 +11536,22 @@ class App(tk.Tk):
                          + (f" | {fs['bcast']:.0f} bc/s" if fs["bcast"] is not None else ""))
         # events - capped per tick so an event storm (broadcast loop, ARP flood) cannot freeze the UI;
         # any backlog is drained on a follow-up that lets Tk process clicks/repaints in between.
-        EV_PER_TICK = 150
+        # 9.163 (Rakesh, 29 Dec 11:05 "nd is hanging"): the old drain re-called _tick_once via
+        # after(1,..) until the entire backlog was drained, which with a real event storm
+        # (hundreds of events a second) pinned the UI thread back-to-back for the full storm
+        # length. Now: lower per-tick insert cap to 50 (Treeview insert at index 0 is the slow
+        # part), hard-cap the backlog we'll ever process to the newest 1500 (older events are
+        # marked seen but NOT inserted - the Events table only keeps 1500 rows anyway), and do
+        # not self-schedule a follow-up: the next natural 2s tick drains the rest. The UI stays
+        # responsive even during a storm.
+        EV_PER_TICK = 50
+        BACKLOG_HARD_CAP = 1500
         evs = mon.events_since(self.ev_seen)
+        if len(evs) > BACKLOG_HARD_CAP:
+            # Mark the old backlog seen without processing it - we already have 1500 rows in the
+            # Treeview being shown and inserting 10 000 more to immediately delete is wasted work.
+            self.ev_seen = evs[-BACKLOG_HARD_CAP]["seq"]
+            evs = evs[-BACKLOG_HARD_CAP:]
         for e in evs[:EV_PER_TICK]:
             self.ev_seen = e["seq"]
             if e["sev"] == "debug":
@@ -11545,8 +11559,6 @@ class App(tk.Tk):
             self.te.insert("", 0, text=M.tstr(e["t"]), values=(e["sev"].upper(), e["src"], e["text"]),
                            tags=(e["sev"],))
             self._event_alert(e)
-        if len(evs) > EV_PER_TICK:
-            self.after(1, lambda: self._tick_once() if self.mon else None)
         kids = self.te.get_children()
         if len(kids) > 1500:
             self.te.delete(*kids[1500:])
