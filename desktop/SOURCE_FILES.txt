@@ -56,6 +56,7 @@ nd_agent_audit.py
 nd_netcontrol.py
 nd_dpdp_compliance.py
 nd_identity.py
+nd_knowledge.py
 nd_ipintel.py
 nd_ipmap.py
 nd_remotedesktop.py

@@ -314,6 +314,83 @@ def full_diagnose(app) -> list[dict]:
     except Exception:
         pass
 
+    # --- D. Local IT PC free disk (reports pile up fast) ---
+    try:
+        import shutil, os as _os
+        import nd_endpoint as _EP
+        endpoint = (app._settings().get("endpoint_dir") or "")
+        folder = _EP.reports_dir(endpoint) if endpoint else None
+        check = folder if folder and _os.path.exists(folder) else _os.path.expanduser("~")
+        gb_free = shutil.disk_usage(check).free / (1024**3)
+        if gb_free < 2:
+            out.append({"severity": "critical", "area": "IT PC",
+                         "title": f"Only {gb_free:.1f} GB free on the reports drive",
+                         "why": "Agent reports can overflow in hours at this level - new PC data stops landing.",
+                         "fix": "Chat: 'fix my pc' on the IT PC, or clear old reports from " + str(check) + "."})
+        elif gb_free < 10:
+            out.append({"severity": "warn", "area": "IT PC",
+                         "title": f"Low free space on reports drive ({gb_free:.1f} GB)",
+                         "why": "Will fill in days-to-weeks at current report volume.",
+                         "fix": "Run Fix my PC on the IT PC to reclaim space."})
+    except Exception:
+        pass
+
+    # --- E. Router latency (gateway ping avg from the live monitor) ---
+    try:
+        mon = getattr(app, "mon", None)
+        fs = mon.feed_status() if mon else {}
+        avg = fs.get("gw_avg")
+        if avg is not None and avg > 50:
+            out.append({"severity": "warn", "area": "Network",
+                         "title": f"Gateway latency is high ({avg:.0f} ms avg)",
+                         "why": "A LAN router answers in <5 ms normally. 50 ms+ means it is overloaded or there "
+                                "is a bad link.",
+                         "fix": "Reboot the MikroTik or check if a device is flooding the LAN (Internet & Usage "
+                                "→ Live monitor shows top talkers)."})
+    except Exception:
+        pass
+
+    # --- F. Alert churn (same alert kind firing many times - false-positive signal) ---
+    try:
+        alerts = app.alert_log.recent(500) if hasattr(app, "alert_log") else []
+        from collections import Counter
+        kinds = Counter(a.get("source", "?") + "/" + str(a.get("text", ""))[:40] for a in alerts if a.get("status") == "open")
+        for (k, n) in kinds.most_common(3):
+            if n >= 20:
+                out.append({"severity": "warn", "area": "Alerts",
+                             "title": f"'{k.split('/', 1)[1]}' fired {n} times",
+                             "why": "Likely a false-positive storm or an unfixed root cause.",
+                             "fix": "Alerts tab → Fix all, OR right-click the pattern → silence."})
+    except Exception:
+        pass
+
+    # --- G. Admin's own agent not reporting ---
+    try:
+        import nd_endpoint as _EP, os as _os, socket as _sk
+        endpoint = (app._settings().get("endpoint_dir") or "")
+        folder = _EP.reports_dir(endpoint) if endpoint else None
+        if folder and _os.path.isdir(folder):
+            hn = _sk.gethostname().upper()
+            p = _os.path.join(folder, f"pc-{hn}.json")
+            if not _os.path.exists(p):
+                out.append({"severity": "warn", "area": "Agents",
+                             "title": "This PC's own agent is not reporting",
+                             "why": "No pc-*.json for the admin PC itself - the IT PC's own monitoring is off.",
+                             "fix": "Setup → 'Install agent on THIS PC now'. Or Chat: 'install agent here'."})
+    except Exception:
+        pass
+
+    # --- H. KB suggestions: did we solve this before? Attach the learned fix to each finding. ---
+    try:
+        import nd_knowledge as _K, nd_core as _C
+        for f in out:
+            s = _K.suggest(_C.DATA_DIR, f.get("title", ""))
+            if s:
+                # Keep the original fix; add the learned one as a hint.
+                f["fix"] = (f.get("fix", "") + f"  [learned: {s['fix']} (conf {s['confidence']})]")[:600]
+    except Exception:
+        pass
+
     # Collapse the default "Nothing's wrong" row if we added any real finding above analyze()
     if len(out) > 1:
         out = [f for f in out if f.get("title") != "Nothing's wrong that I can see"]

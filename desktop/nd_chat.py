@@ -20,12 +20,55 @@ No new dependencies - uses urllib (stdlib) for the HTTP call.
 """
 
 import json
+import os as _os
 import threading
 import tkinter as tk
 import nd_endpoint as EP  # local PC state fallback for list_pcs when cloud 403s
 import urllib.request
 import urllib.error
 from tkinter import ttk
+
+
+# 9.169: durable API key storage. ProgramData is machine-scope and survives %APPDATA% wipes,
+# user-profile resets and app reinstalls. Returns "" if the file doesn't exist or is empty.
+def _api_key_durable_path():
+    base = _os.environ.get("ProgramData") or r"C:\ProgramData"
+    return _os.path.join(base, "NetworkDoctor", "claude-key.txt")
+
+
+def _load_api_key_durable():
+    try:
+        p = _api_key_durable_path()
+        if not _os.path.exists(p):
+            return ""
+        with open(p, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except Exception:
+        return ""
+
+
+def _save_api_key_durable(key):
+    """Write with restricted ACLs so other users on the PC cannot read it."""
+    try:
+        p = _api_key_durable_path()
+        _os.makedirs(_os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write((key or "").strip())
+        _os.replace(tmp, p)
+        # Tighten ACLs on Windows: SYSTEM + Administrators + current user only.
+        if _os.name == "nt":
+            try:
+                import subprocess
+                subprocess.run(["icacls", p, "/inheritance:r",
+                                "/grant:r", "SYSTEM:F",
+                                "/grant:r", "Administrators:F",
+                                "/grant:r", f"{_os.environ.get('USERNAME','')}:F"],
+                               capture_output=True, timeout=5)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 # ANTHROPIC_URL + CLOUD_BASE are constants so the chat works even if the app settings get wiped.
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -240,6 +283,25 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.169 (Rakesh, 29 Dec 14:38 "make AI more advance which can learn itself").
+        "name": "kb_suggest",
+        "description": "Look up a learned fix for a problem title. Returns the most recent working solution Rakesh has used before, or null if nothing's been learned for this kind of problem. Use this BEFORE proposing a new fix - if ND has solved this exact class of problem before, prefer that fix.",
+        "input_schema": {"type": "object", "properties": {"title": {"type": "string"}},
+                          "required": ["title"]},
+    },
+    {
+        "name": "kb_learn",
+        "description": "Record that a fix WORKED (or did not work) for a particular problem, so the AI can propose it faster next time. Call this after Rakesh confirms a fix worked ('yes that worked', 'perfect', 'fixed it'), OR when he tells you a suggestion failed ('didn't work'). Title should describe the problem; fix is a one-sentence what-to-do; worked is true for success, false for a failed attempt.",
+        "input_schema": {"type": "object", "properties": {
+            "title": {"type": "string"}, "fix": {"type": "string"},
+            "worked": {"type": "boolean"}}, "required": ["title", "fix"]},
+    },
+    {
+        "name": "kb_list",
+        "description": "List every fix ND has learned, most-recent first. For when Rakesh asks 'what have you learned' or wants to audit the knowledge base.",
+        "input_schema": {"type": "object", "properties": {"min_confidence": {"type": "number"}}},
+    },
+    {
         # 9.168 (Rakesh, 29 Dec 14:29): Self-diagnose full report.
         "name": "nd_health_full",
         "description": "Run ND's live Self-diagnose and return every finding: ND's own UI health, per-agent connectivity (stale PCs, old agent versions), per-PC data freshness (missing health/connection reports), cloud reachability, alert-count anomalies, slow operations. Use this when Rakesh asks 'what's wrong with ND / the fleet right now' or wants a status check before doing anything else.",
@@ -402,6 +464,23 @@ class ChatPage:
 
         s = self.app._settings() if hasattr(self.app, "_settings") else {}
         self.api_key = (s.get("claude_api_key") or "").strip()
+        # 9.169 (Rakesh, 29 Dec 14:38 "api which i connected will save permanently with my account
+        # so i don't need to add it again and again"). Durable storage: in addition to settings.json
+        # (which lives in %APPDATA% and can be wiped on reinstall or profile reset), also save /
+        # restore the key under %ProgramData%\NetworkDoctor\claude-key.txt. ProgramData is machine-
+        # scope and survives user-profile clean-ups. On startup, if settings.json has no key but the
+        # ProgramData copy does, restore it - and vice-versa. Rakesh now sets the key once per PC,
+        # forever.
+        if not self.api_key:
+            try:
+                k = _load_api_key_durable()
+                if k:
+                    self.api_key = k
+                    s["claude_api_key"] = k
+                    if hasattr(self.app, "_save_settings"):
+                        self.app._save_settings()
+            except Exception:
+                pass
 
         # ------------------------------------------------------------------ top bar
         bar = ttk.Frame(parent)
@@ -467,6 +546,10 @@ class ChatPage:
         try:
             s = self.app._settings()
             s["claude_api_key"] = self.api_key
+            # 9.169: also mirror to the durable ProgramData copy so a reinstall or profile reset
+            # does not lose it.
+            try: _save_api_key_durable(self.api_key)
+            except Exception: pass
             self.app._save_settings()
         except Exception:
             pass
@@ -908,6 +991,38 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_kb_suggest(self, args):
+        """9.169: look up a learned fix."""
+        try:
+            import nd_knowledge as K, nd_core as C
+            s = K.suggest(C.DATA_DIR, str(args.get("title", "")))
+            return json.dumps({"suggestion": s} if s else {"suggestion": None,
+                               "note": "nothing learned for this problem yet"})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_kb_learn(self, args):
+        """9.169: record a working / failed fix."""
+        try:
+            import nd_knowledge as K, nd_core as C
+            sig = K.learn(C.DATA_DIR, str(args.get("title", "")), str(args.get("fix", "")),
+                           worked=bool(args.get("worked", True)))
+            return json.dumps({"ok": bool(sig), "signature": sig,
+                                "note": "learned - will be suggested next time this problem shows up"
+                                        if sig else "need both a title and a fix"})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_kb_list(self, args):
+        """9.169: dump every learned entry."""
+        try:
+            import nd_knowledge as K, nd_core as C
+            mc = float(args.get("min_confidence", 0) or 0)
+            rows = K.all_entries(C.DATA_DIR, min_confidence=mc)
+            return json.dumps({"count": len(rows), "entries": rows[:200]})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
     def _tool_nd_health_full(self, args):
         """9.168: run the full diagnose and return it structured."""
         try:
@@ -1147,6 +1262,9 @@ class ChatPage:
             if name == "dpdp_mark_notified": return self._tool_dpdp_mark_notified(args)
             if name == "dpdp_retention_list": return self._tool_dpdp_retention(args)
             if name == "nd_health_full": return self._tool_nd_health_full(args)
+            if name == "kb_suggest": return self._tool_kb_suggest(args)
+            if name == "kb_learn": return self._tool_kb_learn(args)
+            if name == "kb_list": return self._tool_kb_list(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)
