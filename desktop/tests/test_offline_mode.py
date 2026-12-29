@@ -32,8 +32,9 @@ class OnlinePages(unittest.TestCase):
 
     def test_offline_section_set_is_short_and_core(self):
         # offline keeps the menu to a few sections: cameras, computers, scan, live PCs, fixes, setup
+        # 9.168 renamed the merged Fixer/Chat/Assistant menu from "alerts_s" to "ai_s".
         self.assertLessEqual(len(T.OFFLINE_SECTIONS), 6)   # Computers (now incl. Live PCs) reads local agent files, offline-safe
-        for key in ("cameras_s", "computers_s", "devices_s", "alerts_s"):   # alerts_s = merged Fixer AI menu
+        for key in ("cameras_s", "computers_s", "devices_s", "ai_s"):   # ai_s = merged AI menu (Chat + Fixer + Assistant)
             self.assertIn(key, T.OFFLINE_SECTIONS)
 
     def test_offline_sections_all_exist(self):
@@ -48,7 +49,7 @@ class OnlinePages(unittest.TestCase):
             self.assertIn(key, real, key + " is not a real section")
         self.assertEqual(T.SIMPLE_HIDE_SECTIONS, {"nettools_s", "pctools_s", "firewall_s"})
         # core sections a basic user needs are NOT hidden
-        for keep in ("devices_s", "cameras_s", "computers_s", "alerts_s", "internet_s", "setup_s"):
+        for keep in ("devices_s", "cameras_s", "computers_s", "ai_s", "internet_s", "setup_s"):
             self.assertNotIn(keep, T.SIMPLE_HIDE_SECTIONS)
 
 
