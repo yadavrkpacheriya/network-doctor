@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.160"
+VERSION = "9.161"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1009,6 +1009,10 @@ class App(tk.Tk):
         # the admin wants their own PC's agent ALIVE now. Kick off a one-shot self-heal at startup
         # that short-circuits to just the local schtasks /Run (see _heal_own_agent_once).
         threading.Thread(target=self._heal_own_agent_once, daemon=True).start()
+        # 9.160: never fight the user's apps for CPU/disk. Lower our own process priority to
+        # BELOW_NORMAL + background I/O so the admin app is invisible to the scheduler when the
+        # user is doing something else.
+        self._lower_own_priority()
         # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
         # automatically and my whole internet goes down... i don't want to see that again and feel
         # helpless for an hour"): gateway guard. Learns the MikroTik's real MAC once per hour; every
@@ -5638,6 +5642,30 @@ class App(tk.Tk):
             except Exception:
                 try: _t.sleep(10)
                 except Exception: pass
+
+    def _lower_own_priority(self):
+        """9.160 (Rakesh, 29 Dec 10:34 "no app no agent should make the system slow or hang,
+        instead it should make systems faster"). Drop our OWN process to BELOW_NORMAL priority
+        and background I/O mode on startup, so Rakesh's apps always win scheduling against us.
+        This is independent of _pc_is_busy() (which gates background loops) - the OS scheduler
+        itself will now deprioritise every thread of NetworkDoctor.exe whenever the user's apps
+        want the CPU or disk. Zero config change - takes effect immediately."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            BELOW_NORMAL = 0x4000           # BELOW_NORMAL_PRIORITY_CLASS
+            PROCESS_MODE_BACKGROUND_BEGIN = 0x100000
+            k32 = ctypes.windll.kernel32
+            h = k32.GetCurrentProcess()
+            # Lower CPU priority to BELOW_NORMAL
+            k32.SetPriorityClass(h, BELOW_NORMAL)
+            # Also enter background-I/O mode so disk reads/writes yield to foreground apps
+            # (fails if already in background mode - harmless).
+            try: k32.SetPriorityClass(h, PROCESS_MODE_BACKGROUND_BEGIN)
+            except Exception: pass
+        except Exception:
+            pass
 
     def _pc_is_busy(self, cpu_pct=60, mem_pct=85):
         """9.159 (Rakesh, 29 Dec 10:22 "app is stop responding again and again"): cheap gate so

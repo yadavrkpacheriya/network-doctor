@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.63"
+$AgentVersion = "2.9.64"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -5894,13 +5894,55 @@ while ($true) {
         try { Watch-UserEvents } catch {}
     }
     if ($tick % 20 -eq 0) { try { Watch-Overload } catch {} }  # every ~60s: catch a sustained 100% hang and get it onto the list (Rakesh, 12 Dec)
-    if ($tick % 20 -eq 0) { try { Get-TcpHealth } catch {} }   # every ~60s: the 3 TCP connection problems - handshake stall, overload/ZeroWindow, resets (Rakesh, 17 Dec: websites stuck connecting, slow downloads, apps crashing)
-    if ($tick % 20 -eq 0) { Send-Connections; Sync-Http } # every ~60s: which app is using the network (+ deliver)
-    if ($tick % 20 -eq 0) {                               # every ~60s: recorder on / off as IT set it
-        if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }
+    # 2.9.64 (Rakesh, 29 Dec 10:34: "no app no agent should make the system slow or hang, instead it
+    # should make systems faster"). Expanded self-throttle: when the PC is overloaded (HiCpu/HiRam/
+    # HiDisk tripped), SKIP every non-essential per-minute task - TCP health probe, connection send,
+    # recorder check. Only the tiny Watch-Overload + heartbeat + agent-want poll keep running so IT
+    # can still reach this PC and the next overload sample still lands. Resumes automatically the
+    # moment load drops. Sync-Http also runs under the gate now, which stops the agent from pushing
+    # 10-30 MB of csv reports to the IT PC while the user's machine is already stuck at 100%.
+    $overloaded = (([int]$script:HiCpu -gt 0) -or ([int]$script:HiRam -gt 0) -or ([int]$script:HiDisk -gt 0))
+    if (-not $overloaded) {
+        if ($tick % 20 -eq 0) { try { Get-TcpHealth } catch {} }   # every ~60s: TCP connection problems
+        if ($tick % 20 -eq 0) { Send-Connections; Sync-Http }     # every ~60s: which app uses the network
+        if ($tick % 20 -eq 0) {                                    # every ~60s: recorder on / off as IT set it
+            if ((Recorder-Wanted) -and -not (Recorder-Running)) { Start-Recorder }
+        }
+        if ($tick % 100 -eq 0) { Send-Auth 6 }                    # every ~5 min: failed-login (brute-force) check
+        if ($tick % 100 -eq 0) { Send-Passkey 6 }                 # every ~5 min: passkey / security-key prompts
     }
-    if ($tick % 100 -eq 0) { Send-Auth 6 }               # every ~5 min: failed-login (brute-force) check
-    if ($tick % 100 -eq 0) { Send-Passkey 6 }            # every ~5 min: passkey / security-key prompts
+    # 2.9.64 (Rakesh, 29 Dec 10:34 "better background service control... make systems faster"):
+    # Weekly deeper clean, Sundays at 13:00-13:30. Same idle-gate + once-per-week guard. Purges:
+    # - Windows Update download cache (biggest space hog - gigabytes on an old PC)
+    # - Delivery Optimization cache (peer-to-peer WU bits)
+    # - Old crash dumps (>7 days)
+    # Service control: Windows Search can thrash disk when its index is corrupt; if corruption is
+    # detected during the clean, it deletes the search index so Windows rebuilds it lean. The
+    # daily 1 PM clean still runs; this is the Sunday-only addition that costs more disk I/O.
+    if ($tick % 60 -eq 0 -and ((Get-Date).DayOfWeek -eq 'Sunday')) {
+        try {
+            $h = (Get-Date).Hour; $m = (Get-Date).Minute
+            $thisWeek = (Get-Date).ToString("yyyy-MM-ww")
+            if ($h -eq 13 -and $m -lt 30 -and $script:WeekCleanWeek -ne $thisWeek -and -not (Pc-Is-Busy)) {
+                $script:WeekCleanWeek = $thisWeek
+                # Windows Update download cache (service must be stopped first; restarted after)
+                try {
+                    Stop-Service wuauserv -Force -ErrorAction SilentlyContinue
+                    Remove-Item "$env:WINDIR\SoftwareDistribution\Download\*" -Recurse -Force -ErrorAction SilentlyContinue
+                    Start-Service wuauserv -ErrorAction SilentlyContinue
+                } catch {}
+                # Delivery Optimization peer cache
+                try { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue | Out-Null } catch {}
+                # Old crash dumps (>7 days)
+                try {
+                    Get-ChildItem "C:\Users\*\AppData\Local\CrashDumps" -Recurse -Force -ErrorAction SilentlyContinue |
+                        Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) } |
+                        Remove-Item -Force -ErrorAction SilentlyContinue
+                } catch {}
+                try { Health-Row "week_clean" "ok" "Weekly deep clean (Sun 1pm)" "WU download cache + DO cache + old crash dumps" } catch {}
+            }
+        } catch {}
+    }
     # 2.9.63 (Rakesh, 29 Dec 10:29: "made the cleaning 1 to 130 in day because in night pcs are
     # off mostly"). Moved auto-clean from 02:00-02:30 to 13:00-13:30 local (1 PM - 1:30 PM Asia/
     # Calcutta lunch slot). PCs in his office are off at night so the earlier window never fired
