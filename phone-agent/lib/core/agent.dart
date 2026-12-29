@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.19.0';
+const agentVersion = '1.20.0';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -564,8 +564,20 @@ class Agent {
       try {
         switch (cmd) {
           case 'shoot':
-            if (await PhoneData.captureOn()) await _shootNow();
-            else { result = 'failed'; reason = 'Screen check not enabled on this phone (grant it from Controls → Screen check).'; }
+            if (await PhoneData.captureOn()) {
+              await _shootNow();
+            } else {
+              // 1.20.0: differentiate "never granted" from "granted earlier, but OS killed the
+              // service and token is gone" - the second one needs a re-grant from the phone,
+              // NOT an auto-prompt that pops up while the kid is using the phone.
+              result = 'failed';
+              final sp = await SharedPreferences.getInstance();
+              final everGranted = (sp.getInt('last_capture_prompt_ms') ?? 0) > 0;
+              reason = everGranted
+                  ? 'Screen check session was dropped by the phone OS. Open the agent on the phone '
+                    'and tap "Enable screen check" to re-grant (one-time), then shoot again.'
+                  : 'Screen check not enabled on this phone (grant it from Controls → Screen check).';
+            }
             break;
           case 'locate':
             final f = await currentFix();
@@ -634,10 +646,31 @@ class Agent {
           // ON. Android's MediaProjection consent prompt only shows if the agent explicitly asks
           // for it - toggling the policy flag just enables it. This cmd pokes the prompt NOW so
           // the user just taps Allow once, and screenshots start on the next shoot tick.
+          //
+          // 1.20.0 (Rakesh, 29 Dec 11:50 "screen capture is not properly working its asking
+          // permission before every screen capture which is making app works worse and my kids
+          // cancel the request every time"). Hard cooldown on the consent prompt: never show
+          // Android's "Start recording?" dialog more than once every 6 hours per device. On
+          // aggressive OEMs (Realme/Oppo) and even Pixel, the OS kills ScreenCaptureService
+          // between shots and MediaProjection tokens are one-time-use on Android 14+, so each
+          // admin "shoot" request was bouncing back and re-prompting the kid. Now, if the
+          // cooldown is in effect, we skip the prompt and report "consent cooldown" to the admin.
+          // The admin then sees "re-grant needed" with a separate explicit button.
           case 'enable_screenshots':
-            try { await PhoneData.showMessage('Tap ALLOW on the next prompt to enable screen check. '
-                'This is a one-time Android permission.'); } catch (_) {}
-            try { await PhoneData.captureConsent(); } catch (_) {}
+            final sp = await SharedPreferences.getInstance();
+            final last = sp.getInt('last_capture_prompt_ms') ?? 0;
+            final now = DateTime.now().millisecondsSinceEpoch;
+            const cooldownMs = 6 * 60 * 60 * 1000;    // 6 hours
+            if (now - last < cooldownMs) {
+              result = 'failed';
+              reason = 'Consent prompt is on cooldown - last shown ${((now - last) / 60000).round()} min ago. '
+                  'Open the agent on the phone and tap "Enable screen check" to re-grant.';
+            } else {
+              await sp.setInt('last_capture_prompt_ms', now);
+              try { await PhoneData.showMessage('Tap ALLOW on the next prompt to enable screen check. '
+                  'This is a one-time Android permission.'); } catch (_) {}
+              try { await PhoneData.captureConsent(); } catch (_) {}
+            }
             unawaited(_report());
             break;
           // Force an immediate fresh pull of app usage + call log + policy so the admin sees

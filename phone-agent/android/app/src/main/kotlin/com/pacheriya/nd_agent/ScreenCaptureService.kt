@@ -136,8 +136,29 @@ class ScreenCaptureService : Service() {
             ensureMirror(applicationContext)
             ready = true
         } catch (e: Exception) { ready = false; stopSelf() }
-        // START_STICKY so Android relaunches us if killed (we also run under mediaProjection FGS type).
-        return START_STICKY
+        // 1.20.0 (Rakesh, 29 Dec 11:50 "screen capture asking permission before every screen
+        // capture"): START_REDELIVER_INTENT re-delivers the SAME intent (with the consent data
+        // Extras) to onStartCommand after Android kills + relaunches us, so the service comes
+        // back WITHOUT re-prompting the user. START_STICKY would restart us with a null intent,
+        // which is exactly what was forcing the dialog to reopen. On Android 14+ the re-delivered
+        // token can still be invalidated by the OS (one-time use rule) - the dialog then comes
+        // back on the next shoot, now gated by the 6-hour cooldown in Dart.
+        return START_REDELIVER_INTENT
+    }
+
+    /** 1.20.0: when the user swipes the app away from recents, Android normally kills the
+     *  service immediately. Don't - the user didn't ask to stop screen check, they just
+     *  cleared the task. Restart ourselves via alarm so the projection continues. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try {
+            val restart = Intent(applicationContext, ScreenCaptureService::class.java)
+            val pi = android.app.PendingIntent.getForegroundService(
+                applicationContext, 7703, restart,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            val am = applicationContext.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 1000, pi)
+        } catch (_: Exception) {}
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
