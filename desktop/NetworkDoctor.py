@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.166"
+VERSION = "9.167"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -16414,6 +16414,9 @@ class App(tk.Tk):
                      "Close anyway?\n\n(No = keep it running minimised)"):
             self.iconify()
             return
+        # 9.167: flush any coalesced setting write BEFORE exiting so no change is lost on close.
+        try: self._save_settings_flush()
+        except Exception: pass
         self._close()
 
     # ---------------------------------------------------------------- critical-device watch
@@ -18947,6 +18950,32 @@ class App(tk.Tk):
         return self._set
 
     def _save_settings(self):
+        """9.167 (Rakesh, 29 Dec 14:22 "need more improvement in both app and agent"): coalesced
+        save. _save_settings is called 89 times across the codebase - from hot paths every tick,
+        from click handlers, from auto-loops. Each call wrote JSON + fsync to disk. Now we
+        COALESCE: if another save fires within 400 ms, only the final one actually writes. The
+        atomic-replace guarantee is unchanged; a repeated-write burst just produces one disk write
+        instead of N. Immediate writes (shutdown, migrations) can still call _save_settings_now()."""
+        import time as _tt
+        self._save_dirty = True
+        now = _tt.monotonic()
+        if getattr(self, "_save_pending_until", 0) > now:
+            return      # a timer is already scheduled - just mark dirty and return
+        self._save_pending_until = now + 0.4
+        try:
+            self.after(400, self._save_settings_flush)
+        except Exception:
+            # No Tk mainloop (startup, headless test) - write through immediately.
+            self._save_settings_now()
+
+    def _save_settings_flush(self):
+        if not getattr(self, "_save_dirty", False):
+            return
+        self._save_dirty = False
+        self._save_pending_until = 0
+        self._save_settings_now()
+
+    def _save_settings_now(self):
         # Atomic write: dump to a temp file, fsync, keep the last good file as .bak, then os.replace() it in.
         # os.replace is atomic on Windows and POSIX, so a reader (or a colliding writer) can never see a
         # half-written settings.json - the file class of "settings wiped itself overnight" bug is gone.

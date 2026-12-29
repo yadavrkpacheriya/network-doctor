@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.66"
+$AgentVersion = "2.9.67"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -4225,31 +4225,50 @@ function Invoke-AutoCare {
 
 # ---------- PC details + resources (JSON that Network Doctor reads straight into its inventory) ----------
 function Send-Details {
-    $cs   = Get-CimInstance Win32_ComputerSystem
-    $osi  = Get-CimInstance Win32_OperatingSystem
-    $bios = Get-CimInstance Win32_BIOS
-    $cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
-    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
-    # Extra inventory fields for the asset sheet (Rakesh, 15 Dec: wants the full Device Details per PC in Excel):
-    # Windows edition/version/build/product-id/installed-on from the registry, graphics card + system type + a
-    # Pen & Touch line, so Network Doctor's export matches the hand-made USER LIST sheet. All best-effort.
-    $cv = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
-    $winVer = ""; $winBuild = ""; $productId = ""; $installedOn = ""
-    try {
-        $r = Get-ItemProperty -Path $cv -ErrorAction SilentlyContinue
-        $winVer   = [string]($r.DisplayVersion); if (-not $winVer) { $winVer = [string]$r.ReleaseId }
-        $winBuild = (("{0}.{1}" -f [string]$r.CurrentBuildNumber, [string]$r.UBR)).Trim('.')
-        $productId = [string]$r.ProductId
-        if ($r.InstallDate) { $installedOn = ([DateTimeOffset]::FromUnixTimeSeconds([int64]$r.InstallDate)).LocalDateTime.ToString("yyyy-MM-dd") }
-    } catch {}
-    $gpu = ""
-    try { $gpu = ((Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", ") } catch {}
-    $sysType = [string]$cs.SystemType      # e.g. "x64-based PC"
-    $penTouch = ""
-    try {
-        $dt = (Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)touch screen|touchscreen|pen|digitizer|HID-compliant touch' } | Select-Object -First 1)
-        $penTouch = if ($dt) { "Pen and/or touch input available" } else { "No pen or touch input" }
-    } catch {}
+    # 2.9.67 (Rakesh, 29 Dec 14:22 "need more improvement in both app and agent"). Hardware,
+    # BIOS, CPU, OS version, GPU, Pen&Touch and installed-on date barely change - but the old
+    # code re-queried all of them every minute via WMI/CIM. WMI is one of the slowest Windows
+    # subsystems and can hang for 30-60 s when the service is degraded, stalling the whole agent
+    # tick. Cache these fields for 1 hour in a script-scope struct; only the lightweight
+    # per-tick fields (adapter state, IP, disk free space) are re-fetched every minute.
+    if (-not $script:_hwCacheAt -or ((Get-Date) - $script:_hwCacheAt).TotalSeconds -gt 3600) {
+        $script:_hwCache = $null
+        try {
+            $_cs   = Get-CimInstance Win32_ComputerSystem        -ErrorAction SilentlyContinue
+            $_osi  = Get-CimInstance Win32_OperatingSystem       -ErrorAction SilentlyContinue
+            $_bios = Get-CimInstance Win32_BIOS                  -ErrorAction SilentlyContinue
+            $_cpu  = Get-CimInstance Win32_Processor             -ErrorAction SilentlyContinue | Select-Object -First 1
+            $_winVer = ""; $_winBuild = ""; $_productId = ""; $_installedOn = ""
+            try {
+                $r = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
+                $_winVer   = [string]($r.DisplayVersion); if (-not $_winVer) { $_winVer = [string]$r.ReleaseId }
+                $_winBuild = (("{0}.{1}" -f [string]$r.CurrentBuildNumber, [string]$r.UBR)).Trim('.')
+                $_productId = [string]$r.ProductId
+                if ($r.InstallDate) { $_installedOn = ([DateTimeOffset]::FromUnixTimeSeconds([int64]$r.InstallDate)).LocalDateTime.ToString("yyyy-MM-dd") }
+            } catch {}
+            $_gpu = ""
+            try { $_gpu = ((Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ", ") } catch {}
+            $_penTouch = ""
+            try {
+                $dt = (Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)touch screen|touchscreen|pen|digitizer|HID-compliant touch' } | Select-Object -First 1)
+                $_penTouch = if ($dt) { "Pen and/or touch input available" } else { "No pen or touch input" }
+            } catch {}
+            $script:_hwCache = @{
+                cs = $_cs; osi = $_osi; bios = $_bios; cpu = $_cpu;
+                winVer = $_winVer; winBuild = $_winBuild; productId = $_productId;
+                installedOn = $_installedOn; gpu = $_gpu; penTouch = $_penTouch;
+                sysType = [string]$_cs.SystemType
+            }
+            $script:_hwCacheAt = Get-Date
+        } catch {}
+    }
+    if (-not $script:_hwCache) { return }     # WMI unreachable - nothing to send this tick
+    $cs = $script:_hwCache.cs; $osi = $script:_hwCache.osi; $bios = $script:_hwCache.bios; $cpu = $script:_hwCache.cpu
+    $winVer = $script:_hwCache.winVer; $winBuild = $script:_hwCache.winBuild
+    $productId = $script:_hwCache.productId; $installedOn = $script:_hwCache.installedOn
+    $gpu = $script:_hwCache.gpu; $penTouch = $script:_hwCache.penTouch; $sysType = $script:_hwCache.sysType
+    # Disk free is the only hardware query that changes meaningfully in an hour.
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" -ErrorAction SilentlyContinue
     $ads = foreach ($a in @(Get-NetAdapter -Physical)) {
         [pscustomobject]@{ name = $a.Name; desc = $a.InterfaceDescription; mac = $a.MacAddress;
             permanent = $a.PermanentAddress; status = [string]$a.Status;
