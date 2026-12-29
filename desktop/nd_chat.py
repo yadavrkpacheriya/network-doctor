@@ -240,6 +240,16 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.158 (Rakesh, 29 Dec 10:17 "need reset button for these everything or specific things").
+        "name": "reset_category",
+        "description": "Granular ND reset - undo one specific slice OR everything. Valid category: 'all' | 'leases' (IP-MAC bindings) | 'site_blocks' | 'device_blocks' | 'bandwidth_limits' | 'dns' (the DHCP DNS pin) | 'firewall' | 'queues' | 'arp'. Aliases: 'ip_mac_bindings' -> 'leases', 'websites' -> 'site_blocks', 'throttles' -> 'bandwidth_limits', 'devices' -> 'device_blocks'. Only ND-tagged items are touched - hand-made rules are never removed. Not safe-mode-gated - this is an explicit user action. Use for 'reset blocked sites', 'remove all bandwidth limits', 'clear every IP-MAC bind', 'reset dns pin'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"category": {"type": "string"}},
+            "required": ["category"],
+        },
+    },
+    {
         "name": "router_reset_nd_changes",
         "description": "Remove every ND-tagged item on the MikroTik and revert the DHCP DNS pin to router default. Items set by hand on the router are NEVER touched; the duplicate-lease / managed-switch issues are reported by router_changes_preview but NOT auto-removed (they need per-item decisions). Dangerous - ALWAYS call router_changes_preview first, state the totals to Rakesh, and ask for confirmation unless he explicitly said 'reset router now' / 'remove everything nd did'.",
         "input_schema": {"type": "object", "properties": {}},
@@ -846,6 +856,18 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_reset_category(self, args):
+        import nd_router_reset as RR
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"ok": False, "error": f"router login failed: {err}"})
+        try:
+            res = RR.reset_category(rt, str(args.get("category", "")).strip())
+        finally:
+            try: rt.close()
+            except Exception: pass
+        return json.dumps(res)
+
     def _tool_router_reset_nd_changes(self, args):
         import nd_router_reset as RR
         rt, err = self._router_connect()
@@ -963,11 +985,19 @@ class ChatPage:
             return json.dumps({"error": str(e)})
 
     def _tool_app_diagnose(self, args):
-        """Runs the self-diagnosis analyzer and returns findings as JSON. The AI reads these and
-        picks ONE action to tell the user, no more generic troubleshooting lectures."""
+        """Runs the self-diagnosis analyzer and returns findings as JSON. 9.158: prefers the
+        24x7 background loop's cached findings (fresh within 15 min) to save a redundant pass;
+        falls back to an on-demand analyze if the loop hasn't run yet or the cache is stale."""
         try:
-            import nd_diag, json as _json
-            return _json.dumps({"findings": nd_diag.analyze(self.app)})
+            import nd_diag, json as _json, time as _t
+            from datetime import datetime as _dt
+            cached = getattr(self.app, "_diag_cached", None)
+            cached_at = getattr(self.app, "_diag_cached_at", "")
+            if cached is not None:
+                return _json.dumps({"findings": cached, "cached_at": cached_at,
+                                     "note": "from 24x7 background diagnose loop"})
+            return _json.dumps({"findings": nd_diag.analyze(self.app),
+                                 "note": "fresh on-demand analysis"})
         except Exception as e:
             return f'{{"error":"app_diagnose: {e}"}}'
 
@@ -1014,6 +1044,7 @@ class ChatPage:
             if name == "revive_stale_pc": return self._tool_revive_stale_pc(args)
             if name == "router_changes_preview": return self._tool_router_changes_preview(args)
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
+            if name == "reset_category": return self._tool_reset_category(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)

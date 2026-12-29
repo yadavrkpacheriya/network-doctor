@@ -228,6 +228,136 @@ def wipe_all_reservations(router):
     return out
 
 
+def reset_category(router, category):
+    """9.158 (Rakesh, 29 Dec 10:17 "need reset button for these everything or specific things").
+    Granular reset. category maps to one slice of ND state on the MikroTik:
+
+        'all'                 -> everything ND-tagged: leases, firewalls, queues, ARP, DNS pins,
+                                 plus site + device blocks + bandwidth limits.
+        'leases'              -> ND-added DHCP reservations only
+        'site_blocks'         -> every ND site-block (filter rule + its address-list entry)
+        'device_blocks'       -> every ND MAC blacklist
+        'bandwidth_limits'    -> every ND /queue/simple ND: bwlimit
+        'ip_mac_bindings'     -> every ND DHCP reservation (same as 'leases'; alias)
+        'dns'                 -> only the DHCP DNS pin, reverted to router default
+        'firewall'            -> every ND firewall rule (filter + mangle + address-list)
+        'queues'              -> every ND queue
+        'arp'                 -> every ND static ARP
+
+    Returns {'ok', 'category', 'removed': {kind: N}, 'errors': []}. Hand-made items are never
+    touched. Not safe-mode-gated - this is an explicit user request."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    cat = (category or "").strip().lower()
+    aliases = {"ip_mac_bindings": "leases", "ip-mac": "leases", "bindings": "leases",
+                "dhcp_dns": "dns", "dns_pin": "dns",
+                "sites": "site_blocks", "websites": "site_blocks",
+                "devices": "device_blocks", "mac_blocks": "device_blocks",
+                "bwlimit": "bandwidth_limits", "throttles": "bandwidth_limits",
+                "queue": "queues", "queues_all": "queues"}
+    cat = aliases.get(cat, cat)
+    removed = {}
+    errors = []
+    def _rm_many(path, ids, bucket):
+        for i in ids:
+            if not i: continue
+            try:
+                router.cmd(path + "/remove", _id=i)
+                removed[bucket] = removed.get(bucket, 0) + 1
+            except Exception as e:
+                errors.append(f"{bucket}:{i}: {e}")
+
+    if cat in ("all", "site_blocks"):
+        # site-block filter rules + their address-list entries
+        try:
+            for r in router.cmd("/ip/firewall/filter/print"):
+                if (r.get("comment") or "").startswith("ND: site-block"):
+                    _rm_many("/ip/firewall/filter", [r.get(".id")], "site_block_rules")
+            for a in router.cmd("/ip/firewall/address-list/print"):
+                if (a.get("comment") or "").startswith("ND: site-block") \
+                   or str(a.get("list") or "").startswith("ND-blk-"):
+                    _rm_many("/ip/firewall/address-list", [a.get(".id")], "site_block_lists")
+        except Exception as e:
+            errors.append(f"site_blocks: {e}")
+
+    if cat in ("all", "device_blocks"):
+        try:
+            for r in router.cmd("/ip/firewall/filter/print"):
+                if (r.get("comment") or "").startswith("ND: dev-block"):
+                    _rm_many("/ip/firewall/filter", [r.get(".id")], "device_blocks")
+        except Exception as e:
+            errors.append(f"device_blocks: {e}")
+
+    if cat in ("all", "bandwidth_limits"):
+        try:
+            for q in router.cmd("/queue/simple/print"):
+                if (q.get("comment") or "").startswith("ND: bwlimit"):
+                    _rm_many("/queue/simple", [q.get(".id")], "bandwidth_limits")
+        except Exception as e:
+            errors.append(f"bandwidth_limits: {e}")
+
+    if cat in ("all", "leases"):
+        try:
+            for l in router.cmd("/ip/dhcp-server/lease/print"):
+                if _is_nd(l.get("comment")):
+                    _rm_many("/ip/dhcp-server/lease", [l.get(".id")], "leases")
+        except Exception as e:
+            errors.append(f"leases: {e}")
+
+    if cat in ("all", "arp"):
+        try:
+            for a in router.cmd("/ip/arp/print"):
+                if _is_nd(a.get("comment")):
+                    _rm_many("/ip/arp", [a.get(".id")], "arp")
+        except Exception as e:
+            errors.append(f"arp: {e}")
+
+    if cat in ("all", "firewall"):
+        # ND firewall + mangle + addr-list NOT already handled above (site/dev blocks)
+        try:
+            for r in router.cmd("/ip/firewall/filter/print"):
+                c = r.get("comment") or ""
+                if _is_nd(c) and not c.startswith("ND: site-block") and not c.startswith("ND: dev-block"):
+                    _rm_many("/ip/firewall/filter", [r.get(".id")], "firewall_filter")
+            for r in router.cmd("/ip/firewall/mangle/print"):
+                if _is_nd(r.get("comment")):
+                    _rm_many("/ip/firewall/mangle", [r.get(".id")], "firewall_mangle")
+            for a in router.cmd("/ip/firewall/address-list/print"):
+                c = a.get("comment") or ""
+                if _is_nd(c) and not c.startswith("ND: site-block") \
+                   and not str(a.get("list") or "").startswith("ND-blk-"):
+                    _rm_many("/ip/firewall/address-list", [a.get(".id")], "firewall_addrlist")
+        except Exception as e:
+            errors.append(f"firewall: {e}")
+
+    if cat in ("all", "queues"):
+        # ND queues NOT already handled by bandwidth_limits
+        try:
+            for q in router.cmd("/queue/simple/print"):
+                c = q.get("comment") or ""
+                if _is_nd(c) and not c.startswith("ND: bwlimit"):
+                    _rm_many("/queue/simple", [q.get(".id")], "queues")
+        except Exception as e:
+            errors.append(f"queues: {e}")
+
+    if cat in ("all", "dns"):
+        try:
+            for n in router.cmd("/ip/dhcp-server/network/print"):
+                dns = (n.get("dns-server") or "").strip()
+                if not dns: continue
+                first = dns.split(",")[0].strip()
+                if first.startswith(("192.168.", "10.", "172.")):
+                    try:
+                        router.cmd("/ip/dhcp-server/network/set", _id=n.get(".id"), dns_server="")
+                        removed["dns"] = removed.get("dns", 0) + 1
+                    except Exception as e:
+                        errors.append(f"dns:{n.get('.id')}: {e}")
+        except Exception as e:
+            errors.append(f"dns: {e}")
+
+    return {"ok": True, "category": cat, "removed": removed, "errors": errors}
+
+
 def apply(router, kinds=("leases", "filter", "mangle", "addr_list", "queues", "arp", "dhcp_dns"),
           include_issue_fixes=False):
     """Remove every ND-added item in the named categories. Returns

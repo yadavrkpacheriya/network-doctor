@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.157"
+VERSION = "9.158"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1030,6 +1030,13 @@ class App(tk.Tk):
         # lease-dedup loop runs every 5 min: removes duplicate ND-tagged leases per MAC, keeping
         # the newest. Prevents the Mukesh double-bind from ever coming back.
         threading.Thread(target=self._lease_dedup_loop, daemon=True).start()
+        # 9.158 (Rakesh, 29 Dec 10:17 "ai should be able to do that and diagnose also working 24X7
+        # so that ai can check everything in the app and network is working without any issue").
+        # Background self-diagnose loop: every 15 min run nd_diag.analyze(self) and cache the
+        # findings; on any new critical/warn finding, raise an admin alert. Chat tool app_diagnose
+        # already returns the latest nd_diag output on demand. No LLM tokens burned - this is the
+        # existing rules-based diagnostic engine running on a schedule.
+        threading.Thread(target=self._diag_auto_loop, daemon=True).start()
         # 9.152 (Rakesh, 28 Dec 17:31 "do it"). Background agent-audit + auto-fix loop: on startup
         # (after 2 min) and then every 30 min, run the audit and queue the right fix per non-OK PC
         # without waiting for Rakesh to click. Logs each pass into watchdog_log so there's an audit
@@ -5631,6 +5638,62 @@ class App(tk.Tk):
             except Exception:
                 try: _t.sleep(10)
                 except Exception: pass
+
+    def _diag_auto_loop(self):
+        """9.158: 24x7 self-diagnose. Runs nd_diag.analyze(self) every 15 min; on any NEW
+        critical finding, raises an admin alert and logs the summary to watchdog_log. Cached
+        findings exposed to Chat (AI) via the existing app_diagnose tool. No LLM tokens used -
+        this is the rules-based diagnostic engine Rakesh asked be always-on."""
+        import time as _tt
+        from datetime import datetime as _dt
+        _tt.sleep(180)   # 3 min after startup - let first scan + reports populate
+        self.watchdog_log = getattr(self, "watchdog_log", [])
+        self._diag_last_fingerprints = set()
+        def logrow(what, detail=""):
+            self.watchdog_log.insert(0, {"at": _dt.now().strftime("%H:%M:%S"),
+                                          "pc": "AIDiagnose", "result": what, "detail": detail})
+            self.watchdog_log = self.watchdog_log[:200]
+        while True:
+            try:
+                import nd_diag
+                findings = nd_diag.analyze(self) or []
+                self._diag_cached = findings
+                self._diag_cached_at = _dt.now().strftime("%H:%M:%S")
+                # dedup across cycles by (severity, title) so a persistent problem alerts once,
+                # not every 15 min.
+                new_crit = []
+                for f in findings:
+                    sev = str(f.get("severity") or f.get("sev") or "").lower()
+                    title = str(f.get("title") or "")
+                    if sev not in ("critical", "warn", "warning"): continue
+                    fp = f"{sev}:{title}"
+                    if fp in self._diag_last_fingerprints: continue
+                    self._diag_last_fingerprints.add(fp)
+                    new_crit.append(f)
+                # cap memory
+                if len(self._diag_last_fingerprints) > 500:
+                    self._diag_last_fingerprints = set(list(self._diag_last_fingerprints)[-300:])
+                if new_crit:
+                    for f in new_crit:
+                        try:
+                            self._record_alert_plain(
+                                "critical" if str(f.get("severity") or "").lower() == "critical" else "warning",
+                                f.get("title", "Self-diagnose finding"),
+                                "AIDiagnose", kind="ai_diagnose",
+                                detail=str(f.get("why", "")) + " | fix: " + str(f.get("fix", "")))
+                        except Exception:
+                            pass
+                    logrow("new-findings", f"{len(new_crit)} new critical/warn")
+                else:
+                    sev_counts = {}
+                    for f in findings:
+                        s = str(f.get("severity") or f.get("sev") or "info").lower()
+                        sev_counts[s] = sev_counts.get(s, 0) + 1
+                    logrow("clean-pass", "; ".join(f"{k}:{v}" for k, v in sev_counts.items()) or "no findings")
+            except Exception as e:
+                logrow("err", f"{type(e).__name__}: {e}")
+            try: _tt.sleep(900)   # 15 min
+            except Exception: break
 
     def _agent_audit_auto_loop(self):
         """9.152: run the agent audit + apply_fixes in the background. First pass 2 min after
