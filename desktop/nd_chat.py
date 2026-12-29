@@ -240,6 +240,12 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.168 (Rakesh, 29 Dec 14:29): Self-diagnose full report.
+        "name": "nd_health_full",
+        "description": "Run ND's live Self-diagnose and return every finding: ND's own UI health, per-agent connectivity (stale PCs, old agent versions), per-PC data freshness (missing health/connection reports), cloud reachability, alert-count anomalies, slow operations. Use this when Rakesh asks 'what's wrong with ND / the fleet right now' or wants a status check before doing anything else.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.166 (Rakesh, 29 Dec 12:57 "how we can do that through network doctor"): DPDP compliance.
         "name": "dpdp_dashboard",
         "description": "Return the full DPDP compliance snapshot: fleet safeguards score (DPDP §8(5)), personal-data discovery results (where PAN/Aadhaar/mobile patterns were found on PCs), active 72-hour breach-notification timers (§8(6)), and retention-policy flagged files (§8(7)). Use when Rakesh asks about DPDP, data protection readiness, or compliance status.",
@@ -480,6 +486,15 @@ class ChatPage:
         self.txt.configure(state="disabled")
 
     # ------------------------------------------------------------------ send message
+    def ask_now(self, text: str):
+        """9.168: let other tabs (Self-diagnose) inject a prompt and fire it. Safe no-op if
+        the chat UI isn't ready or an API call is already in flight."""
+        try:
+            self.var_in.set(text)
+            self._send()
+        except Exception:
+            pass
+
     def _send(self):
         if self._sending:
             return
@@ -893,6 +908,16 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_nd_health_full(self, args):
+        """9.168: run the full diagnose and return it structured."""
+        try:
+            import nd_diag as _D
+            findings = _D.full_diagnose(self.app) if hasattr(_D, "full_diagnose") else _D.analyze(self.app)
+            return json.dumps({"findings": findings or [], "count": len(findings or []),
+                                "note": "View the live version in AI → Self-diagnose (live)."})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
     def _tool_admin_app_restart(self, args):
         """9.162: kill + relaunch NetworkDoctor.exe via the Autostart scheduled task."""
         import subprocess, os as _os, sys as _sys, threading as _th
@@ -1121,6 +1146,7 @@ class ChatPage:
             if name == "dpdp_open_breach": return self._tool_dpdp_open_breach(args)
             if name == "dpdp_mark_notified": return self._tool_dpdp_mark_notified(args)
             if name == "dpdp_retention_list": return self._tool_dpdp_retention(args)
+            if name == "nd_health_full": return self._tool_nd_health_full(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)

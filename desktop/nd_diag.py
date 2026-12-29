@@ -211,6 +211,115 @@ def analyze(app) -> list[dict]:
     return out
 
 
+# 9.168 (Rakesh, 29 Dec 14:29). full_diagnose = analyze() + four new checks the Self-diagnose
+# tab needs: per-agent connectivity, missing-data detection, ND's own UI responsiveness, and
+# the Fix My PC status file lagging. Returns the merged list with an 'area' key for grouping.
+def full_diagnose(app) -> list[dict]:
+    """Analyse + new checks for the Self-diagnose tab (9.168)."""
+    import os, time
+    out = []
+    # Pull analyze()'s existing checks and tag their area.
+    for f in (analyze(app) or []):
+        f.setdefault("area", "App")
+        out.append(f)
+
+    # --- A. Per-agent connectivity + missing data ---
+    try:
+        import nd_endpoint as EP
+        endpoint = (app._settings().get("endpoint_dir") or "") if hasattr(app, "_settings") else ""
+        folder = EP.reports_dir(endpoint) if endpoint else None
+        if folder and os.path.isdir(folder):
+            rows = EP.live_pcs(folder) or []
+            now = time.time()
+            stale_pcs = []
+            missing_health = []
+            missing_conn = []
+            old_agent = []
+            for r in rows:
+                pc = r.get("pc") or r.get("name") or "?"
+                if r.get("stale") or (r.get("age_s") and int(r.get("age_s") or 0) > 3600):
+                    stale_pcs.append(pc)
+                if r.get("agent_old"):
+                    old_agent.append(pc)
+                # data-type freshness: look in the folder for the per-PC CSVs
+                try:
+                    import glob as _gl
+                    for pattern, label, bucket in (
+                        ("health-%s-*.csv" % pc, "health", missing_health),
+                        ("conn-%s-*.csv"   % pc, "connections", missing_conn),
+                    ):
+                        matches = _gl.glob(os.path.join(folder, pattern))
+                        newest = max((os.path.getmtime(m) for m in matches), default=0)
+                        if newest == 0 or (now - newest) > 24 * 3600:
+                            bucket.append(pc)
+                except Exception:
+                    pass
+            if stale_pcs:
+                out.append({"severity": "warn", "area": "Agents",
+                             "title": f"{len(stale_pcs)} agent(s) stale (>1h quiet)",
+                             "why": "No heartbeat received: " + ", ".join(stale_pcs[:6]) +
+                                    ("..." if len(stale_pcs) > 6 else ""),
+                             "fix": "Chat: 'push agent update' or Computers → right-click → Update agent."})
+            if old_agent:
+                out.append({"severity": "warn", "area": "Agents",
+                             "title": f"{len(old_agent)} PC(s) on an old agent version",
+                             "why": "Running an older agent than the admin publishes: " +
+                                    ", ".join(old_agent[:6]) + ("..." if len(old_agent) > 6 else ""),
+                             "fix": "Chat: 'push agent update' - force all PCs to pull the latest."})
+            if missing_health:
+                out.append({"severity": "warn", "area": "Data",
+                             "title": f"{len(missing_health)} PC(s) with no health data in 24h",
+                             "why": "health-*.csv not written in 24h for: " + ", ".join(missing_health[:6]) +
+                                    ("..." if len(missing_health) > 6 else ""),
+                             "fix": "Agent may be running but not reporting - Chat: 'self-heal' those PCs, "
+                                    "or restart the NetworkDoctor task via schtasks."})
+            if missing_conn:
+                out.append({"severity": "info", "area": "Data",
+                             "title": f"{len(missing_conn)} PC(s) with no connection data in 24h",
+                             "why": "conn-*.csv missing for: " + ", ".join(missing_conn[:6]) +
+                                    ("..." if len(missing_conn) > 6 else ""),
+                             "fix": "LeakWatch may be disabled on those PCs - check PC Care → "
+                                    "Monitoring is On."})
+    except Exception:
+        pass
+
+    # --- B. ND's own UI responsiveness ---
+    try:
+        stalls = [r for r in (getattr(app, "watchdog_log", []) or [])
+                  if r.get("pc") == "UIWatch" and r.get("result") == "stall"]
+        if stalls:
+            out.append({"severity": "warn", "area": "App",
+                         "title": f"ND UI froze {len(stalls)} time(s) this session",
+                         "why": "The UI-watchdog logged these stalls (>12 s unresponsive). "
+                                "Most recent: " + (stalls[0].get("at", "") or "?"),
+                         "fix": "Chat: 'ui_watchdog_log' for the stack dump that identifies the "
+                                "blocking thread. If repeated, Chat: 'admin_app_restart'."})
+    except Exception:
+        pass
+
+    # --- C. Fix My PC status file lag (per the legacy fix-status.txt pattern) ---
+    try:
+        import tempfile, os as _os
+        pdirs = [r"C:\ProgramData\NetworkDoctor"]
+        for d in pdirs:
+            sf = _os.path.join(d, "fix-status.txt")
+            if _os.path.exists(sf):
+                age = time.time() - _os.path.getmtime(sf)
+                if age < 1800 and age > 600:    # file is 10-30 min old = probably stuck
+                    out.append({"severity": "info", "area": "Fix my PC",
+                                 "title": "Fix my PC status file looks stuck",
+                                 "why": f"fix-status.txt last written {int(age)}s ago.",
+                                 "fix": "If a Fix my PC window is open and not progressing, close it; "
+                                        "the repair keeps running. Re-check in 10 min."})
+    except Exception:
+        pass
+
+    # Collapse the default "Nothing's wrong" row if we added any real finding above analyze()
+    if len(out) > 1:
+        out = [f for f in out if f.get("title") != "Nothing's wrong that I can see"]
+    return out
+
+
 def build_report(app) -> str:
     """Markdown diagnostic report Rakesh can paste into any new Claude chat so it has full context
     without re-reading the whole handoff. Keeps it under ~3 KB."""

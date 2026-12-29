@@ -3923,11 +3923,21 @@ class AssistantTab:
 
 SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     ("home", "Home", "#334155", "#e2e8f0", [("home", "Overview")]),
-    # The AI Chat is its own top-level menu so Rakesh can reach it with one click (Rakesh, 24 Dec:
-    # 'add everything to mobile agent' + 'also update the pc app with chat ai so that i can do
-    # eveything through that'). It's the universal interface across phones and PCs.
-    ("chat_s", "Chat (AI)", "#7c3aed", "#ede9fe", [("chat", "Chat with the fleet")]),
-    ("assist_s", "Assistant", "#0e7490", "#cffafe", [("assist", "Fix Assistant")]),
+    # 9.168 (Rakesh, 29 Dec 14:29 "merge all three ai in one which will do all works through a
+    # single window so that app size can be small and lighter"). The three separate AI tops -
+    # Chat (AI), Assistant, Fixer AI - are now ONE top-level "AI" menu carrying every AI/fix
+    # page. Chat is first (the universal interface), followed by the live self-diagnose page,
+    # then the traditional Fixer pages and the simpler Assistant wizard. One click to any of them.
+    ("ai_s", "AI", "#7c3aed", "#ede9fe", [("chat", "Chat with the fleet"),
+                                            ("nd_health", "Self-diagnose (live)"),
+                                            ("alerts", "Alerts & Fix all"),
+                                            ("rca", "Root cause"),
+                                            ("problems", "Problems"),
+                                            ("commands", "Commands"),
+                                            ("pccare", "PC Care (repair & clean-up)"),
+                                            ("checks", "Health checks"),
+                                            ("history", "History & trends"),
+                                            ("assist", "Fix Assistant (wizard)")]),
     # IP scan + the devices it finds + the asset register, in ONE section (Rakesh, 16 Dec: "scan and devices and
     # inventory is showing same data so merge them with all their data available"). The old separate Inventory
     # section is folded in here: All devices is the live list, Inventory is the saved asset register, and the map /
@@ -3941,13 +3951,6 @@ SECTIONS = [  # key, title, colour, light colour, [(page, title), ...]
     # PC's details, its issues and the fix per issue show together). The single "All computers" page is the
     # list + detail view; the old PCs & laptops and PC health sub-pages are folded into it.
     ("computers_s", "Computers", "#0f766e", "#ccfbf1", [("livepcs", "All computers")]),
-    # ONE fixer menu: everything about seeing a problem and fixing it in one place (Rakesh, 10 Dec: merge Alerts,
-    # Root cause, Problems, Commands and PC Care into a single "Fixer AI" menu so he doesn't hop between tabs).
-    # Alerts is first and carries the 'Fix all' button - the one-stop place.
-    ("alerts_s", "Fixer AI", "#c2410c", "#ffedd5", [("alerts", "Alerts & Fix all"), ("rca", "Root cause"),
-                                                    ("problems", "Problems"), ("commands", "Commands"),
-                                                    ("pccare", "PC Care (repair & clean-up)"),
-                                                    ("checks", "Health checks"), ("history", "History & trends")]),
     # DPDP + government IT-compliance, in one simple place (Rakesh, 16 Dec: "a new menu named compliance... where
     # everything related to dpdp or other govt IT compliance updates available in simple and compact view").
     ("compliance_s", "Compliance", "#9333ea", "#f3e8ff", [("compliance", "DPDP & IT compliance")]),
@@ -3983,7 +3986,7 @@ ONLINE_PAGES = {"t_speed", "t_web", "t_dns", "t_remote", "expose", "slow"}
 # other section is hidden to keep it simple; switch back to Online/Auto to see them all again.
 VIEW_CHOICES = ("Table", "List", "Table (all tabs)", "List (all tabs)")
 
-OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "alerts_s", "setup_s"]
+OFFLINE_SECTIONS = ["devices_s", "cameras_s", "computers_s", "ai_s", "setup_s"]
 
 # SIMPLE MODE (the Play Store / Microsoft Store copy): advanced IT tabs that most downloaders never need are hidden
 # so the app is compact and easy to understand (Rakesh, 14 Dec). The PAGES still exist (nothing removed), they're
@@ -4204,9 +4207,9 @@ class SectionNav:
         b = self.sub_btn.get(key)
         if b is not None:
             b.configure(text=f" {text} ")
-        if key == "alerts" and "alerts_s" in self.sec_btn:  # the open-alert count also on the Fixer AI section
+        if key == "alerts" and "ai_s" in self.sec_btn:  # the open-alert count also on the merged AI section
             n = re.search(r"\((\d+)\)", text)
-            self.sec_btn["alerts_s"].configure(text=f"Fixer AI ({n.group(1)})" if n else "Fixer AI")
+            self.sec_btn["ai_s"].configure(text=f"AI ({n.group(1)})" if n else "AI")
 
     def select_section(self, key):
         self.select(self.last.get(key) or self.section(key)[4][0][0])
@@ -4305,7 +4308,7 @@ class SectionNav:
 if core.IS_PRO:
     _PRO_PAGES = {
         "security_s": [("defense", "Auto-defense"), ("vuln", "Security check"), ("expose", "Internet exposure")],
-        "alerts_s": [("capture", "Packet capture")],   # Pro packet capture now lives in the merged Fixer AI menu
+        "ai_s": [("capture", "Packet capture")],   # Pro packet capture lives in the merged AI menu
         "setup_s": [("accounts", "Users & sign-in"), ("audit", "Audit log"),
                     ("telemetry", "Usage & crash reports")],
     }

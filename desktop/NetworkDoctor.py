@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.167"
+VERSION = "9.168"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -986,6 +986,7 @@ class App(tk.Tk):
         self._tab_alerts()
         self._tab_history()
         self._tab_chat()
+        self._tab_nd_health()
         self._tab_setup()
         self.nav.select("home")
         self.after(1500, self.nav.apply_mode)   # hide internet-only menus if Offline / auto-detected offline
@@ -1247,6 +1248,117 @@ class App(tk.Tk):
         f = self.nav.page("chat")
         self._page_header(f, "chat", "Chat (AI)")
         self.chat = nd_chat.ChatPage(self, f)
+
+    def _tab_nd_health(self):
+        """9.168 (Rakesh, 29 Dec 14:29 "diagnos nd regularly in app so that its all real issues
+        can be shown and also all cross connected or agents are connected or stale or data
+        missing like things can be better fetch and solve should be in app by fixer ai").
+
+        Live self-diagnose page that shows ND's own health, every connected agent's state,
+        data freshness per PC, and any detected issues - with a one-click "Ask AI to fix"
+        button that hands the finding to the merged Chat window. Refreshes from the same 24x7
+        _diag_auto_loop that was already running since 9.158; just surfaces its findings as a
+        proper tab instead of only via chat tool."""
+        f = self.nav.page("nd_health")
+        self._page_header(f, "nd_health", "Self-diagnose (live)",
+                          subtitle="What ND itself sees wrong right now - updated every 15 min.")
+        top = ttk.Frame(f, padding=(0, 6))
+        top.pack(fill="x")
+        self._nd_health_status = tk.StringVar(value="Diagnose will run in the background within 15 min.")
+        ttk.Label(top, textvariable=self._nd_health_status, foreground="#475569").pack(side="left")
+        ttk.Button(top, text="Run now", command=self._nd_health_run_now).pack(side="right", padx=4)
+        ttk.Button(top, text="Ask AI to fix all", command=self._nd_health_ask_ai).pack(side="right", padx=4)
+        cols = ("severity", "area", "title", "why", "fix")
+        tv = ttk.Treeview(f, columns=cols, show="headings", height=22)
+        for c, w in (("severity", 70), ("area", 110), ("title", 220), ("why", 420), ("fix", 360)):
+            tv.heading(c, text=c.title()); tv.column(c, width=w, anchor="w")
+        tv.tag_configure("critical", foreground="#b91c1c")
+        tv.tag_configure("warn", foreground="#b45309")
+        tv.tag_configure("info", foreground="#334155")
+        tv.pack(fill="both", expand=True, padx=2, pady=4)
+        self._nd_health_tv = tv
+        self._nd_health_last = []
+        tv.bind("<Double-1>", self._nd_health_dbl)
+        # Draw whatever the auto-loop has already cached + hook refresh when it updates.
+        self._nd_health_render(getattr(self, "_diag_cached", None) or [])
+
+    def _nd_health_render(self, findings):
+        tv = getattr(self, "_nd_health_tv", None)
+        if not tv or not tv.winfo_exists():
+            return
+        tv.delete(*tv.get_children())
+        self._nd_health_last = list(findings or [])
+        crit = sum(1 for x in findings if x.get("severity") == "critical")
+        warn = sum(1 for x in findings if x.get("severity") == "warn")
+        at = time.strftime("%H:%M:%S", time.localtime(getattr(self, "_diag_cached_at", time.time())))
+        self._nd_health_status.set(
+            f"Last run {at} | {len(findings)} findings ({crit} critical, {warn} warn).  "
+            f"Diagnose runs automatically every 15 minutes." if findings else
+            f"Last run {at} | Nothing wrong detected.")
+        for i, item in enumerate(findings):
+            sev = item.get("severity", "info")
+            tv.insert("", "end", iid=str(i),
+                      values=(sev.upper(), item.get("area", "ND"), item.get("title", ""),
+                              item.get("why", "")[:280], item.get("fix", "")[:280]),
+                      tags=(sev,))
+
+    def _nd_health_run_now(self):
+        import threading as _th
+        self._nd_health_status.set("Running diagnose...")
+        def _bg():
+            try:
+                import nd_diag as _D
+                findings = _D.full_diagnose(self) if hasattr(_D, "full_diagnose") else _D.analyze(self)
+                self._diag_cached = findings
+                self._diag_cached_at = time.time()
+                self.q.put(("call", lambda: self._nd_health_render(findings)))
+            except Exception as e:
+                self.q.put(("call", lambda: self._nd_health_status.set(f"Diagnose failed: {e}")))
+        _th.Thread(target=_bg, daemon=True, name="nd-health-oneshot").start()
+
+    def _nd_health_ask_ai(self):
+        """Hand every finding to the Chat tab and ask it to propose a batched fix."""
+        rows = list(getattr(self, "_nd_health_last", []) or [])
+        if not rows:
+            self._nd_health_status.set("Nothing to fix - diagnose shows no issues.")
+            return
+        lines = [f"{r.get('severity','info').upper()}: {r.get('title','')} - {r.get('why','')}" for r in rows]
+        prompt = ("Based on this live Self-diagnose from Network Doctor, tell me the single next "
+                  "best action, then the full fix plan (be concrete, use the Chat tools you have):\n\n"
+                  + "\n".join(lines))
+        try:
+            self.nav.select("chat")
+            if hasattr(self, "chat") and hasattr(self.chat, "ask_now"):
+                self.chat.ask_now(prompt)
+            elif hasattr(self, "chat") and hasattr(self.chat, "entry"):
+                self.chat.entry.delete("1.0", "end")
+                self.chat.entry.insert("1.0", prompt)
+        except Exception:
+            pass
+
+    def _nd_health_dbl(self, _ev):
+        """Double-click a row: send that single finding to the Chat tab."""
+        tv = self._nd_health_tv
+        sel = tv.selection()
+        if not sel: return
+        try:
+            idx = int(sel[0])
+            r = self._nd_health_last[idx]
+        except Exception:
+            return
+        prompt = (f"Please help me fix this issue the Self-diagnose found:\n\n"
+                  f"[{r.get('severity','info').upper()}] {r.get('title','')}\n"
+                  f"Why: {r.get('why','')}\n"
+                  f"Suggested fix: {r.get('fix','')}")
+        try:
+            self.nav.select("chat")
+            if hasattr(self, "chat") and hasattr(self.chat, "ask_now"):
+                self.chat.ask_now(prompt)
+            elif hasattr(self, "chat") and hasattr(self.chat, "entry"):
+                self.chat.entry.delete("1.0", "end")
+                self.chat.entry.insert("1.0", prompt)
+        except Exception:
+            pass
 
     def _tab_usage(self):
         f = self.nav.page("usage")
@@ -5763,9 +5875,17 @@ class App(tk.Tk):
                     # skip this tick; PC is already struggling
                     _tt.sleep(60); continue
                 import nd_diag
-                findings = nd_diag.analyze(self) or []
+                # 9.168: prefer full_diagnose if present - it adds agent connectivity + data-freshness
+                # checks on top of analyze() so the Self-diagnose tab shows everything in one list.
+                findings = (nd_diag.full_diagnose(self) if hasattr(nd_diag, "full_diagnose") else
+                            nd_diag.analyze(self)) or []
                 self._diag_cached = findings
-                self._diag_cached_at = _dt.now().strftime("%H:%M:%S")
+                self._diag_cached_at = _tt.time()
+                # 9.168: wake up the Self-diagnose tab so a user viewing it sees fresh data.
+                try:
+                    self.q.put(("call", lambda: self._nd_health_render(findings)
+                                 if hasattr(self, "_nd_health_tv") else None))
+                except Exception: pass
                 # dedup across cycles by (severity, title) so a persistent problem alerts once,
                 # not every 15 min.
                 new_crit = []
