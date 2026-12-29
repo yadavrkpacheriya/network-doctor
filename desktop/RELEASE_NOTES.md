@@ -1,3 +1,7 @@
+## Network Doctor 9.155
+
+*9.155 - Reset ALL reserved IPs button (Rakesh, 29 Dec 09:10 "i want a button which will reset all reserved ip"). New Setup button next to the existing "Reset ND changes" one that wipes EVERY static DHCP reservation on the MikroTik (including hand-made ones), not just the ND-tagged ones. Two confirmation dialogs because this disrupts cameras / NVR / printers / fixed-IP PCs - they'll get new IPs on next DHCP renew, and the NVR's camera list, bookmarked IPs and hard-coded addresses will need re-pointing. Dynamic leases are left alone (RouterOS re-creates them anyway). Not safe-mode-gated (safe mode is about background writes; this is explicit user-click). Chat tool router_wipe_all_reservations exposes the same from the phone, and the system prompt tells Claude to only call it on explicit "wipe all reservations" / "reset all reserved ip".*
+
 ## Network Doctor 9.154
 
 *9.154 - Installer fix: no more "CreateProcess failed; code 740" (Rakesh, 28 Dec 17:47). The Finish-page "Launch Network Doctor now" tried to spawn the EXE directly. Because NetworkDoctor.exe is manifested requireAdministrator (needed for schtasks / firewall) and the installer runs per-user (PrivilegesRequired=lowest), Windows refused with elevation-required. Added shellexec + runasoriginaluser flags so Inno uses ShellExecute, which honours the EXE's manifest and triggers UAC properly. No functional change to the installed app.*

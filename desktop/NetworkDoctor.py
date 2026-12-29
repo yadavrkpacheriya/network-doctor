@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.154"
+VERSION = "9.155"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -8772,6 +8772,10 @@ class App(tk.Tk):
         self.var_rreset_info = tk.StringVar(value="click 'Preview' to see what will change")
         ttk.Button(rr, text="Preview changes & issues", command=self._router_reset_preview).pack(side="left")
         ttk.Button(rr, text="Reset ND changes...", command=self._router_reset_confirm).pack(side="left", padx=6)
+        # 9.155 (Rakesh, 29 Dec 09:10 "i want a button which will reset all reserved ip"):
+        # nuclear reset of EVERY static DHCP lease on the router, not just ND-tagged ones.
+        # Dangerous (cameras lose fixed IPs) - two confirms + explicit warning.
+        ttk.Button(rr, text="Reset ALL reserved IPs...", command=self._router_wipe_all_reserved).pack(side="left", padx=6)
         ttk.Label(rr, textvariable=self.var_rreset_info, font=("Segoe UI", 10, "bold")).pack(side="left", padx=12)
         ttk.Label(f, text="Preview shows every item we added (DHCP reservations, firewall rules, DNS pin, priority "
                           "queues, static ARP) plus bad states we can see (one PC with two IP reservations, two "
@@ -12435,6 +12439,53 @@ class App(tk.Tk):
             line("\n== Errors during preview ==\n")
             for e in data["errors"]: line(f"  {e}")
         txt.configure(state="disabled")
+
+    def _router_wipe_all_reserved(self):
+        """9.155: remove EVERY static DHCP lease on the MikroTik. Two confirms because this
+        DISCONNECTS cameras, NVRs, printers and switches from their fixed IPs (they will get
+        new IPs on next DHCP renew - you'll need to re-point anything that bookmarks them by IP,
+        including the NVR's camera list)."""
+        from tkinter import messagebox
+        if not messagebox.askyesno(APP,
+                "WARNING: Reset ALL reserved IPs on the router?\n\n"
+                "This removes EVERY static DHCP reservation on the MikroTik - not just the ones "
+                "Network Doctor added, but every one, including ones you set by hand.\n\n"
+                "Cameras, NVR/DVR, printers, switches and fixed-IP PCs will get NEW IPs on their "
+                "next DHCP renew or power cycle. The NVR's camera list, any bookmarked IPs, "
+                "SMB shares by IP, hard-coded printer addresses - all of these may stop working "
+                "until you re-point them or re-pin the devices.\n\n"
+                "Continue?"):
+            return
+        if not messagebox.askyesno(APP,
+                "Are you sure? This cannot be undone from Network Doctor.\n\n"
+                "If you only want to clean Network Doctor's own changes, use 'Reset ND changes' "
+                "instead - it keeps your hand-made reservations."):
+            return
+        self.var_rreset_info.set("wiping all reserved IPs...")
+
+        def work():
+            import nd_routeros as RO, nd_router_reset as RR
+            s = self._settings()
+            try:
+                rt = RO.RouterOS(RO.clean_host(s.get("router_host") or "192.168.0.1"),
+                                 s.get("router_user") or "fanair", s.get("router_pw") or "",
+                                 timeout=8)
+                rt.connect()
+            except Exception as e:
+                self.after(0, lambda: self.var_rreset_info.set(f"router login failed: {e}"))
+                return
+            try:
+                res = RR.wipe_all_reservations(rt)
+            finally:
+                try: rt.close()
+                except Exception: pass
+            msg = f"removed {res['removed']} reservations"
+            if res.get("errors"):
+                msg += f" · {len(res['errors'])} errors"
+            self.after(0, lambda: self.var_rreset_info.set(msg))
+
+        import threading
+        threading.Thread(target=work, daemon=True).start()
 
     def _router_reset_confirm(self):
         """Apply the reset. Asks once, then removes every ND-tagged item + reverts DHCP DNS pins.

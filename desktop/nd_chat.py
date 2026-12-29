@@ -136,6 +136,12 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.155 (Rakesh, 29 Dec 09:10 "i want a button which will reset all reserved ip").
+        "name": "router_wipe_all_reservations",
+        "description": "DANGEROUS: remove EVERY static DHCP lease on the MikroTik (not just the ones Network Doctor added - ALL of them, hand-made ones too). After this, every camera / NVR / printer / switch / fixed-IP PC loses its reservation and will get a new IP on next DHCP renew. The NVR's camera list, bookmarked IPs, SMB-by-IP shares, hard-coded printer addresses may break until re-pointed. ONLY call this when Rakesh explicitly says 'wipe all reservations' / 'reset all reserved ip' / 'delete every dhcp reservation'. NEVER as a cleanup step for something else. Returns counts.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.144 (Rakesh, 28 Dec 16:26 "today is the second time tp link switches ip changed to 0.1
         # automatically and my whole internet goes down").
         "name": "gateway_check",
@@ -611,6 +617,18 @@ class ChatPage:
             except Exception: pass
         return json.dumps({"watched": findings, "gateway_ip": gw})
 
+    def _tool_router_wipe_all_reservations(self, args):
+        import nd_router_reset as RR
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"error": f"router login failed: {err}"})
+        try:
+            res = RR.wipe_all_reservations(rt)
+        finally:
+            try: rt.close()
+            except Exception: pass
+        return json.dumps(res)
+
     def _tool_gateway_check(self, args):
         import nd_gateway_guard as GG
         gw = ""
@@ -851,6 +869,7 @@ class ChatPage:
             if name == "router_changes_preview": return self._tool_router_changes_preview(args)
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
+            if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
             if name == "fix_network_now": return self._tool_fix_network_now(args)
             if name == "switch_check": return self._tool_switch_check(args)
             if name == "agent_audit": return self._tool_agent_audit(args)

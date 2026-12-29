@@ -190,6 +190,44 @@ def preview(router):
     return out
 
 
+def wipe_all_reservations(router):
+    """9.155 (Rakesh, 29 Dec 09:10 "i want a button which will reset all reserved ip"): nuclear
+    option - remove EVERY DHCP lease on the MikroTik, not just the ones NetworkDoctor added.
+    After this, every device (including cameras / NVRs / switches / printers) is back on dynamic
+    DHCP and will get a new IP on its next lease renew or power cycle. Returns
+    {'removed': N, 'errors': [...]}. Never raises.
+
+    Caller MUST have a user confirmation first - this is destructive and can disrupt the office
+    (cameras moving IP means the NVR needs re-pointing; devices in app bookmarks lose their
+    address). Not safe-mode-gated because safe mode is about BACKGROUND writes - this is an
+    explicit single-click destructive action from a confirmed button.
+    """
+    out = {"removed": 0, "errors": []}
+    if router is None:
+        out["errors"].append("router not connected")
+        return out
+    try:
+        leases = router.cmd("/ip/dhcp-server/lease/print")
+    except Exception as e:
+        out["errors"].append(f"lease/print: {e}")
+        return out
+    for lease in leases:
+        lid = lease.get(".id")
+        if not lid:
+            continue
+        # DYNAMIC leases will reappear on the device's next DHCP request - don't bother removing
+        # them (RouterOS treats /remove on a dynamic lease as "convert to static then remove",
+        # which is noisy). Only act on static reservations.
+        if str(lease.get("dynamic", "")).lower() in ("true", "yes"):
+            continue
+        try:
+            router.cmd("/ip/dhcp-server/lease/remove", _id=lid)
+            out["removed"] += 1
+        except Exception as e:
+            out["errors"].append(f"lease:{lid}: {e}")
+    return out
+
+
 def apply(router, kinds=("leases", "filter", "mangle", "addr_list", "queues", "arp", "dhcp_dns"),
           include_issue_fixes=False):
     """Remove every ND-added item in the named categories. Returns
