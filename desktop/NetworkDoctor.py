@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.163"
+VERSION = "9.164"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -10796,7 +10796,22 @@ class App(tk.Tk):
                 self.after_tags_changed()
         except Exception:
             pass
-        self.after(2000, self._tick)
+        # 9.164 (Rakesh, 29 Dec 11:11 "need more improvement for hang issue, make app more lighter"):
+        # when the ND window is minimised or not the foreground app, there is nothing to repaint
+        # and nothing the user is looking at - drop the tick cadence 5x so the app is almost free
+        # in that state. Background threads (health checks, auto-loops) keep running on their own
+        # schedules; only the UI-rendering tick is throttled.
+        delay = 2000
+        try:
+            if self.state() == "iconic":          # minimised to taskbar
+                delay = 10000
+            else:
+                focus = self.focus_displayof()     # None when ND is behind another window
+                if focus is None:
+                    delay = 5000
+        except Exception:
+            pass
+        self.after(delay, self._tick)
 
     def _snmp_bw_sample(self):
         """Kicks off a background read of every saved switch's port counters (nd_switchbw.sample_switch
@@ -11567,12 +11582,30 @@ class App(tk.Tk):
         # minimised). The talkers' app/site cache also feeds the phone, so it still refreshes every 15 s unseen.
         now_t = time.time()
         if self._page_shown("monitor"):
-            self._graph()
-        if self._page_shown("monitor") or now_t - getattr(self, "_talkers_t", 0) >= 15:
+            # 9.164: skip the graph redraw if the underlying sample set has not changed since the
+            # last draw - Canvas.create_line/text calls are expensive and the graph only shifts
+            # once a second anyway. Cheapest fingerprint: the monitor's own sample count +
+            # last-sample time.
+            try:
+                sc = (getattr(self.mon, "_sample_count", 0), getattr(self.mon, "_sample_last_t", 0))
+            except Exception:
+                sc = None
+            if sc != getattr(self, "_graph_sig", None):
+                self._graph_sig = sc
+                self._graph()
+        # 9.164: _talkers() was running EVERY tick when the Monitor page is open (2 s). It is the
+        # heaviest UI-thread call we have - for each of 30 IPs it iterates up to 300 remotes,
+        # builds Counters, calls self.orgs.get for each. Hold it to one run per 5 s on the
+        # Monitor page too; the usage numbers only shift meaningfully over seconds.
+        if now_t - getattr(self, "_talkers_t", 0) >= (5 if self._page_shown("monitor") else 15):
             self._talkers_t = now_t
             self._talkers()
         if (self.var_sort_bw.get() or mon.last_flow) and self._page_shown("devices"):
-            self._update_bw_column()
+            # 9.164: throttle the bandwidth column update to every 3 s - updating a long
+            # Treeview column every tick is visible stutter when sort-by-bandwidth is on.
+            if now_t - getattr(self, "_bw_col_t", 0) >= 3:
+                self._bw_col_t = now_t
+                self._update_bw_column()
 
     def _page_shown(self, key):
         """True when that page is the one on screen and the window is not minimised (cheap; never raises)."""
