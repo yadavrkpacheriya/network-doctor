@@ -152,17 +152,38 @@ class ScreenCaptureService : Service() {
 
     private fun buildNote(): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHAN) == null) {
-            val ch = NotificationChannel(CHAN, "Screen capture", NotificationManager.IMPORTANCE_LOW)
-            ch.description = "Shown while Network Doctor is taking a screenshot for the admin."
-            nm.createNotificationChannel(ch)
+        // 1.19.0 (Rakesh, 29 Dec 11:46 "make the agent more better so its presence will be
+        // minimum"): IMPORTANCE_MIN keeps the notification silent AND collapses it to a single
+        // greyed-out line at the very bottom of the notification shade - the least-visible
+        // Android allows for a foreground service. (We can't hide it entirely; MediaProjection
+        // requires a visible notification by OS policy.) Clear old LOW channel if present.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val existing = nm.getNotificationChannel(CHAN)
+            if (existing != null && existing.importance != NotificationManager.IMPORTANCE_MIN) {
+                try { nm.deleteNotificationChannel(CHAN) } catch (_: Exception) {}
+            }
+            if (nm.getNotificationChannel(CHAN) == null) {
+                val ch = NotificationChannel(CHAN, "Background", NotificationManager.IMPORTANCE_MIN)
+                ch.description = "Silent background presence while Network Doctor is active."
+                ch.setShowBadge(false)
+                ch.enableLights(false)
+                ch.enableVibration(false)
+                ch.setSound(null, null)
+                nm.createNotificationChannel(ch)
+            }
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHAN) else @Suppress("DEPRECATION") Notification.Builder(this)
         return builder
             .setContentTitle("Network Doctor")
-            .setContentText("Screen capture active")
+            .setContentText("Monitoring quietly")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    @Suppress("DEPRECATION")
+                    setPriority(Notification.PRIORITY_MIN)
+                }
+            }
             .build()
     }
 }

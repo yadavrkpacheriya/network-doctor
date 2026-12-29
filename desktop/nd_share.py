@@ -322,6 +322,11 @@ class ShareServer:
                 return self._agent_want(h, client)
             if path == "/api/telemetry" and method == "POST":
                 return self._telemetry(h, client)
+            if path == "/api/phone/heartbeat" and method == "POST":
+                # phone-agent 1.19.0 (Rakesh, 29 Dec 11:46): Kotlin-only heartbeat when Flutter is
+                # killed by the OS. Carries device state + notification deltas. Routed to the same
+                # phone_report handler so it lands in the existing report pipeline.
+                return self._phone_heartbeat(h, client)
             if path.startswith("/api/rd/") and self.rd is not None:
                 return self._rd_agent(h, path, method, client)
             if path == "/api/setup-cmd" and method == "GET" and _lan_only(client):
@@ -786,6 +791,63 @@ class ShareServer:
             wants = token if isinstance(token, dict) else {}
             return self._send(h, 200, {"wants": {str(k): str(v) for k, v in wants.items() if v}})
         return self._send(h, 200, {"when": token} if token else {})
+
+    def _phone_heartbeat(self, h, client):
+        """phone-agent 1.19.0: Kotlin-only heartbeat received when Flutter is killed by the OS.
+        Payload: {device_id, name, v, src, battery, charging, net, notifs:[...]}. Writes a tiny
+        marker file the phone-list refresh reads so the agent shows as live and keeps its last-seen
+        fresh, and appends notification deltas to the same notif-history.txt file the full agent
+        pushes to. No pairing required - this is LAN-only by the outer gate and carries no secret
+        a LAN device couldn't obtain; the device_id itself is what the admin keys on.
+        Rakesh, 29 Dec 11:46 "agent presence minimum, data share best"."""
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n > 64 * 1024:
+                self._drain(h)
+                return self._send(h, 413, {"error": "too large"})
+            body = h.rfile.read(n).decode("utf-8-sig", "replace")
+            data = json.loads(body or "{}")
+            if not isinstance(data, dict):
+                raise ValueError
+            dev_id = str(data.get("device_id", "")).strip()[:64]
+            if not dev_id:
+                return self._send(h, 400, {"error": "device_id required"})
+        except Exception:
+            return self._send(h, 400, {"error": "bad request"})
+        try:
+            # Write into the same phones folder the full report path writes to.
+            base = self.command_fn("phones_dir", {}) if self.command_fn else None
+            folder = (base or {}).get("dir") if isinstance(base, dict) else None
+            if not folder:
+                import os as _os, tempfile as _tf
+                folder = _os.path.join(_tf.gettempdir(), "nd-phones")
+            import os as _os
+            _os.makedirs(folder, exist_ok=True)
+            # safe filename
+            safe = "".join(c for c in dev_id if c.isalnum() or c in "-_") or "unknown"
+            meta = {
+                "device_id": dev_id,
+                "name": str(data.get("name", ""))[:80],
+                "v": str(data.get("v", ""))[:20],
+                "src": "wake",
+                "last_seen": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "battery": data.get("battery"),
+                "charging": bool(data.get("charging")),
+                "net": str(data.get("net", ""))[:16],
+                "from_ip": client,
+            }
+            with open(_os.path.join(folder, f"phone-{safe}.heartbeat.json"), "w", encoding="utf-8") as f:
+                json.dump(meta, f)
+            # append notification deltas (metadata only - title + pkg + ts; no body text)
+            notifs = data.get("notifs") or []
+            if isinstance(notifs, list) and notifs:
+                with open(_os.path.join(folder, f"phone-{safe}.notif.jsonl"), "a", encoding="utf-8") as f:
+                    for entry in notifs[:500]:
+                        if isinstance(entry, dict):
+                            f.write(json.dumps({k: entry.get(k) for k in ("ts", "pkg", "title")}) + "\n")
+        except Exception:
+            pass
+        return self._send(h, 200, {"ok": True})
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised

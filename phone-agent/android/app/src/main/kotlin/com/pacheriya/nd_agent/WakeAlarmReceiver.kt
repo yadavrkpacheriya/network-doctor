@@ -91,28 +91,96 @@ class WakeAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    /** 1.18.0: lightweight stay-alive ping to admin PC when Flutter is dead - Kotlin-only, no UI. */
+    /** 1.19.0 (Rakesh, 29 Dec 11:46 "make the agent more better so its presence will be minimum
+     * but functions and data share will be best"). Kotlin-only payload sent when Flutter is dead.
+     * Includes: battery/charging state, network type + signal, and any NEW notification-history
+     * entries since the last Kotlin push (offset tracked in SharedPreferences). This gives the
+     * admin PC fresh device state AND the real event data (notifications) between app opens, so
+     * the "silent" agent is now a complete agent - just without a visible Flutter process. */
     private fun sendKotlinHeartbeat(ctx: android.content.Context) {
         try {
-            // Read saved admin URL + device id from the same SharedPreferences Flutter uses. If none
-            // are set yet the first run has not happened; nothing to send.
             val prefs = ctx.getSharedPreferences(
                 "FlutterSharedPreferences", android.content.Context.MODE_PRIVATE)
             val adminUrl = prefs.getString("flutter.admin_url", null) ?: return
             val devId = prefs.getString("flutter.device_id", null) ?: return
             val name = prefs.getString("flutter.device_name", "") ?: ""
+
+            // --- device state -------------------------------------------------------
+            val batt = try {
+                val bm = ctx.getSystemService(android.content.Context.BATTERY_SERVICE)
+                        as android.os.BatteryManager
+                bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            } catch (_: Exception) { -1 }
+            val charging = try {
+                val bm = ctx.getSystemService(android.content.Context.BATTERY_SERVICE)
+                        as android.os.BatteryManager
+                bm.isCharging
+            } catch (_: Exception) { false }
+            val netType = try {
+                val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                        as android.net.ConnectivityManager
+                val nc = cm.getNetworkCapabilities(cm.activeNetwork)
+                when {
+                    nc == null -> "none"
+                    nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+                    nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
+                    else -> "other"
+                }
+            } catch (_: Exception) { "?" }
+
+            // --- notification-history deltas ---------------------------------------
+            // Tail notif-history.txt from the last Kotlin offset forward; cap payload at 32 KB
+            // so a long tail does not stall the wake window.
+            val notifsJson = StringBuilder("[")
+            val sentPref = "kotlin_notif_sent_bytes"
+            var newOffset = prefs.getLong(sentPref, 0)
+            try {
+                val f = java.io.File(ctx.filesDir, "notif-history.txt")
+                if (f.exists() && f.length() > newOffset) {
+                    f.inputStream().use { fin ->
+                        fin.skip(newOffset)
+                        val remaining = (f.length() - newOffset).coerceAtMost(32 * 1024)
+                        val buf = ByteArray(remaining.toInt())
+                        val read = fin.read(buf)
+                        if (read > 0) {
+                            val text = String(buf, 0, read)
+                            var first = true
+                            for (line in text.lines()) {
+                                val t = line.trim()
+                                if (t.isEmpty()) continue
+                                if (!first) notifsJson.append(",")
+                                notifsJson.append(t)
+                                first = false
+                            }
+                            newOffset += read
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            notifsJson.append("]")
+
             Thread {
                 try {
                     val url = java.net.URL("$adminUrl/api/phone/heartbeat")
-                    val body = """{"device_id":"$devId","name":"$name","v":"${BuildConfig.VERSION_NAME}","src":"wake"}"""
+                    val body = """{"device_id":"$devId","name":"$name",""" +
+                               """"v":"${BuildConfig.VERSION_NAME}","src":"wake",""" +
+                               """"battery":$batt,"charging":$charging,"net":"$netType",""" +
+                               """"notifs":$notifsJson}"""
                     val c = url.openConnection() as java.net.HttpURLConnection
                     c.requestMethod = "POST"
                     c.connectTimeout = 5000; c.readTimeout = 5000
                     c.doOutput = true
                     c.setRequestProperty("Content-Type", "application/json")
                     c.outputStream.use { it.write(body.toByteArray()) }
-                    c.inputStream.use { it.read() }       // discard body, just needs the round-trip
+                    val code = c.responseCode
+                    c.inputStream.use { it.read() }       // drain
                     c.disconnect()
+                    // Only advance the notif offset if the admin actually accepted the payload -
+                    // otherwise the next wake will retry the same entries (at-least-once delivery).
+                    if (code in 200..299) {
+                        prefs.edit().putLong(sentPref, newOffset).apply()
+                    }
                 } catch (_: Exception) {}
             }.start()
         } catch (_: Exception) {}
