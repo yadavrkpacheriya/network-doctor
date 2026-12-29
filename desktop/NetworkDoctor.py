@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.173"
+VERSION = "9.174"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -9256,6 +9256,9 @@ class App(tk.Tk):
         ttk.Button(rs, text="Full reset (start over)", command=self._factory_reset).pack(side="left", padx=(8, 0))
         ttk.Button(rs, text="Backup folder...", command=self._pick_backup_dir).pack(side="left", padx=(8, 0))
         ttk.Button(rs, text="Get PC agent (download)", command=self._get_pc_agent).pack(side="left", padx=(8, 0))
+        # 9.174: separate button for the big admin-app installer - the old "Get PC agent" was
+        # ambiguously labelled and actually downloaded the admin app.
+        ttk.Button(rs, text="Get admin app (full installer)", command=self._get_admin_app).pack(side="left", padx=(8, 0))
         ttk.Label(rs, text="Backup now saves a full zip of everything this app stored to your "
                   "NetworkDoctor-Backups folder. Full reset ALWAYS makes that backup first, then clears "
                   "everything on this PC (paired phones, report key, Pro sign-in, tags and logins, phone controls, "
@@ -19265,23 +19268,68 @@ class App(tk.Tk):
         return out if _os.path.isfile(out) else ""
 
     def _get_pc_agent(self):
-        """Open the latest PC agent/app installer download in the browser, straight from the app (Rakesh, 20 Dec:
-        the agent should be downloaded from the app, not passed by hand). For office PCs, 'Push-install to a PC'
-        is still the hands-off way; this is the manual download for a PC you set up directly."""
-        import webbrowser
+        """9.174 (Rakesh, 29 Dec 16:10 "i am downloading pc agent and its downloading pc app").
+        The old behaviour opened a browser download of NetworkDoctor-Setup.exe - the full admin
+        app installer (50 MB), NOT the PC agent (a ~10 KB script that goes on every endpoint PC).
+        Fix: build the Setup-NetworkDoctor-agent-<ver>.cmd here, save it to the Desktop, and open
+        the folder so Rakesh can copy it to the target PC and double-click. This is the one-file
+        installer that pulls the real agent from this admin PC's share. All work runs on a worker
+        thread so the button click never blocks the UI.
+
+        For the admin app itself, see the separate 'Get admin app (full installer)' button."""
         from tkinter import messagebox
-        url = None
-        try:
-            url = U.latest_setup_url()
-        except Exception:
-            url = None
-        target = url or U.RELEASES_PAGE
-        try:
-            webbrowser.open(target)
-            messagebox.showinfo(APP, "Opening the latest PC agent download in your browser:\n\n%s\n\nRun it on the "
-                                "PC you want to monitor. (For office PCs you can also use Push-install.)" % target)
-        except Exception as e:
-            messagebox.showerror(APP, "Could not open the browser (%s). Download it here:\n%s" % (e, target))
+        import threading
+        def _bg():
+            import os as _os
+            try:
+                import nd_deploy as _DP
+                central = self._settings().get("endpoint_dir") or ""
+                txt = _DP.single_file_enabler(central, nd_agent.FILES["networkdoctor-agent.ps1"],
+                                               nd_agent.FILES.get("fix-launch.cmd", ""), self._agent_secret(),
+                                               *self._agent_report_route(),
+                                               agent_version=nd_agent.AGENT_VERSION)
+                fname = f"Setup-NetworkDoctor-agent-{nd_agent.AGENT_VERSION}.cmd"
+                dst_dir = _os.path.join(_os.path.expanduser("~"), "Desktop")
+                dst = _os.path.join(dst_dir, fname)
+                # .cmd files need CRLF line endings on Windows (per 9.166)
+                blob = txt.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+                with open(dst, "wb") as fh: fh.write(blob)
+                def _done():
+                    try:
+                        _os.startfile(dst_dir)      # open the Desktop folder with the CMD highlighted-ish
+                    except Exception: pass
+                    messagebox.showinfo(APP, "PC AGENT installer saved to your Desktop:\n\n"
+                                        f"    {fname}\n\n"
+                                        "Copy that ONE file to any PC on your LAN and double-click it (Run as admin).\n"
+                                        "It pulls the latest agent from this PC and installs it.\n\n"
+                                        "For office PCs you can also use Push-install from the Computers tab.\n\n"
+                                        "Note: this is the AGENT (small script). If you wanted the full admin app "
+                                        "installer, use 'Get admin app (full installer)' instead.")
+                self.q.put(("call", _done))
+            except Exception as e:
+                self.q.put(("call", lambda: messagebox.showerror(APP, "Could not build the agent installer:\n%s" % e)))
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _get_admin_app(self):
+        """9.174: separate button for the FULL admin-app installer (the big .exe). Replaces what
+        the old 'Get PC agent' button was doing wrongly. Also runs off the UI thread."""
+        import webbrowser, threading
+        from tkinter import messagebox
+        def _bg():
+            try: url = U.latest_setup_url()
+            except Exception: url = None
+            target = url or U.RELEASES_PAGE
+            def _done():
+                try: webbrowser.open(target)
+                except Exception as e:
+                    messagebox.showerror(APP, "Could not open the browser (%s).\nURL:\n%s" % (e, target))
+                    return
+                messagebox.showinfo(APP, "Opening the admin app installer in your browser:\n\n%s\n\n"
+                                    "This is the FULL Network Doctor admin app (large file). Install it only on "
+                                    "the PC that will be the admin console. For every other PC, use "
+                                    "'Get PC agent (download)' instead." % target)
+            self.q.put(("call", _done))
+        threading.Thread(target=_bg, daemon=True).start()
 
     def _pick_backup_dir(self):
         """Choose where backups go. Point it at your Google-Drive-synced folder and the 3-day auto-backups land
