@@ -226,6 +226,41 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "oem" -> result.success(oem())
+                    // 1.17.0 notification history (metadata only - see NdNotifListener.kt).
+                    "notifListenerGranted" -> {
+                        val enabled = Settings.Secure.getString(contentResolver,
+                                "enabled_notification_listeners") ?: ""
+                        val us = "$packageName/${NdNotifListener::class.java.name}"
+                        result.success(enabled.contains(us) || enabled.contains(packageName))
+                    }
+                    "openNotifListenerSettings" -> {
+                        try {
+                            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (_: Exception) { openAppSettings() }
+                        result.success(true)
+                    }
+                    "notifHistory" -> {
+                        // Reads the appended JSON-lines file and returns the newest N entries.
+                        val max = (call.argument<Int>("max") ?: 200).coerceIn(1, 1000)
+                        val out = ArrayList<Map<String, Any>>()
+                        try {
+                            val f = java.io.File(filesDir, "notif-history.txt")
+                            if (f.exists()) {
+                                val lines = f.readLines().takeLast(max)
+                                for (l in lines) {
+                                    try {
+                                        val j = org.json.JSONObject(l)
+                                        out.add(mapOf(
+                                            "ts" to j.optLong("ts"),
+                                            "pkg" to j.optString("pkg"),
+                                            "title" to j.optString("title")))
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        } catch (_: Exception) {}
+                        result.success(out)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {

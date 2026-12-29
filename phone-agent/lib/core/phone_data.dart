@@ -65,6 +65,22 @@ class PhoneData {
     return out;
   }
 
+  /// 1.17.0 notification history (metadata only: pkg + title + ts). Body text is deliberately
+  /// NOT captured - the native listener only reads title, per Rakesh's 21-Dec monitor-only policy.
+  static Future<bool> notifListenerGranted() async {
+    try { return (await _ch.invokeMethod<bool>('notifListenerGranted')) ?? false; }
+    catch (_) { return false; }
+  }
+  static Future<void> openNotifListenerSettings() async {
+    try { await _ch.invokeMethod('openNotifListenerSettings'); } catch (_) {}
+  }
+  static Future<List<Map<String, dynamic>>> notifHistory({int max = 200}) async {
+    try {
+      final rows = await _ch.invokeMethod<List<dynamic>>('notifHistory', {'max': max});
+      return [for (final r in rows ?? const []) Map<String, dynamic>.from(r as Map)];
+    } catch (_) { return <Map<String, dynamic>>[]; }
+  }
+
   /// Call-log metadata (number, direction, time, duration). Never audio.
   static Future<List<CallRecord>> callLog({int max = 200}) async {
     final out = <CallRecord>[];

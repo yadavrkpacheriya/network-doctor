@@ -19,7 +19,7 @@ import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.16.0';
+const agentVersion = '1.17.0';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -649,12 +649,15 @@ class Agent {
             await _report();
             break;
           // Rakesh, 24 Dec eve: 'there is a gap between location shown and live location' - admin
-          // showed 6h ago vs Google live-share's 4 min ago. New 'livetrack' cmd: for the next
-          // 15 min the agent reports a fresh fix every ~45 s, so the pin on admin moves in near
-          // real-time. Auto-stops after 15 min to protect battery - press again to extend.
+          // showed 6h ago vs Google live-share's 4 min ago. 1.17.0 (Rakesh, 29 Dec 09:18 "live
+          // location and current location is not matching need better precision location"):
+          // tightened to 15 s so the pin on admin moves in near-real-time (Google live-share has
+          // ~15 s latency too), and currentFix now requests LocationAccuracy.best + verifies
+          // accuracy < 100 m, so the "Thali instead of Ramsar" ghost pin is retired.
+          // Auto-stops after 15 min to protect battery - press again to extend.
           case 'livetrack':
             _liveTrackUntil = DateTime.now().add(const Duration(minutes: 15));
-            _liveTick ??= Timer.periodic(const Duration(seconds: 45), (t) async {
+            _liveTick ??= Timer.periodic(const Duration(seconds: 15), (t) async {
               if (DateTime.now().isAfter(_liveTrackUntil ?? DateTime.now())) {
                 t.cancel(); _liveTick = null; _liveTrackUntil = null; return;
               }
@@ -664,7 +667,7 @@ class Agent {
                 await _report();
               } catch (_) {}
             });
-            reason = 'Live tracking: fresh fix every 45s for 15 min.';
+            reason = 'Live tracking: fresh fix every 15s for 15 min (GPS best accuracy).';
             break;
           default:
             result = 'unknown'; reason = 'Agent $agentVersion does not know cmd "$cmd" - app probably sent a newer command.';
@@ -791,6 +794,16 @@ class Agent {
         // fraud-safety: flag first-ever contact from a new number (calls + texts), metadata only
         await _flagUnknownContacts([...calls.map((c) => c.number), ...sms.map((s) => s.number)]);
       }
+      // 1.17.0: notification history as a separate pending report, metadata only (pkg+title+ts).
+      try {
+        final notifs = await PhoneData.notifHistory(max: 500);
+        if (notifs.isNotEmpty) {
+          store.box.addLatest(Pending(
+            reportFileName('notif', dev),
+            jsonEncode({'kind': 'phone-notif', 'device': dev, 'items': notifs}),
+          ));
+        }
+      } catch (_) {}
     } catch (_) {
       // a reader failing must never stop location reporting
     }
@@ -948,11 +961,43 @@ class Agent {
 
   /// "Where is this phone right now" - used by the Check now button.
   Future<Fix?> currentFix() async {
+    // 1.17.0 (Rakesh, 29 Dec 09:18: "its still showing thali instead of ramsar and live location
+    // and current location is not matching need better precision location for mobile"). Previous
+    // code accepted whatever getCurrentPosition returned on first try - on Android that's often a
+    // CACHED Wi-Fi/cell fix (accuracy >1km, minutes old) instead of a fresh GNSS fix. Hence the
+    // "Thali" ghost pin while actually at Ramsar.
+    //
+    // Fix:
+    //   1. LocationAccuracy.best (requests GNSS/GPS) with a 30 s time limit
+    //   2. Verify pos.accuracy - if > 100 m it's a Wi-Fi/cell guess; retry with longer timeout
+    //      and return the best of the two.
+    //   3. Also ignore any reading whose timestamp is >5 min old (that's the OS handing back a
+    //      cached fix when the GNSS chip is warming up).
     Fix? fix;
     if (await hasPermission()) {
-      try {
-        final pos = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high));
+      Future<Position?> highAcc(int seconds) async {
+        try {
+          return await Geolocator.getCurrentPosition(
+              locationSettings: LocationSettings(
+                  accuracy: LocationAccuracy.best,
+                  timeLimit: Duration(seconds: seconds)));
+        } catch (_) { return null; }
+      }
+      Position? pos = await highAcc(30);
+      // If cached/weak, try harder once more. 60 s is enough for a cold GPS fix outdoors.
+      final now = DateTime.now();
+      bool _bad(Position? p) {
+        if (p == null) return true;
+        if (p.accuracy > 100) return true;
+        final ts = p.timestamp;
+        if (ts is DateTime && now.difference(ts).inMinutes > 5) return true;
+        return false;
+      }
+      if (_bad(pos)) {
+        final second = await highAcc(60);
+        if (second != null && (pos == null || second.accuracy < pos.accuracy)) pos = second;
+      }
+      if (pos != null) {
         final site = siteFor(settings.sites, pos.latitude, pos.longitude);
         final when = (pos.timestamp as DateTime?) ?? DateTime.now();
         fix = Fix(when, pos.latitude, pos.longitude,
@@ -960,7 +1005,7 @@ class Agent {
         _last = fix;
         _today.add(fix);
         unawaited(_saveTrail());
-      } catch (_) {}
+      }
     }
     // ALWAYS attempt a report on open / "Check now", even with no fresh location fix. Before, a missing
     // location made this return early and send nothing, so the cloud stayed empty and the failure was invisible

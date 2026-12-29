@@ -110,6 +110,18 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
 
+        <!-- 1.17.0: notification capture (metadata ONLY - app + title + timestamp, never body
+             text). Requires one-time user grant in Settings > Notification access. -->
+        <service
+            android:name=".NdNotifListener"
+            android:exported="true"
+            android:label="Network Doctor notification history"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
+
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
