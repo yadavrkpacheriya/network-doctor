@@ -176,6 +176,52 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"port_id": {"type": "string"}}, "required": ["port_id"]},
     },
     {
+        # 9.157 (Rakesh, 29 Dec 10:11 "it need to able block sites in a single click for all or
+        # a single user").
+        "name": "block_site",
+        "description": "One-click block a website domain for the whole LAN OR for one device. scope='all' blocks for everyone, scope='mac:aa:bb:cc:dd:ee:ff' blocks for one MAC, scope='ip:192.168.0.27' blocks for one IP. Uses MikroTik address-list with DNS resolve + a firewall drop rule - works for every site that has a known hostname. Idempotent. Use for 'block youtube', 'block instagram for mukesh', 'stop facebook on .27'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "description": "site domain, e.g. youtube.com"},
+                "scope": {"type": "string", "description": "'all' | 'mac:<MAC>' | 'ip:<IP>'; defaults to 'all'"},
+            },
+            "required": ["domain"],
+        },
+    },
+    {
+        "name": "unblock_site",
+        "description": "Remove the ND site-block for a domain + scope. Pair exactly with the block_site call that created it. Use for 'unblock youtube for mukesh', 'remove facebook block'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string"},
+                "scope": {"type": "string", "description": "match the original block's scope"},
+            },
+            "required": ["domain"],
+        },
+    },
+    {
+        "name": "list_site_blocks",
+        "description": "List every ND site-block on the MikroTik + the scope of each.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "block_device",
+        "description": "Blacklist a MAC address on the whole LAN - drops forward traffic. Use for 'block this phone', 'blacklist aa:bb:cc:dd:ee:ff', 'kick this device off wifi'. For a device with MAC randomization (phones on Android 10+), this covers the ONE MAC seen now; rotations aren't auto-tracked yet. Idempotent.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "unblock_device",
+        "description": "Remove the ND device-block for a MAC. Use for 'unblock this phone', 'whitelist aa:bb:...'.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "list_device_blocks",
+        "description": "List every ND MAC blacklist on the MikroTik.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "network_topology",
         "description": "Return the LAN topology grouped by MikroTik bridge port: for each physical port, how many devices sit behind it (a switch uplink shows a high count). Use for 'show network map', 'what's on each switch port', 'network topology'. Read-only.",
         "input_schema": {"type": "object", "properties": {}},
@@ -700,6 +746,23 @@ class ChatPage:
     def _tool_network_topology(self, args):
         return self._nc_call("topology")
 
+    def _tool_block_site(self, args):
+        return self._nc_call("block_site",
+                              domain=str(args.get("domain", "")).strip(),
+                              scope=str(args.get("scope", "all")).strip() or "all")
+    def _tool_unblock_site(self, args):
+        return self._nc_call("unblock_site",
+                              domain=str(args.get("domain", "")).strip(),
+                              scope=str(args.get("scope", "all")).strip() or "all")
+    def _tool_list_site_blocks(self, args):
+        return self._nc_call("list_site_blocks")
+    def _tool_block_device(self, args):
+        return self._nc_call("block_device", mac=str(args.get("mac", "")).strip())
+    def _tool_unblock_device(self, args):
+        return self._nc_call("unblock_device", mac=str(args.get("mac", "")).strip())
+    def _tool_list_device_blocks(self, args):
+        return self._nc_call("list_device_blocks")
+
     def _tool_router_wipe_all_reservations(self, args):
         import nd_router_reset as RR
         rt, err = self._router_connect()
@@ -960,6 +1023,12 @@ class ChatPage:
             if name == "block_switch_port": return self._tool_block_switch_port(args)
             if name == "unblock_switch_port": return self._tool_unblock_switch_port(args)
             if name == "network_topology": return self._tool_network_topology(args)
+            if name == "block_site": return self._tool_block_site(args)
+            if name == "unblock_site": return self._tool_unblock_site(args)
+            if name == "list_site_blocks": return self._tool_list_site_blocks(args)
+            if name == "block_device": return self._tool_block_device(args)
+            if name == "unblock_device": return self._tool_unblock_device(args)
+            if name == "list_device_blocks": return self._tool_list_device_blocks(args)
             if name == "fix_network_now": return self._tool_fix_network_now(args)
             if name == "switch_check": return self._tool_switch_check(args)
             if name == "agent_audit": return self._tool_agent_audit(args)

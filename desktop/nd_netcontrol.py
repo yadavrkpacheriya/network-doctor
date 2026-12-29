@@ -180,6 +180,180 @@ def unblock_bridge_port(router, port_id):
 
 # ---------------------- topology (for a smarter network map) ----------------------
 
+# ---------------------- one-click SITE block (fleet-wide or per device) ----------------------
+# 9.157 (Rakesh, 29 Dec 10:11 "it need to able block sites in a single click for all or a single
+# user... blacklist or white list a device easily"). MikroTik does domain-based blocks well via
+# an address-list that it keeps DNS-resolved + an address-list match in a filter rule.
+#
+# Scope:
+#   scope="all"               -> fleet-wide block (no src constraint)
+#   scope="mac:aa:bb:cc:..."  -> only this MAC
+#   scope="ip:192.168.0.27"   -> only this IP
+# Rule comment: "ND: site-block <domain> <scope>"
+# Address-list name: ND-blk-<domain>
+
+def _block_list_name(domain):
+    safe = "".join(c if c.isalnum() else "-" for c in domain.lower())[:40]
+    return f"ND-blk-{safe}"
+
+def _rule_comment(domain, scope):
+    return f"ND: site-block {domain} {scope}"
+
+def block_site(router, domain, scope="all"):
+    """Block a domain for the whole LAN (scope='all') or just one device (scope='mac:…' /
+    scope='ip:…'). Adds an address-list that the MikroTik keeps DNS-resolved + a filter rule
+    that drops forward traffic matching it. Idempotent - repeated calls dedup."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    domain = (domain or "").strip().lower().lstrip("http://").lstrip("https://").split("/")[0]
+    if not domain or len(domain) < 3 or "." not in domain:
+        return {"ok": False, "error": "need a domain like youtube.com"}
+    lname = _block_list_name(domain)
+    # 1. address-list (idempotent on domain key)
+    try:
+        existing = router.cmd("/ip/firewall/address-list/print")
+    except Exception as e:
+        return {"ok": False, "error": f"address-list/print: {e}"}
+    if not any(a.get("list") == lname and a.get("address") == domain for a in existing):
+        try:
+            router.cmd("/ip/firewall/address-list/add",
+                       list=lname, address=domain,
+                       comment=f"ND: site-block {domain}")
+        except Exception as e:
+            return {"ok": False, "error": f"address-list/add: {e}"}
+    # 2. filter rule (one per scope)
+    want_comment = _rule_comment(domain, scope)
+    try:
+        rules = router.cmd("/ip/firewall/filter/print")
+    except Exception as e:
+        return {"ok": False, "error": f"filter/print: {e}"}
+    if any((r.get("comment") or "") == want_comment for r in rules):
+        return {"ok": True, "action": "already blocked", "domain": domain, "scope": scope}
+    kw = {"chain": "forward", "action": "drop", "dst_address_list": lname,
+          "comment": want_comment}
+    if scope.startswith("mac:"):
+        kw["src_mac_address"] = scope[4:]
+    elif scope.startswith("ip:"):
+        kw["src_address"] = scope[3:]
+    try:
+        router.cmd("/ip/firewall/filter/add", **kw)
+    except Exception as e:
+        return {"ok": False, "error": f"filter/add: {e}"}
+    return {"ok": True, "action": "blocked", "domain": domain, "scope": scope}
+
+
+def unblock_site(router, domain, scope="all"):
+    """Remove the ND site-block for a domain + scope. If scope is omitted / 'all', removes the
+    fleet-wide rule AND the address-list entry when no other scope still uses it."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    domain = (domain or "").strip().lower()
+    want_comment = _rule_comment(domain, scope)
+    lname = _block_list_name(domain)
+    removed_rules = 0
+    try:
+        for r in router.cmd("/ip/firewall/filter/print"):
+            if (r.get("comment") or "") == want_comment:
+                try: router.cmd("/ip/firewall/filter/remove", _id=r.get(".id")); removed_rules += 1
+                except Exception: pass
+    except Exception as e:
+        return {"ok": False, "error": f"filter/print: {e}"}
+    # If no rules reference this list any more, remove the address-list entry too.
+    try:
+        rules_left = any((r.get("comment") or "").startswith(f"ND: site-block {domain} ")
+                         for r in router.cmd("/ip/firewall/filter/print"))
+    except Exception:
+        rules_left = True
+    removed_entries = 0
+    if not rules_left:
+        try:
+            for a in router.cmd("/ip/firewall/address-list/print"):
+                if a.get("list") == lname:
+                    try: router.cmd("/ip/firewall/address-list/remove", _id=a.get(".id")); removed_entries += 1
+                    except Exception: pass
+        except Exception:
+            pass
+    return {"ok": True, "removed_rules": removed_rules, "removed_list_entries": removed_entries}
+
+
+def list_site_blocks(router):
+    """Return every ND site-block + its scope. Reads filter rules whose comment starts
+    'ND: site-block '."""
+    if router is None:
+        return {"ok": False, "error": "router not connected", "blocks": []}
+    out = []
+    try:
+        for r in router.cmd("/ip/firewall/filter/print"):
+            c = r.get("comment") or ""
+            if not c.startswith("ND: site-block "):
+                continue
+            parts = c.split(" ", 3)  # "ND:", "site-block", "<domain>", "<scope>"
+            if len(parts) < 4:
+                continue
+            out.append({"id": r.get(".id"), "domain": parts[2], "scope": parts[3]})
+    except Exception as e:
+        return {"ok": False, "error": str(e), "blocks": []}
+    return {"ok": True, "blocks": out}
+
+
+# ---------------------- one-click DEVICE block (blacklist / whitelist) ----------------------
+
+def block_device(router, mac):
+    """Blacklist a device MAC fleet-wide. Drops forward+output traffic from that MAC. Idempotent.
+    MAC-randomization note: Android/iOS rotate MACs by SSID; one block covers the one MAC seen
+    now, not future rotations. For that, use set_device_whitelist(known_macs=[...]) once Rakesh
+    has grouped the device's known MACs together (planned)."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    m = _norm_mac(mac)
+    if len(m) != 17:
+        return {"ok": False, "error": f"bad mac: {mac}"}
+    comment = f"ND: dev-block {m}"
+    try:
+        rules = router.cmd("/ip/firewall/filter/print")
+    except Exception as e:
+        return {"ok": False, "error": f"filter/print: {e}"}
+    if any((r.get("comment") or "") == comment for r in rules):
+        return {"ok": True, "action": "already blocked", "mac": m}
+    try:
+        router.cmd("/ip/firewall/filter/add",
+                   chain="forward", action="drop", src_mac_address=m, comment=comment)
+    except Exception as e:
+        return {"ok": False, "error": f"filter/add: {e}"}
+    return {"ok": True, "action": "blocked", "mac": m}
+
+
+def unblock_device(router, mac):
+    """Remove the ND block for a MAC."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    m = _norm_mac(mac)
+    comment = f"ND: dev-block {m}"
+    removed = 0
+    try:
+        for r in router.cmd("/ip/firewall/filter/print"):
+            if (r.get("comment") or "") == comment:
+                try: router.cmd("/ip/firewall/filter/remove", _id=r.get(".id")); removed += 1
+                except Exception: pass
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "removed": removed}
+
+
+def list_device_blocks(router):
+    if router is None:
+        return {"ok": False, "error": "router not connected", "blocks": []}
+    out = []
+    try:
+        for r in router.cmd("/ip/firewall/filter/print"):
+            c = r.get("comment") or ""
+            if c.startswith("ND: dev-block "):
+                out.append({"id": r.get(".id"), "mac": c.split(" ", 2)[2]})
+    except Exception as e:
+        return {"ok": False, "error": str(e), "blocks": []}
+    return {"ok": True, "blocks": out}
+
+
 def topology(router):
     """Return a summary of the LAN topology grouped by MikroTik bridge-port (the uplink each
     device sits behind). This is what the Network Map tab should show instead of a flat list:
