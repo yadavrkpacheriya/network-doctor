@@ -80,6 +80,21 @@
         <receiver
             android:name=".WakeAlarmReceiver"
             android:exported="false" />
+        <!-- 1.16.0: boot-time re-arm of the alarm chain + cold-start the Flutter engine so the
+             first heartbeat runs within a minute of reboot, not whenever the user next opens
+             the app. Covers BOOT_COMPLETED, QUICKBOOT_POWERON (OPlus), MY_PACKAGE_REPLACED
+             (after agent self-update), LOCKED_BOOT_COMPLETED (direct boot). -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>
+            </intent-filter>
+        </receiver>
 
         <!-- MediaProjection screenshot plumbing. The activity is invisible and only used to catch the
              consent intent result; the service holds the live projection session (foreground, with the

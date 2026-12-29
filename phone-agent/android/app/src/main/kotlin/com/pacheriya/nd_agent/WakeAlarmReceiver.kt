@@ -69,7 +69,24 @@ class WakeAlarmReceiver : BroadcastReceiver() {
         val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ND:WakeAlarm").apply { setReferenceCounted(false) }
         try {
             wl.acquire(10_000L)  // 10s is plenty for one pollCommands + one heartbeat round-trip
-            MainActivity.pingWake()
+            // 1.16.0 (Rakesh, 29 Dec 09:11 "Agents still need improvement" - phone details showed
+            // agent 1.15.0 last seen 17h ago). pingWake only works when the Flutter engine is alive
+            // (MainActivity.liveChannel set). On Realme/OPlus the OS routinely kills the whole
+            // process, leaving pingWake a silent no-op until the user manually re-opens the app.
+            // If the engine is gone, COLD-START MainActivity hidden so Dart boots up and the first
+            // heartbeat lands within a minute, not never.
+            if (MainActivity.liveChannel != null) {
+                MainActivity.pingWake()
+            } else {
+                try {
+                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                                         Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                        context.startActivity(launch)
+                    }
+                } catch (_: Exception) {}
+            }
         } finally {
             try { if (wl.isHeld) wl.release() } catch (_: Exception) {}
             // Re-schedule the next fire. setExactAndAllowWhileIdle is one-shot by design (the repeating
