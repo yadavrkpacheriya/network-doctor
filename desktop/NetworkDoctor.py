@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.172"
+VERSION = "9.173"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -316,26 +316,45 @@ def make_tree(parent, cols, heads, widths, first, height=None, selectmode="brows
     fr.columnconfigure(0, weight=1)
     setup_tags(tv)
     if sr:
-        # auto-number leaf rows per parent; group headers (inserted without values) get a blank Sr and reset
-        # nothing. The counters clear whenever the list is cleared (delete), so every refill starts at 1.
-        tv._sr = {}
+        # 9.173 (Rakesh, 29 Dec 15:38 "sr no is same for many devices"). The OLD design numbered
+        # rows at insert time per-parent AND wiped every counter on every delete, so any single
+        # removal restarted the counter at 1 for new inserts - producing the row of duplicate 1s
+        # in his screenshot. And Sr was ORIGINAL insertion order, not rank, so after a sort it
+        # was meaningless. New behaviour: insert with a placeholder, then renumber_sr() walks
+        # the tree in CURRENT display order and sets Sr = position (1, 2, 3, ...). Call it
+        # after every batch refresh or sort - then Sr = rank always, unique always.
         _ins, _del = tv.insert, tv.delete
 
         def _ins_sr(parent, index="end", *args, **kw):
             vals = kw.get("values")
-            if vals:
-                n = tv._sr.get(parent, 0) + 1
-                tv._sr[parent] = n
-                kw["values"] = (n,) + tuple(vals)
-            else:
-                kw["values"] = ("",) + tuple(vals or ())
-            return _ins(parent, index, *args, **kw)
+            # Leave a placeholder Sr at position 0; renumber_sr() will overwrite with the rank.
+            kw["values"] = ("",) + tuple(vals or ())
+            item = _ins(parent, index, *args, **kw)
+            # Lightweight auto-renumber on each insert (cheap for the ~30-row talkers list).
+            try: _renumber_sr(tv)
+            except Exception: pass
+            return item
 
         def _del_sr(*items):
-            tv._sr.clear()
-            return _del(*items)
+            r = _del(*items)
+            try: _renumber_sr(tv)
+            except Exception: pass
+            return r
+
+        def _renumber_sr(_tv):
+            """Walk the tree in current display order and set Sr = 1-based rank."""
+            n = 0
+            for child in _tv.get_children(""):
+                n += 1
+                _tv.set(child, "sr", n)
+                # also number grandchildren (grouped tables) within their own parent
+                nn = 0
+                for gc in _tv.get_children(child):
+                    nn += 1
+                    _tv.set(gc, "sr", nn)
 
         tv.insert, tv.delete = _ins_sr, _del_sr
+        tv.renumber_sr = lambda: _renumber_sr(tv)      # callable by any refresh code
     if search:
         _wire_search(tv)
         var_q.trace_add("write", lambda *_a: tree_filter(tv, var_q.get()))
@@ -11911,6 +11930,13 @@ class App(tk.Tk):
             if iid not in keep:
                 tv.delete(iid)
         self._app_cache = cache
+        # 9.173 (Rakesh, 29 Dec 15:38 "sort and filter should be permanent not changed in every
+        # 2-3 seconds"). Re-apply the user's chosen column sort AND re-number Sr to match the
+        # new rank, so the table order survives every refresh and Sr stays unique + in order.
+        try:
+            tree_resort(tv)
+            if hasattr(tv, "renumber_sr"): tv.renumber_sr()
+        except Exception: pass
 
     def _site_name(self, lan, remote, info, port, inbound):
         """The website a device talks to: its DNS name when known, else the server's reverse name / owner."""
@@ -19882,8 +19908,35 @@ def _focus_existing_window():
         EnumWindows(EnumWindowsProc(_cb), 0)
         if found:
             hwnd = found[0]
-            user32.ShowWindow(hwnd, 9)             # SW_RESTORE (un-minimise)
-            user32.SetForegroundWindow(hwnd)
+            # 9.173 (Rakesh, 29 Dec 15:38 "app is not even opening in 4-5 clicks on its shortcut
+            # at taskbar or tab changed by alt plus tab"). Windows blocks SetForegroundWindow
+            # from a background process since Vista - it just flashes the taskbar button. The
+            # well-known workaround: attach to the foreground thread's input queue briefly, call
+            # BringWindowToTop + SetForegroundWindow + ShowWindow(SW_RESTORE) while attached,
+            # then detach. This is the trick every reliable "activate my window" tool uses
+            # (including Qt, Chrome, etc.).
+            kernel32 = ctypes.windll.kernel32
+            user32.ShowWindow(hwnd, 9)              # SW_RESTORE (un-minimise)
+            fg = user32.GetForegroundWindow()
+            my_tid = kernel32.GetCurrentThreadId()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            try:
+                if fg_tid and fg_tid != my_tid:
+                    user32.AttachThreadInput(my_tid, fg_tid, True)
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetActiveWindow(hwnd)
+                user32.SetFocus(hwnd)
+            finally:
+                if fg_tid and fg_tid != my_tid:
+                    try: user32.AttachThreadInput(my_tid, fg_tid, False)
+                    except Exception: pass
+            # Belt-and-braces: a brief topmost toggle forces Windows to accept the Z-order
+            # change even when AttachThreadInput was denied.
+            HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+            SWP = 0x0001 | 0x0002 | 0x0010    # NOSIZE | NOMOVE | NOACTIVATE
+            user32.SetWindowPos(hwnd, HWND_TOPMOST,   0, 0, 0, 0, SWP)
+            user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP)
     except Exception:  # noqa: BLE001
         pass
 

@@ -9,7 +9,7 @@
 # offices where the shared folder refuses this PC. It never reads a file's contents and never uses the internet.
 param([ValidateSet("fix", "background", "recorder", "shot", "update", "stream")] [string]$Mode = "fix")
 
-$AgentVersion = "2.9.67"
+$AgentVersion = "2.9.68"
 $script:StartTime = Get-Date   # 2.9.61: used by the self_check 'agent_up_s' field
 
 # ===== IT PC's shared folder (read by Network Doctor). Set once at install in central.txt; the line below is
@@ -461,7 +461,8 @@ function Invoke-AutoUpdate-OnRun {
             # 2.9.58: ETag cache so an unchanged companion file is a 304 Not Modified (near-zero traffic).
             $etagDir = Join-Path $DSTEarly ".etag"; try { New-Item -ItemType Directory -Force -Path $etagDir | Out-Null } catch {}
             foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd",
-                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1")) {
+                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1",
+                                 "nd-pc-diagnose.ps1", "nd-pc-diagnose.cmd")) {
                 try {
                     $etagFile = Join-Path $etagDir ($extra + ".etag")
                     $oldTag = ""; if (Test-Path -LiteralPath $etagFile) { $oldTag = (Get-Content -LiteralPath $etagFile -Raw).Trim() }
@@ -5130,7 +5131,8 @@ function Update-Self {
             # the auto-update now pulls EVERY shipped companion script, not just the three that happened to be
             # listed. nd-breach-fix.ps1 and nd-evidence.ps1 used to go stale because they weren't in the list.
             foreach ($extra in @("fix-launch.cmd", "disk-rescue.ps1", "disk-rescue.cmd",
-                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1")) {
+                                 "nd-incident-check.ps1", "nd-breach-fix.ps1", "nd-evidence.ps1",
+                                 "nd-pc-diagnose.ps1", "nd-pc-diagnose.cmd")) {
                             $f = Join-Path $dist $extra
                             if (Test-Path $f) { Copy-Item -LiteralPath $f -Destination (Join-Path $DST $extra) -Force }
                         }

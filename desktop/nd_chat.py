@@ -283,6 +283,13 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.173 (Rakesh, 29 Dec 15:34 "find the real cause in my pc which are making network
+        # doctor hangs again and again").
+        "name": "pc_diagnose",
+        "description": "Run the PC-specific hang diagnose on THIS IT PC: antivirus/Defender scanning ND folders, reports folder on a slow network drive, too many pc-*.json files, system pressure, Windows Search indexing ND, remote-access tool hooks (AnyDesk/TeamViewer), ND process health. Use when Rakesh asks 'why is ND hanging on MY PC' or 'full diagnose' for the admin PC. Returns a text report of found issues + the fix for each.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.169 (Rakesh, 29 Dec 14:38 "make AI more advance which can learn itself").
         "name": "kb_suggest",
         "description": "Look up a learned fix for a problem title. Returns the most recent working solution Rakesh has used before, or null if nothing's been learned for this kind of problem. Use this BEFORE proposing a new fix - if ND has solved this exact class of problem before, prefer that fix.",
@@ -991,6 +998,35 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_pc_diagnose(self, args):
+        """9.173: run nd-pc-diagnose.ps1 next to NetworkDoctor.exe and return the report."""
+        import os as _os, subprocess as _sp, sys as _sys
+        if _os.name != "nt":
+            return json.dumps({"error": "pc_diagnose runs only on Windows"})
+        # Look next to NetworkDoctor.exe / Autostart folder for the PS1
+        candidates = []
+        try:
+            exe_dir = _os.path.dirname(_os.path.abspath(_sys.executable))
+            candidates.append(_os.path.join(exe_dir, "nd-pc-diagnose.ps1"))
+        except Exception: pass
+        candidates.append(_os.path.join(_os.environ.get("ProgramData", r"C:\ProgramData"),
+                                         "NetworkDoctor", "agent", "nd-pc-diagnose.ps1"))
+        script = next((p for p in candidates if _os.path.exists(p)), None)
+        if not script:
+            return json.dumps({"error": "nd-pc-diagnose.ps1 not found - update the app so the agent pulls it",
+                                "looked_at": candidates})
+        try:
+            r = _sp.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+                         capture_output=True, text=True, timeout=60, creationflags=0x08000000)
+            # Strip ANSI colour codes the UI script uses
+            import re as _re
+            txt = _re.sub(r"\x1b\[[0-9;]*m", "", (r.stdout or "") + (r.stderr or ""))
+            return json.dumps({"ok": True, "report": txt[:12000],
+                                "note": "Report covers AV, Defender, reports folder, system pressure, "
+                                        "Windows Search, remote tools, ND process health."})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
     def _tool_kb_suggest(self, args):
         """9.169: look up a learned fix."""
         try:
@@ -1262,6 +1298,7 @@ class ChatPage:
             if name == "dpdp_mark_notified": return self._tool_dpdp_mark_notified(args)
             if name == "dpdp_retention_list": return self._tool_dpdp_retention(args)
             if name == "nd_health_full": return self._tool_nd_health_full(args)
+            if name == "pc_diagnose": return self._tool_pc_diagnose(args)
             if name == "kb_suggest": return self._tool_kb_suggest(args)
             if name == "kb_learn": return self._tool_kb_learn(args)
             if name == "kb_list": return self._tool_kb_list(args)
