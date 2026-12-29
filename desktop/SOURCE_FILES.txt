@@ -53,6 +53,7 @@ nd_dpdp.py
 nd_router_reset.py
 nd_gateway_guard.py
 nd_agent_audit.py
+nd_netcontrol.py
 nd_dpdp_compliance.py
 nd_identity.py
 nd_ipintel.py

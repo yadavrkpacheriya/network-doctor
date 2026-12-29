@@ -136,6 +136,51 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.156 (Rakesh, 29 Dec 10:00 "networking and usage control more better and also need
+        # device block from switches and network map more better").
+        "name": "set_bandwidth_limit",
+        "description": "Throttle one device to X Mbps up+down via a MikroTik /queue/simple (comment ND: bwlimit). Idempotent per IP - repeated calls replace, don't stack. Use for 'limit <device> to X mbps', 'throttle Mukesh to 5 mbps', 'slow down this pc'. Needs an IP string + mbps number.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "ip": {"type": "string", "description": "device LAN IP, e.g. 192.168.0.27"},
+                "mbps": {"type": "number", "description": "cap in Mbps up+down, 0.1 .. 1000"},
+                "label": {"type": "string", "description": "optional short label e.g. 'Mukesh PC'"},
+            },
+            "required": ["ip", "mbps"],
+        },
+    },
+    {
+        "name": "clear_bandwidth_limit",
+        "description": "Remove every ND-added bandwidth limit for a device IP. Use for 'unthrottle <ip>', 'remove limit on mukesh'. Hand-made queues are not touched.",
+        "input_schema": {"type": "object", "properties": {"ip": {"type": "string"}}, "required": ["ip"]},
+    },
+    {
+        "name": "list_bandwidth_limits",
+        "description": "List every ND-added bandwidth limit currently on the MikroTik.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "locate_switch_port",
+        "description": "Find which MikroTik bridge port a device (by MAC) sits behind + list the other devices seen on the same port, so you can tell whether blocking it would also cut off a whole switch's worth of devices. Read-only. Always call before block_switch_port.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "block_switch_port",
+        "description": "DISABLE the MikroTik bridge port the given device sits behind. Cuts the device off the LAN at the router side, even if the downstream TP-Link switch has no API we can drive. WARNING: if the port is a switch uplink (siblings>=3 per locate_switch_port), this ALSO cuts off every other device plugged into that switch. ALWAYS call locate_switch_port FIRST and warn Rakesh about siblings before using this. Reversible via unblock_switch_port.",
+        "input_schema": {"type": "object", "properties": {"port_id": {"type": "string"}}, "required": ["port_id"]},
+    },
+    {
+        "name": "unblock_switch_port",
+        "description": "Re-enable a MikroTik bridge port that was disabled via block_switch_port.",
+        "input_schema": {"type": "object", "properties": {"port_id": {"type": "string"}}, "required": ["port_id"]},
+    },
+    {
+        "name": "network_topology",
+        "description": "Return the LAN topology grouped by MikroTik bridge port: for each physical port, how many devices sit behind it (a switch uplink shows a high count). Use for 'show network map', 'what's on each switch port', 'network topology'. Read-only.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         # 9.155 (Rakesh, 29 Dec 09:10 "i want a button which will reset all reserved ip").
         "name": "router_wipe_all_reservations",
         "description": "DANGEROUS: remove EVERY static DHCP lease on the MikroTik (not just the ones Network Doctor added - ALL of them, hand-made ones too). After this, every camera / NVR / printer / switch / fixed-IP PC loses its reservation and will get a new IP on next DHCP renew. The NVR's camera list, bookmarked IPs, SMB-by-IP shares, hard-coded printer addresses may break until re-pointed. ONLY call this when Rakesh explicitly says 'wipe all reservations' / 'reset all reserved ip' / 'delete every dhcp reservation'. NEVER as a cleanup step for something else. Returns counts.",
@@ -617,6 +662,44 @@ class ChatPage:
             except Exception: pass
         return json.dumps({"watched": findings, "gateway_ip": gw})
 
+    def _nc_call(self, fn_name, **kw):
+        """Common wrapper: open RouterOS session, call nd_netcontrol.<fn>, close, return JSON."""
+        import nd_netcontrol as NC
+        rt, err = self._router_connect()
+        if err:
+            return json.dumps({"ok": False, "error": f"router login failed: {err}"})
+        try:
+            fn = getattr(NC, fn_name)
+            res = fn(rt, **kw)
+        finally:
+            try: rt.close()
+            except Exception: pass
+        return json.dumps(res)
+
+    def _tool_set_bandwidth_limit(self, args):
+        return self._nc_call("set_bandwidth_limit",
+                              ip=str(args.get("ip", "")).strip(),
+                              mbps=args.get("mbps"),
+                              label=str(args.get("label", "")).strip())
+
+    def _tool_clear_bandwidth_limit(self, args):
+        return self._nc_call("clear_bandwidth_limit", ip=str(args.get("ip", "")).strip())
+
+    def _tool_list_bandwidth_limits(self, args):
+        return self._nc_call("list_bandwidth_limits")
+
+    def _tool_locate_switch_port(self, args):
+        return self._nc_call("locate_device", mac=str(args.get("mac", "")).strip())
+
+    def _tool_block_switch_port(self, args):
+        return self._nc_call("block_bridge_port", port_id=str(args.get("port_id", "")).strip())
+
+    def _tool_unblock_switch_port(self, args):
+        return self._nc_call("unblock_bridge_port", port_id=str(args.get("port_id", "")).strip())
+
+    def _tool_network_topology(self, args):
+        return self._nc_call("topology")
+
     def _tool_router_wipe_all_reservations(self, args):
         import nd_router_reset as RR
         rt, err = self._router_connect()
@@ -870,6 +953,13 @@ class ChatPage:
             if name == "router_reset_nd_changes": return self._tool_router_reset_nd_changes(args)
             if name == "gateway_check": return self._tool_gateway_check(args)
             if name == "router_wipe_all_reservations": return self._tool_router_wipe_all_reservations(args)
+            if name == "set_bandwidth_limit": return self._tool_set_bandwidth_limit(args)
+            if name == "clear_bandwidth_limit": return self._tool_clear_bandwidth_limit(args)
+            if name == "list_bandwidth_limits": return self._tool_list_bandwidth_limits(args)
+            if name == "locate_switch_port": return self._tool_locate_switch_port(args)
+            if name == "block_switch_port": return self._tool_block_switch_port(args)
+            if name == "unblock_switch_port": return self._tool_unblock_switch_port(args)
+            if name == "network_topology": return self._tool_network_topology(args)
             if name == "fix_network_now": return self._tool_fix_network_now(args)
             if name == "switch_check": return self._tool_switch_check(args)
             if name == "agent_audit": return self._tool_agent_audit(args)
