@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.169"
+VERSION = "9.170"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -787,26 +787,32 @@ class App(tk.Tk):
             self.update_idletasks()      # paint the real UI immediately instead of a blank white window
         except Exception:  # noqa: BLE001
             pass
-        self.after(10, self._detect_network_bg)   # find the real gateway/IP off the first paint
-        self.after(100, self._poll)
-        self.after(2000, self._tick)
-        self.after(30000, self._auto_backup_check)  # 3-day auto-backup (checks shortly after start, then every 6h)
+        # 9.170 (Rakesh, 29 Dec 14:47 "need more improvement app is still not responding error"):
+        # STARTUP BURST SMOOTHING. The old code fired 12+ periodic kick-offs within the first 30 s,
+        # all competing with Tk's first-paint work on the UI thread - that is the dominant cause
+        # of "Not Responding" right after app launch. Spread them: first paint gets a clean 3 s
+        # before anything heavy starts; then one kick per ~2-3 s instead of all at once.
+        self.after(10, self._detect_network_bg)      # cheap; off UI thread anyway
+        self.after(100, self._poll)                  # the UI queue drainer - essential
+        self.after(300, self._snapshot_restore)      # paint the last scan's lists so window isn't empty
+        # --- 3-SECOND QUIET WINDOW HERE so the UI finishes first paint cleanly ---
+        self.after(3000,  self.start_monitor)        # was 800
+        self.after(5000,  self._after_update_note)   # was 3000
+        self.after(6000,  self._tick)                # was 2000  (MAJOR WIN - the 2 s tick was hitting mid-first-paint)
+        self.after(8000,  self.start_scan)           # was 2500
         threading.Thread(target=self._bg_load, daemon=True).start()
         self.last_scan_t = 0
-        self.after(800, self.start_monitor)
         self.snapshot_t = 0
-        self.after(300, self._snapshot_restore)   # the last scan's lists at once; the scan below refreshes them
-        self.after(2500, self.start_scan)
         U.cleanup_leftovers()
         self.share = None
         self.rd = None            # nd_remotedesktop.RemoteDesktop, created when the share server starts
         if self.var_share.get() or self._settings().get("reports_enabled"):
-            self.after(1200, self._ensure_share)
+            self.after(10000, self._ensure_share)    # was 1200
         if self._settings().get("dnsfilter_always_on"):
-            self.after(1500, lambda: self.dns_filter_start(announce=False))
+            self.after(12000, lambda: self.dns_filter_start(announce=False))   # was 1500
         self._self_inv_t = time.time() - 86400 + 45  # this PC's own inventory 45 s after start, then daily
-        self.after(20000, self._daily_update)  # checks now only if today's 15:00 check was missed
-        self.after(3000, self._after_update_note)
+        self.after(60000, self._daily_update)        # was 20000  - update checks don't need to race first paint
+        self.after(60000, self._auto_backup_check)   # was 30000
         threading.Thread(target=self._watch_loop, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._on_close_button)
         if "--minimized" in sys.argv:  # started automatically at login
@@ -961,18 +967,36 @@ class App(tk.Tk):
         nd_tabs.install_wheel_router(self)      # one mouse-wheel handler for every scrolling page in the app
         nd_view.load(self._settings().get("view_modes"))
         self.nav.on_view = self._view_saved
+        # 9.170 (Rakesh, 29 Dec 14:47): tab construction is a LOT of widget creation on the UI
+        # thread. Painting Home first and calling update_idletasks() between batches lets the
+        # user SEE the window as it builds instead of staring at a frozen "Not Responding" shell
+        # for several seconds. Order is: visible-first (Home, Chat, Self-diagnose) -> rest batched.
         self._tab_home()
+        try: self.update_idletasks()
+        except Exception: pass
+        # the three AI pages the merged menu points at
+        self._tab_chat()
+        self._tab_nd_health()
         self._tab_assist()
+        try: self.update_idletasks()
+        except Exception: pass
+        # most-used
         self._tab_devices()
+        self._tab_livepcs()
+        self._tab_alerts()
+        try: self.update_idletasks()
+        except Exception: pass
+        # rest, in no particular order
         self._tab_map()
         self._tab_monitor()
-        self._tab_livepcs()
         self._tab_usage()
         self._tab_slow()
         self._tab_bandwidth()
         self._tab_sweep()
         self._tab_guests()
         self._tab_pccare()
+        try: self.update_idletasks()
+        except Exception: pass
         self._tab_rca()
         self._tab_problems()
         self._tab_checks()
@@ -983,10 +1007,7 @@ class App(tk.Tk):
         self._tab_cameras()
         self._tab_computers()
         self._tab_compliance()
-        self._tab_alerts()
         self._tab_history()
-        self._tab_chat()
-        self._tab_nd_health()
         self._tab_setup()
         self.nav.select("home")
         self.after(1500, self.nav.apply_mode)   # hide internet-only menus if Offline / auto-detected offline
