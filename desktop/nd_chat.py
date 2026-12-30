@@ -283,6 +283,22 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        # 9.175 (Rakesh, 30 Dec 13:40 "i need loop protection more better and ip mac and arp reset").
+        "name": "dhcp_loop_detect",
+        "description": "Scan the MikroTik router log for DHCP DORA loops - devices stuck repeatedly OFFERing a lease but never completing. Returns every looping MAC with its IP and offer count. Use when Rakesh reports router log flooding or 'lots of offering lease ... for MAC ...' repeated messages.",
+        "input_schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+    },
+    {
+        "name": "dhcp_loop_fix",
+        "description": "Unstick a specific device that is in a DHCP loop on the MikroTik. Removes any static reservation for its IP/MAC, any dynamic lease for the MAC, and its ARP entry - then the device gets a fresh lease on its next DISCOVER. Pass mac (required) and optionally ip.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}, "ip": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "reset_ip_mac_arp",
+        "description": "Nuclear option when IP-MAC/ARP state on the MikroTik is corrupt: flushes all DYNAMIC DHCP leases AND all DYNAMIC ARP entries so every device re-requests cleanly. Static reservations (ND's ND: auto-reserved + any manual ones) are preserved by default. Pass include_static=true only when Rakesh explicitly says 'full reset'. Causes ~30 seconds of network blip as devices re-DHCP.",
+        "input_schema": {"type": "object", "properties": {"include_static": {"type": "boolean"}}},
+    },
+    {
         # 9.173 (Rakesh, 29 Dec 15:34 "find the real cause in my pc which are making network
         # doctor hangs again and again").
         "name": "pc_diagnose",
@@ -998,6 +1014,66 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _tool_dhcp_loop_detect(self, args):
+        """9.175: detect DHCP DORA loops from the MikroTik log."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            n = int(args.get("n", 400) or 400)
+            log = LG.read_router_log(r, n=n)
+            rows = LG.parse_dhcp_log(log)
+            loops = [x for x in rows if x["is_loop"]]
+            return json.dumps({"scanned_lines": len(log), "loops": loops,
+                                "all_devices": rows[:30],
+                                "note": "Pass each loop's mac to dhcp_loop_fix to unstick it."
+                                        if loops else "No DHCP loops in the sampled window."})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_dhcp_loop_fix(self, args):
+        """9.175: remove stuck leases + ARP for a looping MAC."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            mac = str(args.get("mac", "")).strip()
+            ip = str(args.get("ip", "")).strip()
+            if not mac: return json.dumps({"error": "mac required"})
+            out = LG.fix_dhcp_loop(r, mac, ip)
+            return json.dumps(out)
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_reset_ip_mac_arp(self, args):
+        """9.175: flush dynamic DHCP + dynamic ARP so the router rebuilds clean state."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            include_static = bool(args.get("include_static", False))
+            dhcp = LG.reset_all_dhcp_leases(r, keep_static=(not include_static))
+            arp  = LG.reset_all_arp(r,         keep_static=(not include_static))
+            return json.dumps({"dhcp": dhcp, "arp": arp,
+                                "note": "Dynamic state flushed - every device will re-DHCP within ~30 s."
+                                        + (" Static reservations also removed." if include_static else "")})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _router_or_err(self):
+        """Get a live RouterOS session, or return an error string explaining why not."""
+        try:
+            import nd_routeros as RO
+            cfg = (self.app._settings() or {}).get("router_api") or {}
+            host = cfg.get("host")
+            if not host: return "No MikroTik router configured (Setup -> Router API)."
+            port = int(cfg.get("port") or 0) or None
+            rt = RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
+                              port=port, use_ssl=bool(cfg.get("use_ssl")))
+            return rt
+        except Exception as e:
+            return f"Router connection failed: {e}"
+
     def _tool_pc_diagnose(self, args):
         """9.173: run nd-pc-diagnose.ps1 next to NetworkDoctor.exe and return the report."""
         import os as _os, subprocess as _sp, sys as _sys
@@ -1299,6 +1375,9 @@ class ChatPage:
             if name == "dpdp_retention_list": return self._tool_dpdp_retention(args)
             if name == "nd_health_full": return self._tool_nd_health_full(args)
             if name == "pc_diagnose": return self._tool_pc_diagnose(args)
+            if name == "dhcp_loop_detect": return self._tool_dhcp_loop_detect(args)
+            if name == "dhcp_loop_fix":    return self._tool_dhcp_loop_fix(args)
+            if name == "reset_ip_mac_arp": return self._tool_reset_ip_mac_arp(args)
             if name == "kb_suggest": return self._tool_kb_suggest(args)
             if name == "kb_learn": return self._tool_kb_learn(args)
             if name == "kb_list": return self._tool_kb_list(args)

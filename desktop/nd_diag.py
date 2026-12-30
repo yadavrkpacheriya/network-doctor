@@ -380,7 +380,29 @@ def full_diagnose(app) -> list[dict]:
     except Exception:
         pass
 
-    # --- H. KB suggestions: did we solve this before? Attach the learned fix to each finding. ---
+    # --- H2. DHCP DORA loops on the router (Rakesh, 30 Dec: router log flooding with
+    #        "offering lease ... for MAC" hundreds of times a minute).
+    try:
+        import nd_loopguard as _LG, nd_routeros as _RO
+        cfg = (app._settings() or {}).get("router_api") or {}
+        host = cfg.get("host")
+        if host:
+            try:
+                rt = _RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
+                                   port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                log = _LG.read_router_log(rt, n=400)
+                for row in _LG.parse_dhcp_log(log):
+                    if not row["is_loop"]: continue
+                    out.append({"severity": "warn", "area": "Router",
+                                 "title": f"DHCP loop: {row['mac']} offered {row['offers']}x, never ACKed",
+                                 "why": f"Device MAC {row['mac']} keeps requesting {row['ip']} but never accepts "
+                                        f"the OFFER. Fills the router log, hides other events.",
+                                 "fix": f"Chat: dhcp_loop_fix mac={row['mac']} ip={row['ip']}"})
+            except Exception: pass
+    except Exception:
+        pass
+
+    # --- I. KB suggestions: did we solve this before? Attach the learned fix to each finding. ---
     try:
         import nd_knowledge as _K, nd_core as _C
         for f in out:
