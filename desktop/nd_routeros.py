@@ -190,7 +190,14 @@ def close_all():
 
 
 class RouterOS:
-    def __init__(self, host, user, password, port=None, use_ssl=False, timeout=8):
+    def __init__(self, host, user, password, port=None, use_ssl=False, timeout=3):
+        # 9.180 (Rakesh, 30 Dec 17:25 ui_watchdog_log showed 57 s UI stall at connect()).
+        # Default timeout lowered from 8 s to 3 s. When the router is unreachable (today's TP-Link
+        # gateway steal was the trigger), 8 s per attempt x N concurrent background calls
+        # (gateway_guard + loop_banner + full_diagnose + any chat tool) all compete for the
+        # same TCP connect + GIL + shared pool lock. On a Windows PC with slow DNS resolution or
+        # a half-dead LAN this compounds to 60+ s of apparent UI hang. 3 s is still enough on a
+        # healthy LAN (router typically answers in <50 ms) and now a dead router gives up in 3 s.
         self.host, self.user, self.password = host, user, password
         self.use_ssl = use_ssl
         self.port = port or (API_SSL_PORT if use_ssl else API_PORT)
@@ -251,7 +258,10 @@ class RouterOS:
         lock = _pool_lock(self._key())
         # one conversation at a time on the shared login; if another one runs very long, do not wait for
         # ever - use a login of our own for this one
-        self._lock = lock if lock.acquire(timeout=20) else None
+        # 9.180: shared-login lock timeout cut from 20 s to 3 s. If another caller is holding
+        # the pool lock for more than a few seconds something is wrong - fail fast instead of
+        # piling up stalled workers that each hold the GIL for the full wait.
+        self._lock = lock if lock.acquire(timeout=3) else None
         try:
             with _POOL_GUARD:
                 e = _POOL.pop(self._key(), None) if self._lock else None

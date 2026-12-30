@@ -632,9 +632,13 @@ class HomeTab:
                     if not host:
                         self._loops_cached = []
                         return
+                    # 9.180: explicit 3 s timeout so a dead router doesn't hold this worker (and
+                    # the pool lock + GIL) for the default TCP timeout. The home-banner scan is
+                    # low-priority background work; on a healthy LAN the router answers in <50 ms.
                     rt = RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
-                                      port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
-                    rt.connect()        # 9.178 fix: actually connect before .cmd()
+                                      port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")),
+                                      timeout=3)
+                    rt.connect()
                     log = LG.read_router_log(rt, n=400)
                     new_loops = [x for x in LG.parse_dhcp_log(log) if x["is_loop"]]
                     # Only redraw if the set of looping MACs actually changed
