@@ -294,6 +294,70 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}, "ip": {"type": "string"}}, "required": ["mac"]},
     },
     {
+        # 9.182 (Rakesh, 31 Dec 04:00 "Both" after more Qustodio screenshots).
+        "name": "family_apply_age_preset",
+        "description": "Apply an age-band preset (under_8, 8_to_12, 13_to_17, none) to the child. Replaces blocked_categories with the recommended set for that age.",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, "preset": {"type": "string"}}, "required": ["id", "preset"]},
+    },
+    {
+        "name": "family_block_category",
+        "description": "Block a content category for the child. Category must be one of adult, gambling, games, social, video_long, torrent, proxy_vpn. The enforce loop will block every domain in that list at the MikroTik, so it works for every device the child uses on the office/home Wi-Fi.",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, "category": {"type": "string"}}, "required": ["id", "category"]},
+    },
+    {
+        "name": "family_unblock_category",
+        "description": "Remove a category from the child's blocked_categories list.",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}, "category": {"type": "string"}}, "required": ["id", "category"]},
+    },
+    {
+        "name": "family_list_categories",
+        "description": "Return every known content category and the age-presets that enable them, so Rakesh can see what to pick from.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "family_request_unlock",
+        "description": "Called BY THE KID'S PHONE when they tap a blocked app/site - records the request in an inbox for Rakesh to approve from his admin app. Does NOT unblock anything yet. Rakesh approves via family_approve_unlock, or denies via family_deny_unlock.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "reason": {"type": "string"},
+            "minutes": {"type": "integer"}, "site": {"type": "string"}},
+            "required": ["id"]},
+    },
+    {
+        "name": "family_approve_unlock",
+        "description": "Approve a specific pending unlock request. Grants the unlock for the minutes/site the kid originally asked for.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "request_id": {"type": "string"}},
+            "required": ["id", "request_id"]},
+    },
+    {
+        "name": "family_deny_unlock",
+        "description": "Reject a pending unlock request (removes it from the inbox; no unlock granted).",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "request_id": {"type": "string"}},
+            "required": ["id", "request_id"]},
+    },
+    {
+        "name": "family_live",
+        "description": "Return the live snapshot for a child: block state + reason, usage so far today, current foreground app + location (as last reported by phone-agent), pending unlock requests, recent social-message alerts, device count, category count.",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    },
+    {
+        "name": "family_installed_apps",
+        "description": "Called BY THE KID'S PHONE (phone-agent 1.21.0) once a day: supplies the current installed-app package list. Returns the DIFF so the agent (or Rakesh) can alert on new installs like TikTok.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "apps": {"type": "array", "items": {"type": "string"}}},
+            "required": ["id", "apps"]},
+    },
+    {
+        "name": "family_social_alert",
+        "description": "Called BY THE KID'S PHONE (phone-agent 1.22.0 NotificationListener) when a notification from WhatsApp/Instagram/TikTok/Snapchat matches a concerning keyword. Stores the alert (last 50 kept). Parent-of-minor-on-own-phone use only.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "app": {"type": "string"},
+            "snippet": {"type": "string"},
+            "keywords": {"type": "array", "items": {"type": "string"}}},
+            "required": ["id", "app"]},
+    },
+    {
         # 9.181 (Rakesh, 31 Dec 03:37 "Home" - parental controls after seeing qustodio.com).
         "name": "family_create",
         "description": "Create a per-child profile for parental controls. Group PCs + phone agents under one child's name so screen-time rules apply per CHILD, not per device.",
@@ -1128,6 +1192,71 @@ class ChatPage:
                                            minutes=int(args.get("minutes", 30) or 30),
                                            site=str(args.get("site", "*") or "*")))
 
+    # ---- 9.182 Bundle A ----
+    def _tool_family_preset(self, args):
+        import nd_family as F
+        return json.dumps(F.apply_age_preset(self._fam_dir(), str(args.get("id", "")),
+                                               str(args.get("preset", ""))))
+
+    def _tool_family_block_cat(self, args):
+        import nd_family as F
+        return json.dumps(F.block_category(self._fam_dir(), str(args.get("id", "")),
+                                             str(args.get("category", ""))))
+
+    def _tool_family_unblock_cat(self, args):
+        import nd_family as F
+        ok = F.unblock_category(self._fam_dir(), str(args.get("id", "")),
+                                 str(args.get("category", "")))
+        return json.dumps({"ok": ok})
+
+    def _tool_family_cats(self, args):
+        import nd_family_filter as FF
+        return json.dumps({
+            "categories": {c: FF.category_domains(c)[:5] + ["..."] for c in FF.list_categories()},
+            "presets": {p: FF.preset_categories(p) for p in FF.list_presets()},
+        })
+
+    def _tool_family_req_unlock(self, args):
+        import nd_family as F
+        return json.dumps(F.request_unlock(self._fam_dir(), str(args.get("id", "")),
+                                             reason=str(args.get("reason", "")),
+                                             minutes=int(args.get("minutes", 30) or 30),
+                                             site=str(args.get("site", "*") or "*")))
+
+    def _tool_family_approve(self, args):
+        import nd_family as F
+        return json.dumps(F.approve_unlock_request(self._fam_dir(),
+                                                     str(args.get("id", "")),
+                                                     str(args.get("request_id", ""))))
+
+    def _tool_family_deny(self, args):
+        import nd_family as F
+        ok = F.deny_unlock_request(self._fam_dir(), str(args.get("id", "")),
+                                    str(args.get("request_id", "")))
+        return json.dumps({"ok": ok})
+
+    def _tool_family_live(self, args):
+        import nd_family as F
+        store = F.load(self._fam_dir())
+        p = store["profiles"].get(str(args.get("id", "")))
+        if not p: return json.dumps({"error": "profile not found"})
+        return json.dumps(F.live_view(p))
+
+    def _tool_family_installed(self, args):
+        import nd_family as F
+        return json.dumps(F.update_installed_apps(self._fam_dir(),
+                                                    str(args.get("id", "")),
+                                                    list(args.get("apps") or [])))
+
+    def _tool_family_social(self, args):
+        import nd_family as F, nd_family_filter as FF
+        snippet = str(args.get("snippet", ""))
+        # If the phone-agent didn't pre-match, do it here too so we never miss one.
+        kws = list(args.get("keywords") or []) or FF.match_keywords(snippet)
+        ok = F.record_social_alert(self._fam_dir(), str(args.get("id", "")),
+                                     str(args.get("app", "")), snippet, kws)
+        return json.dumps({"ok": ok, "keywords_matched": kws})
+
     def _with_router(self, work):
         """9.178 (Rakesh, 30 Dec 16:45 "app is not even working properly its stop responding
         after every click"). Wrapper that gets a connected router, runs work(router), ALWAYS
@@ -1532,6 +1661,16 @@ class ChatPage:
             if name == "family_blocks":       return self._tool_family_blocks(args)
             if name == "family_list":         return self._tool_family_list(args)
             if name == "family_unlock":       return self._tool_family_unlock(args)
+            if name == "family_apply_age_preset": return self._tool_family_preset(args)
+            if name == "family_block_category":   return self._tool_family_block_cat(args)
+            if name == "family_unblock_category": return self._tool_family_unblock_cat(args)
+            if name == "family_request_unlock":   return self._tool_family_req_unlock(args)
+            if name == "family_approve_unlock":   return self._tool_family_approve(args)
+            if name == "family_deny_unlock":      return self._tool_family_deny(args)
+            if name == "family_live":             return self._tool_family_live(args)
+            if name == "family_installed_apps":   return self._tool_family_installed(args)
+            if name == "family_social_alert":     return self._tool_family_social(args)
+            if name == "family_list_categories":  return self._tool_family_cats(args)
             if name == "kb_suggest": return self._tool_kb_suggest(args)
             if name == "kb_learn": return self._tool_kb_learn(args)
             if name == "kb_list": return self._tool_kb_list(args)

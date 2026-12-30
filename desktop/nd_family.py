@@ -77,11 +77,22 @@ def create(data_dir, name: str, age: int = 0) -> dict:
     pid, n = base, 1
     while pid in store["profiles"]:
         n += 1; pid = f"{base}{n}"
+    # 9.182: age_preset auto-suggested from age (none for 0/unset); category list starts empty.
+    # pending_unlock_requests = inbox for kid-initiated unlock asks awaiting Rakesh's approval.
+    # installed_apps = list reported by the phone-agent; diff triggers a "new app" alert.
+    # social_alerts = recent flagged notification matches from phone-agent 1.22.0.
+    from nd_family_filter import resolve_age_preset
     store["profiles"][pid] = {
         "id": pid, "name": name, "age": int(age or 0),
         "devices": [], "daily_cap_mins": 0, "blocked_hours": [],
         "blocked_sites": [], "blocked_apps": [], "sleep_days": [0,1,2,3,4],
         "weekend_hours": [], "usage_today": {"date": "", "mins": 0}, "unlocks": [],
+        "age_preset": resolve_age_preset(age),
+        "blocked_categories": [],
+        "pending_unlock_requests": [],
+        "installed_apps": [],
+        "social_alerts": [],
+        "last_seen": {"location": None, "foreground_app": None, "ts": 0},
     }
     _save(data_dir, store)
     return {"ok": True, "id": pid}
@@ -236,6 +247,184 @@ def grant_unlock(data_dir, profile_id: str, minutes: int = 30, site: str = "*") 
     p["unlocks"] = p["unlocks"][-10:]
     _save(data_dir, store)
     return {"ok": True, "until": until, "minutes": minutes}
+
+
+# ---- 9.182 Bundle A additions ----------------------------------------
+
+def apply_age_preset(data_dir, profile_id: str, preset: str) -> dict:
+    """Set the profile's age_preset and replace blocked_categories with that preset's set."""
+    import nd_family_filter as FF
+    if preset not in FF.list_presets():
+        return {"ok": False, "error": f"unknown preset '{preset}'",
+                "valid": FF.list_presets()}
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return {"ok": False, "error": "profile not found"}
+    p["age_preset"] = preset
+    p["blocked_categories"] = FF.preset_categories(preset)
+    _save(data_dir, store)
+    return {"ok": True, "preset": preset, "categories": p["blocked_categories"]}
+
+
+def block_category(data_dir, profile_id: str, category: str) -> dict:
+    import nd_family_filter as FF
+    if category not in FF.list_categories():
+        return {"ok": False, "error": f"unknown category '{category}'",
+                "valid": FF.list_categories()}
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return {"ok": False, "error": "profile not found"}
+    cats = p.setdefault("blocked_categories", [])
+    if category not in cats:
+        cats.append(category); _save(data_dir, store)
+    return {"ok": True, "categories": cats}
+
+
+def unblock_category(data_dir, profile_id: str, category: str) -> bool:
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return False
+    cats = p.setdefault("blocked_categories", [])
+    if category in cats:
+        cats.remove(category); _save(data_dir, store); return True
+    return False
+
+
+def all_blocked_sites(profile: dict) -> list[str]:
+    """Union of explicit blocked_sites + every site from the profile's blocked_categories.
+    This is what the enforce loop pushes to the router."""
+    import nd_family_filter as FF
+    out = list(profile.get("blocked_sites") or [])
+    seen = set(out)
+    for d in FF.all_blocked_domains(profile.get("blocked_categories") or []):
+        if d not in seen: seen.add(d); out.append(d)
+    return out
+
+
+# ---- Request-to-unlock (kid asks, parent approves) ---------------------
+
+def request_unlock(data_dir, profile_id: str, reason: str = "", minutes: int = 30,
+                    site: str = "*") -> dict:
+    """The kid's phone-agent calls this when a blocked app/site is tapped. Adds to an inbox
+    for Rakesh to approve from his admin app / chat; nothing is unblocked yet."""
+    import time as _t
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return {"ok": False, "error": "profile not found"}
+    inbox = p.setdefault("pending_unlock_requests", [])
+    req_id = f"rq{int(_t.time())}"
+    inbox.append({"id": req_id, "ts": int(_t.time()),
+                   "reason": (reason or "")[:200],
+                   "minutes": int(minutes or 30),
+                   "site": site or "*"})
+    # keep newest 20
+    p["pending_unlock_requests"] = inbox[-20:]
+    _save(data_dir, store)
+    return {"ok": True, "request_id": req_id}
+
+
+def approve_unlock_request(data_dir, profile_id: str, request_id: str) -> dict:
+    """Rakesh approves a specific pending request. Removes it from the inbox and
+    grants the unlock with the minutes/site the request originally asked for."""
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return {"ok": False, "error": "profile not found"}
+    inbox = p.get("pending_unlock_requests") or []
+    req = next((r for r in inbox if r.get("id") == request_id), None)
+    if not req: return {"ok": False, "error": "request not found"}
+    p["pending_unlock_requests"] = [r for r in inbox if r.get("id") != request_id]
+    _save(data_dir, store)
+    return grant_unlock(data_dir, profile_id, minutes=int(req.get("minutes", 30)),
+                         site=req.get("site", "*"))
+
+
+def deny_unlock_request(data_dir, profile_id: str, request_id: str) -> bool:
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return False
+    inbox = p.get("pending_unlock_requests") or []
+    kept = [r for r in inbox if r.get("id") != request_id]
+    if len(kept) != len(inbox):
+        p["pending_unlock_requests"] = kept; _save(data_dir, store); return True
+    return False
+
+
+# ---- Live view (what is this child doing right now) --------------------
+
+def live_view(profile: dict, extras: dict | None = None) -> dict:
+    """Snapshot the admin app shows for a child: block state, usage so far today,
+    current foreground app + location (as last reported by phone-agent), pending unlock
+    requests, recent social alerts. `extras` optionally merges router/DNS stats."""
+    block, reason = should_block_now(profile)
+    ut = profile.get("usage_today") or {}
+    ls = profile.get("last_seen") or {}
+    return {
+        "id": profile.get("id"), "name": profile.get("name"),
+        "age": profile.get("age"), "age_preset": profile.get("age_preset", "none"),
+        "blocked_now": block, "block_reason": reason,
+        "used_minutes_today": int(ut.get("mins", 0)),
+        "daily_cap_mins": int(profile.get("daily_cap_mins", 0)),
+        "foreground_app": ls.get("foreground_app"),
+        "location": ls.get("location"),
+        "last_seen_ts": ls.get("ts", 0),
+        "pending_unlock_requests": list(profile.get("pending_unlock_requests") or []),
+        "recent_social_alerts": list(profile.get("social_alerts") or [])[-10:],
+        "device_count": len(profile.get("devices") or []),
+        "category_count": len(profile.get("blocked_categories") or []),
+        **(extras or {}),
+    }
+
+
+# ---- Installed-apps tracking (phone-agent 1.21.0 posts this) ----------
+
+def update_installed_apps(data_dir, profile_id: str, apps: list[str]) -> dict:
+    """Phone-agent posts the current installed-apps list; diff against previous = new apps.
+    Returns the newly-seen packages so the caller can alert on them."""
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return {"ok": False, "error": "profile not found"}
+    prev = set(p.get("installed_apps") or [])
+    now = set(apps or [])
+    new = sorted(now - prev)
+    removed = sorted(prev - now)
+    p["installed_apps"] = sorted(now)
+    _save(data_dir, store)
+    return {"ok": True, "new": new, "removed": removed, "total": len(now)}
+
+
+# ---- Social-message alert (phone-agent 1.22.0 posts flagged matches) --
+
+def record_social_alert(data_dir, profile_id: str, app: str, snippet: str,
+                         keywords: list[str]) -> bool:
+    """Flagged notification snippet arrives from phone-agent. We keep a short rolling log;
+    the caller is also responsible for push-notifying Rakesh. The snippet is stored as-is -
+    it's already truncated by the phone-agent (max ~200 chars) to limit what sits on disk."""
+    import time as _t
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return False
+    alerts = p.setdefault("social_alerts", [])
+    alerts.append({"ts": int(_t.time()), "app": str(app or "")[:40],
+                    "snippet": str(snippet or "")[:200],
+                    "keywords": list(keywords or [])})
+    p["social_alerts"] = alerts[-50:]       # keep last 50
+    _save(data_dir, store)
+    return True
+
+
+def record_last_seen(data_dir, profile_id: str, foreground_app: str | None = None,
+                      location: str | None = None) -> bool:
+    import time as _t
+    store = load(data_dir)
+    p = store["profiles"].get(profile_id)
+    if not p: return False
+    ls = p.get("last_seen") or {}
+    if foreground_app is not None: ls["foreground_app"] = str(foreground_app)[:60]
+    if location is not None:       ls["location"]       = str(location)[:120]
+    ls["ts"] = int(_t.time())
+    p["last_seen"] = ls
+    _save(data_dir, store)
+    return True
 
 
 def record_usage(data_dir, profile_id: str, minutes_used: int) -> bool:

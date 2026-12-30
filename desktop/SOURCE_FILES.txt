@@ -59,6 +59,7 @@ nd_identity.py
 nd_knowledge.py
 nd_loopguard.py
 nd_family.py
+nd_family_filter.py
 nd_ipintel.py
 nd_ipmap.py
 nd_remotedesktop.py

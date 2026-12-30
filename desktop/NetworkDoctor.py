@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.181"
+VERSION = "9.182"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5965,6 +5965,12 @@ class App(tk.Tk):
                                     try:
                                         if block: _NC.block_device(rt, mac)
                                         else:     _NC.unblock_device(rt, mac)
+                                    except Exception: pass
+                                # 9.182: category + explicit site blocks push to router too
+                                # (so a site stays blocked even during allowed hours).
+                                sites = _F.all_blocked_sites(p)
+                                for s in sites:
+                                    try: _NC.block_site(rt, s)
                                     except Exception: pass
                                 if not block:
                                     _F.record_usage(_C.DATA_DIR, p["id"], 1)
