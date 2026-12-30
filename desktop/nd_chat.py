@@ -1031,88 +1031,83 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    def _with_router(self, work):
+        """9.178 (Rakesh, 30 Dec 16:45 "app is not even working properly its stop responding
+        after every click"). Wrapper that gets a connected router, runs work(router), ALWAYS
+        closes the socket. The 9.175-9.177 code opened sockets and never closed them - every
+        tool call leaked a handle, piling up over time."""
+        r = self._router_or_err()
+        if isinstance(r, str):
+            return {"error": r}
+        try:
+            return work(r)
+        except Exception as e:
+            return {"error": str(e)}
+        finally:
+            try: r.close()
+            except Exception: pass
+
     def _tool_dhcp_loop_detect(self, args):
         """9.175: detect DHCP DORA loops from the MikroTik log."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            n = int(args.get("n", 400) or 400)
+        import nd_loopguard as LG
+        n = int(args.get("n", 400) or 400)
+        def _w(r):
             log = LG.read_router_log(r, n=n)
             rows = LG.parse_dhcp_log(log)
             loops = [x for x in rows if x["is_loop"]]
-            return json.dumps({"scanned_lines": len(log), "loops": loops,
-                                "all_devices": rows[:30],
-                                "note": "Pass each loop's mac to dhcp_loop_fix to unstick it."
-                                        if loops else "No DHCP loops in the sampled window."})
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+            return {"scanned_lines": len(log), "loops": loops, "all_devices": rows[:30],
+                     "note": "Pass each loop's mac to dhcp_loop_fix to unstick it."
+                             if loops else "No DHCP loops in the sampled window."}
+        return json.dumps(self._with_router(_w))
 
     def _tool_dhcp_loop_fix(self, args):
         """9.175: remove stuck leases + ARP for a looping MAC."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            mac = str(args.get("mac", "")).strip()
-            ip = str(args.get("ip", "")).strip()
-            if not mac: return json.dumps({"error": "mac required"})
-            out = LG.fix_dhcp_loop(r, mac, ip)
-            return json.dumps(out)
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+        import nd_loopguard as LG
+        mac = str(args.get("mac", "")).strip()
+        ip = str(args.get("ip", "")).strip()
+        if not mac: return json.dumps({"error": "mac required"})
+        return json.dumps(self._with_router(lambda r: LG.fix_dhcp_loop(r, mac, ip)))
 
     def _tool_block_loop(self, args):
         """9.177: block a loop-maker on the firewall."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            mac = str(args.get("mac", "")).strip()
-            if not mac: return json.dumps({"error": "mac required"})
-            return json.dumps(LG.block_loop_device(r, mac))
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+        import nd_loopguard as LG
+        mac = str(args.get("mac", "")).strip()
+        if not mac: return json.dumps({"error": "mac required"})
+        return json.dumps(self._with_router(lambda r: LG.block_loop_device(r, mac)))
 
     def _tool_unblock_loop(self, args):
         """9.177: remove the loop-block."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            mac = str(args.get("mac", "")).strip()
-            if not mac: return json.dumps({"error": "mac required"})
-            return json.dumps(LG.unblock_loop_device(r, mac))
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+        import nd_loopguard as LG
+        mac = str(args.get("mac", "")).strip()
+        if not mac: return json.dumps({"error": "mac required"})
+        return json.dumps(self._with_router(lambda r: LG.unblock_loop_device(r, mac)))
 
     def _tool_list_loop_blocks(self, args):
         """9.177: list every current loop-block."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            return json.dumps({"blocks": LG.list_loop_blocks(r)})
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+        import nd_loopguard as LG
+        return json.dumps(self._with_router(lambda r: {"blocks": LG.list_loop_blocks(r)}))
 
     def _tool_reset_ip_mac_arp(self, args):
         """9.175: flush dynamic DHCP + dynamic ARP so the router rebuilds clean state."""
-        try:
-            import nd_loopguard as LG
-            r = self._router_or_err()
-            if isinstance(r, str): return json.dumps({"error": r})
-            include_static = bool(args.get("include_static", False))
+        import nd_loopguard as LG
+        include_static = bool(args.get("include_static", False))
+        def _w(r):
             dhcp = LG.reset_all_dhcp_leases(r, keep_static=(not include_static))
             arp  = LG.reset_all_arp(r,         keep_static=(not include_static))
-            return json.dumps({"dhcp": dhcp, "arp": arp,
-                                "note": "Dynamic state flushed - every device will re-DHCP within ~30 s."
-                                        + (" Static reservations also removed." if include_static else "")})
-        except Exception as e:
-            return json.dumps({"error": str(e)})
+            return {"dhcp": dhcp, "arp": arp,
+                     "note": "Dynamic state flushed - every device will re-DHCP within ~30 s."
+                             + (" Static reservations also removed." if include_static else "")}
+        return json.dumps(self._with_router(_w))
 
     def _router_or_err(self):
-        """Get a live RouterOS session, or return an error string explaining why not."""
+        """Get a CONNECTED RouterOS session, or return an error string explaining why not.
+
+        9.178 (Rakesh, 30 Dec 16:45 "app is not even working properly its stop responding after
+        every click"). BUG FIX: the 9.175-9.177 code created a RouterOS object but never called
+        connect() / didn't use the pooled 'with' context, so every router call silently failed
+        with 'not connected' and the loop detect/fix/block all did nothing while the UI tried
+        to show their results. Now we explicitly connect() so .cmd() actually talks to the router.
+        Callers who get a live session here MUST .close() it after use."""
         try:
             import nd_routeros as RO
             cfg = (self.app._settings() or {}).get("router_api") or {}
@@ -1121,6 +1116,7 @@ class ChatPage:
             port = int(cfg.get("port") or 0) or None
             rt = RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
                               port=port, use_ssl=bool(cfg.get("use_ssl")))
+            rt.connect()
             return rt
         except Exception as e:
             return f"Router connection failed: {e}"

@@ -387,9 +387,11 @@ def full_diagnose(app) -> list[dict]:
         cfg = (app._settings() or {}).get("router_api") or {}
         host = cfg.get("host")
         if host:
+            rt = None
             try:
                 rt = _RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
                                    port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                rt.connect()        # 9.178 fix: was failing silently with "not connected"
                 log = _LG.read_router_log(rt, n=400)
                 for row in _LG.parse_dhcp_log(log):
                     if not row["is_loop"]: continue
@@ -399,6 +401,10 @@ def full_diagnose(app) -> list[dict]:
                                         f"the OFFER. Fills the router log, hides other events.",
                                  "fix": f"Chat: dhcp_loop_fix mac={row['mac']} ip={row['ip']}"})
             except Exception: pass
+            finally:
+                try:
+                    if rt is not None: rt.close()
+                except Exception: pass
     except Exception:
         pass
 

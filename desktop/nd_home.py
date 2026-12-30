@@ -608,8 +608,15 @@ class HomeTab:
                             % (len(rows), ("- Saved: %s\n" % saved) if saved else ""))
 
     def _refresh_loop_banner(self):
-        """9.176: show / hide the red DHCP-loop banner based on a cached scan. The scan runs on a
-        worker every 2 min; the banner just reads the cached result so the UI never blocks."""
+        """9.176/9.178: show / hide the red DHCP-loop banner based on a cached scan. Runs on a
+        worker every 2 min; the banner reads the cached result so the UI never blocks.
+
+        9.178 (Rakesh, 30 Dec 16:45 "app is not even working properly its stop responding after
+        every click"). BUG FIX: the old code created a RouterOS object but never called
+        connect() - every scan silently failed. And the socket never closed, leaking a handle
+        each cycle. Also _paint_loop_banner was called on every home refresh (every 6 s) even
+        when nothing changed, thrashing the Tk layout. Now: only paint when the loops list
+        actually changes."""
         import threading, time as _t
         now = _t.time()
         age = now - getattr(self, "_loops_cached_at", 0)
@@ -617,6 +624,7 @@ class HomeTab:
             self._loops_scanning = True
             app = self.app
             def _bg():
+                rt = None
                 try:
                     import nd_loopguard as LG, nd_routeros as RO
                     cfg = (app._settings() or {}).get("router_api") or {}
@@ -626,17 +634,28 @@ class HomeTab:
                         return
                     rt = RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
                                       port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                    rt.connect()        # 9.178 fix: actually connect before .cmd()
                     log = LG.read_router_log(rt, n=400)
-                    self._loops_cached = [x for x in LG.parse_dhcp_log(log) if x["is_loop"]]
+                    new_loops = [x for x in LG.parse_dhcp_log(log) if x["is_loop"]]
+                    # Only redraw if the set of looping MACs actually changed
+                    if {l["mac"] for l in (self._loops_cached or [])} != {l["mac"] for l in new_loops}:
+                        self._loops_cached = new_loops
+                        try: app.q.put(("call", self._paint_loop_banner))
+                        except Exception: pass
+                    else:
+                        self._loops_cached = new_loops          # update counts silently
                 except Exception:
-                    self._loops_cached = []
+                    pass        # keep last good state on error
                 finally:
                     self._loops_cached_at = _t.time()
                     self._loops_scanning = False
-                    try: app.q.put(("call", self._paint_loop_banner))
+                    # 9.178: close the socket EVERY time, prevents handle leak.
+                    try:
+                        if rt is not None: rt.close()
                     except Exception: pass
             threading.Thread(target=_bg, daemon=True).start()
-        self._paint_loop_banner()
+        # 9.178: do NOT repaint on every refresh call - only when the worker actually changed
+        # the loop set (handled above). The initial paint happens from __init__.
 
     def _paint_loop_banner(self):
         """Draw or hide the loop banner based on self._loops_cached."""
@@ -676,11 +695,16 @@ class HomeTab:
                 cfg = (app._settings() or {}).get("router_api") or {}
                 rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
                                   port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                rt.connect()        # 9.178
                 blocked = 0
-                for lp in loops:
-                    try:
-                        out = LG.block_loop_device(rt, lp["mac"])
-                        if out.get("ok"): blocked += 1
+                try:
+                    for lp in loops:
+                        try:
+                            out = LG.block_loop_device(rt, lp["mac"])
+                            if out.get("ok"): blocked += 1
+                        except Exception: pass
+                finally:
+                    try: rt.close()
                     except Exception: pass
                 app.q.put(("call", lambda: messagebox.showinfo(
                     "Loop makers BLOCKED",
@@ -716,11 +740,16 @@ class HomeTab:
                 cfg = (app._settings() or {}).get("router_api") or {}
                 rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
                                   port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                rt.connect()        # 9.178
                 fixed = 0
-                for lp in loops:
-                    try:
-                        out = LG.fix_dhcp_loop(rt, lp["mac"], lp.get("ip", ""))
-                        if out.get("ok"): fixed += 1
+                try:
+                    for lp in loops:
+                        try:
+                            out = LG.fix_dhcp_loop(rt, lp["mac"], lp.get("ip", ""))
+                            if out.get("ok"): fixed += 1
+                        except Exception: pass
+                finally:
+                    try: rt.close()
                     except Exception: pass
                 app.q.put(("call", lambda: messagebox.showinfo(
                     "Loops fixed",
@@ -759,7 +788,12 @@ class HomeTab:
                     cfg = (app._settings() or {}).get("router_api") or {}
                     rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
                                       port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
-                    LG.fix_dhcp_loop(rt, m, ip if ip != "-" else "")
+                    rt.connect()        # 9.178
+                    try:
+                        LG.fix_dhcp_loop(rt, m, ip if ip != "-" else "")
+                    finally:
+                        try: rt.close()
+                        except Exception: pass
                     app.q.put(("call", lambda: tv.delete(sel[0])))
                 except Exception: pass
             threading.Thread(target=_bg, daemon=True).start()

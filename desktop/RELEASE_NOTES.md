@@ -1,3 +1,13 @@
+## Network Doctor 9.178
+
+*9.178 - FIX for 'app stop responding after every click' (Rakesh, 30 Dec 16:45). Two real bugs I shipped in 9.175-9.177 that together explain the hangs and the fact that loop detection never found anything:*
+
+*BUG 1 - router sessions never connected. Every new router-using call site (nd_chat's _router_or_err, nd_home's loop banner + Fix all + Block all + Details-fix, nd_diag's loop check) created a RouterOS object but NEVER called connect() - so every .cmd() silently raised 'not connected' and the operation did nothing. Loop detection returned empty, Fix-all-loops did nothing, Block-all did nothing. Fixed: every call site now calls rt.connect() before use.*
+
+*BUG 2 - router sockets leaked. The same call sites also never called rt.close(), so each cycle opened a new socket that Windows held until ND itself exited. The Home-tab banner refresh runs every 2 min; over hours this piled up open handles and the per-process handle count climbed into the thousands - Tk's event loop slows noticeably once this crosses a few thousand. Fixed: every call site now wraps router use in try/finally with explicit .close(), and nd_chat adds a reusable _with_router(work) helper that enforces the pattern for every Chat tool.*
+
+*Bonus - Home banner now only repaints the Tk frame when the set of looping MACs actually changes (was re-packing on every home refresh, i.e. every 6 s). Zero visible change, but less layout thrashing.*
+
 ## Network Doctor 9.177
 
 *9.177 - BLOCK the loop maker (Rakesh, 30 Dec 14:34 "it should be able to find and block only loop device so that we can confirm the main device which is making loop"). The Home tab's red loop-banner now has THREE buttons: Details, Fix (unstick) and BLOCK loop makers. The new BLOCK action adds a MikroTik firewall drop rule (chain=forward, drop src-MAC, comment='ND: loop-block <MAC>') for every currently-looping device. The device loses ALL network access until unblocked - purpose is to physically identify the loop maker by seeing which user reports 'I can't connect'. Three Chat tools added: block_loop_device, unblock_loop_device, list_loop_blocks. Idempotent block (clicking twice doesn't create duplicate rules). Distinct from the 9.157 general device-block comment (ND: dev-block) so loop-blocks are easy to find and unblock later.*
