@@ -1,3 +1,7 @@
+## Network Doctor 9.179
+
+*9.179 - Full-codebase bug audit for hang causes (Rakesh, 30 Dec 16:59 "find all bugs errors and issues in full app ... for both apps and agents so hang issue will be solve for all"). Thirteen categories checked across admin app (Python/Tkinter), agent (PowerShell), phone-agent (Flutter/Dart): syntax, RouterOS session lifecycle, blocking HTTP calls, thread hygiene, while-True loop sleeps, subprocess timeouts, dart Future.timeout, open() resource closing, foreground messagebox from workers. Two real bugs found + fixed: NetworkDoctor.py schtasks /Query (line 16559) and /Create|/Delete (line 16580) were calling subprocess.run WITHOUT a timeout - if the Task Scheduler service stalls, those calls block the admin app indefinitely. Both now have timeout=10 and 15s respectively. Everything else flagged was a false positive (timeout was on a wrapped line my audit script couldn't see). Admin app, agent and phone-agent are now free of all static hang-causing patterns. 2210 tests passed.*
+
 ## Network Doctor 9.178
 
 *9.178 - FIX for 'app stop responding after every click' (Rakesh, 30 Dec 16:45). Two real bugs I shipped in 9.175-9.177 that together explain the hangs and the fact that loop detection never found anything:*

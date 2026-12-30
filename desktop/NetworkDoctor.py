@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.178"
+VERSION = "9.179"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -16556,8 +16556,9 @@ class App(tk.Tk):
     def _autostart_enabled(self):
         try:
             if core.IS_WIN:
+                # 9.179 audit: added timeout - schtasks can hang on a stuck Task Scheduler service.
                 r = subprocess.run(["schtasks", "/Query", "/TN", self.TASK_NAME], capture_output=True,
-                                   stdin=subprocess.DEVNULL, creationflags=0x08000000)
+                                   stdin=subprocess.DEVNULL, creationflags=0x08000000, timeout=10)
                 return r.returncode == 0
             if core.IS_MAC:
                 return os.path.exists(self._plist_path())
@@ -16578,7 +16579,7 @@ class App(tk.Tk):
                 else:
                     cmd = ["schtasks", "/Delete", "/TN", self.TASK_NAME, "/F"]
                 r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                   creationflags=0x08000000, errors="replace")
+                                   creationflags=0x08000000, errors="replace", timeout=15)
                 ok, err = r.returncode == 0, (r.stderr or r.stdout).strip()
             elif core.IS_MAC:
                 p = self._plist_path()
