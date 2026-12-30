@@ -117,6 +117,23 @@ class HomeTab:
                   command=self._dismiss_claude).pack(side="right", padx=(0, 8))
         # packed/unpacked in refresh() depending on whether anything needs Claude
 
+        # 9.176 (Rakesh, 30 Dec 14:02 "show me loop making device after installing"). Prominent
+        # RED banner that only appears when a DHCP DORA loop is detected on the MikroTik. Names
+        # the stuck device (MAC + IP) and has one-click "Fix now" + "Fix all loops" buttons.
+        # Updated every 2 min by the home refresh; invisible when no loop.
+        self.loop_bar = tk.Frame(b, bg="#fee4e2", highlightbackground="#d92d20", highlightthickness=2,
+                                  padx=14, pady=10)
+        self.var_loop = tk.StringVar(value="")
+        tk.Label(self.loop_bar, textvariable=self.var_loop, font=(FONT, 11, "bold"), bg="#fee4e2",
+                 fg="#b42318", justify="left", wraplength=620).pack(side="left", anchor="w")
+        tk.Button(self.loop_bar, text="Fix all loops now", font=(FONT, 10, "bold"), bg="#b42318", fg="white",
+                  relief="flat", padx=14, pady=4, cursor="hand2",
+                  command=self._fix_all_loops).pack(side="right")
+        tk.Button(self.loop_bar, text="Details", font=(FONT, 9), bg="#fee4e2",
+                  fg="#b42318", relief="flat", padx=8, pady=4, cursor="hand2",
+                  command=self._show_loop_details).pack(side="right", padx=(0, 8))
+        self._loops_cached = []        # list of {mac, ip, offers, acks} from nd_loopguard
+
         cards = tk.Frame(b, bg=BG)
         self.cards_frame = cards
         cards.pack(fill="x")
@@ -587,6 +604,123 @@ class HomeTab:
                             "Just paste (Ctrl+V) into Claude and send - it has everything to give a permanent fix."
                             % (len(rows), ("- Saved: %s\n" % saved) if saved else ""))
 
+    def _refresh_loop_banner(self):
+        """9.176: show / hide the red DHCP-loop banner based on a cached scan. The scan runs on a
+        worker every 2 min; the banner just reads the cached result so the UI never blocks."""
+        import threading, time as _t
+        now = _t.time()
+        age = now - getattr(self, "_loops_cached_at", 0)
+        if age > 120 and not getattr(self, "_loops_scanning", False):
+            self._loops_scanning = True
+            app = self.app
+            def _bg():
+                try:
+                    import nd_loopguard as LG, nd_routeros as RO
+                    cfg = (app._settings() or {}).get("router_api") or {}
+                    host = cfg.get("host")
+                    if not host:
+                        self._loops_cached = []
+                        return
+                    rt = RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
+                                      port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                    log = LG.read_router_log(rt, n=400)
+                    self._loops_cached = [x for x in LG.parse_dhcp_log(log) if x["is_loop"]]
+                except Exception:
+                    self._loops_cached = []
+                finally:
+                    self._loops_cached_at = _t.time()
+                    self._loops_scanning = False
+                    try: app.q.put(("call", self._paint_loop_banner))
+                    except Exception: pass
+            threading.Thread(target=_bg, daemon=True).start()
+        self._paint_loop_banner()
+
+    def _paint_loop_banner(self):
+        """Draw or hide the loop banner based on self._loops_cached."""
+        loops = self._loops_cached or []
+        if loops:
+            names = ", ".join(f"{l['mac']}({l.get('ip','-')})" for l in loops[:3])
+            more = f" +{len(loops) - 3} more" if len(loops) > 3 else ""
+            self.var_loop.set(f"{len(loops)} device(s) stuck in DHCP loop - flooding your router's log:\n"
+                               f"  {names}{more}")
+            try: self.loop_bar.pack(fill="x", pady=(0, 10), before=self.cards_frame)
+            except Exception: pass
+        else:
+            try: self.loop_bar.pack_forget()
+            except Exception: pass
+
+    def _fix_all_loops(self):
+        """9.176: Chat tool dhcp_loop_fix for every currently-looping device, in one go."""
+        import threading
+        from tkinter import messagebox
+        loops = list(self._loops_cached or [])
+        if not loops:
+            messagebox.showinfo("No loops", "No DHCP loops are active right now.")
+            return
+        if not messagebox.askyesno("Fix all loops",
+                                   f"Unstick {len(loops)} device(s) that are stuck in a DHCP loop?\n\n" +
+                                   "\n".join(f"- {l['mac']}  ({l['ip']})  {l['offers']} offers"
+                                             for l in loops[:8]) +
+                                   "\n\nEach device gets its static reservation, dynamic lease and ARP "
+                                   "entry removed on the MikroTik. Device re-DHCPs cleanly within 30 s."):
+            return
+        app = self.app
+        def _bg():
+            try:
+                import nd_loopguard as LG, nd_routeros as RO
+                cfg = (app._settings() or {}).get("router_api") or {}
+                rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
+                                  port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                fixed = 0
+                for lp in loops:
+                    try:
+                        out = LG.fix_dhcp_loop(rt, lp["mac"], lp.get("ip", ""))
+                        if out.get("ok"): fixed += 1
+                    except Exception: pass
+                app.q.put(("call", lambda: messagebox.showinfo(
+                    "Loops fixed",
+                    f"Unstuck {fixed} of {len(loops)} device(s). They re-DHCP within 30 s.\n\n"
+                    "If the same loop returns in 5-10 min, the device itself is broken "
+                    "(driver crash or faulty WiFi chip) - identify it from the MAC and reboot/replace it.")))
+            except Exception as e:
+                app.q.put(("call", lambda: messagebox.showerror("Loop fix failed", str(e))))
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _show_loop_details(self):
+        """9.176: Open a window listing every looping device with per-row Fix and Copy MAC."""
+        import tkinter as _tk
+        from tkinter import ttk as _ttk
+        loops = list(self._loops_cached or [])
+        if not loops: return
+        app = self.app
+        w = _tk.Toplevel(app); w.title("DHCP loop devices")
+        w.geometry("620x320")
+        cols = ("mac", "ip", "offers", "acks")
+        tv = _ttk.Treeview(w, columns=cols, show="headings")
+        for c, t, cw in (("mac", "MAC address", 180), ("ip", "IP", 120), ("offers", "Offers", 80), ("acks", "ACKs", 80)):
+            tv.heading(c, text=t); tv.column(c, width=cw, anchor="w")
+        for l in loops:
+            tv.insert("", "end", values=(l["mac"], l.get("ip", "-"), l["offers"], l["acks"]))
+        tv.pack(fill="both", expand=True, padx=8, pady=8)
+        bar = _ttk.Frame(w); bar.pack(fill="x", pady=6, padx=8)
+        def _fix_sel():
+            sel = tv.selection()
+            if not sel: return
+            m, ip = tv.item(sel[0], "values")[0], tv.item(sel[0], "values")[1]
+            import threading
+            def _bg():
+                try:
+                    import nd_loopguard as LG, nd_routeros as RO
+                    cfg = (app._settings() or {}).get("router_api") or {}
+                    rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
+                                      port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                    LG.fix_dhcp_loop(rt, m, ip if ip != "-" else "")
+                    app.q.put(("call", lambda: tv.delete(sel[0])))
+                except Exception: pass
+            threading.Thread(target=_bg, daemon=True).start()
+        _ttk.Button(bar, text="Fix selected", command=_fix_sel).pack(side="left")
+        _ttk.Button(bar, text="Close", command=w.destroy).pack(side="right")
+
     def _dismiss_claude(self):
         """Hide the current recurring issues from the 'Send to Claude' banner for good - for things the user has
         decided are acceptable or already handled, so the banner stops nagging (Rakesh, 15 Dec: "can't be seen
@@ -671,6 +805,9 @@ class HomeTab:
             self.claude_bar.pack(fill="x", pady=(0, 10), before=self.cards_frame)
         else:
             self.claude_bar.pack_forget()
+
+        # 9.176 (Rakesh, 30 Dec 14:02): the LOOP banner.
+        self._refresh_loop_banner()
         on = [d for d in app.devices if d.get("online")]
         meta = (app.raw or {}).get("meta", {}) if app.raw else {}
         new = len(meta.get("new_macs") or [])
