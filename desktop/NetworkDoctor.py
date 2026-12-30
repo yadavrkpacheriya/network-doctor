@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.180"
+VERSION = "9.181"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1084,6 +1084,10 @@ class App(tk.Tk):
         # already returns the latest nd_diag output on demand. No LLM tokens burned - this is the
         # existing rules-based diagnostic engine running on a schedule.
         threading.Thread(target=self._diag_auto_loop, daemon=True).start()
+        # 9.181 (Rakesh, 31 Dec 03:37 Home - Qustodio-style parental controls). Per-child
+        # schedule enforcement: every minute, for each profile with linked devices, check
+        # should_block_now() and (un)block their MACs on the MikroTik.
+        threading.Thread(target=self._family_enforce_loop, daemon=True).start()
         # 9.152 (Rakesh, 28 Dec 17:31 "do it"). Background agent-audit + auto-fix loop: on startup
         # (after 2 min) and then every 30 min, run the audit and queue the right fix per non-OK PC
         # without waiting for Rakesh to click. Logs each pass into watchdog_log so there's an audit
@@ -5925,6 +5929,52 @@ class App(tk.Tk):
             return busy
         except Exception:
             return False
+
+    def _family_enforce_loop(self):
+        """9.181: once a minute, apply each child profile's schedule to the MikroTik - block
+        their devices during blocked-hours or when past daily cap; unblock when allowed. Also
+        accumulates usage minutes while unblocked. Runs on its own daemon thread.
+
+        Short-circuits cleanly: if no profiles, no router config, or router unreachable, the
+        tick just logs and sleeps - never hangs the app and never pile up router calls."""
+        import time as _tt
+        try:
+            import nd_family as _F, nd_routeros as _RO, nd_netcontrol as _NC
+            import nd_core as _C
+        except Exception:
+            return
+        _tt.sleep(90)       # let startup finish before first tick
+        while True:
+            try:
+                profiles = _F.list_profiles(_C.DATA_DIR)
+                if profiles:
+                    cfg = (self._settings() or {}).get("router_api") or {}
+                    host = cfg.get("host")
+                    if host:
+                        rt = None
+                        try:
+                            rt = _RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
+                                               port=int(cfg.get("port") or 0) or None,
+                                               use_ssl=bool(cfg.get("use_ssl")), timeout=3)
+                            rt.connect()
+                            for p in profiles:
+                                block, reason = _F.should_block_now(p)
+                                macs = [d["value"] for d in (p.get("devices") or [])
+                                         if d.get("kind") == "mac"]
+                                for mac in macs:
+                                    try:
+                                        if block: _NC.block_device(rt, mac)
+                                        else:     _NC.unblock_device(rt, mac)
+                                    except Exception: pass
+                                if not block:
+                                    _F.record_usage(_C.DATA_DIR, p["id"], 1)
+                        finally:
+                            try:
+                                if rt is not None: rt.close()
+                            except Exception: pass
+            except Exception:
+                pass
+            _tt.sleep(60)     # one tick per minute
 
     def _diag_auto_loop(self):
         """9.158: 24x7 self-diagnose. Runs nd_diag.analyze(self) every 15 min; on any NEW

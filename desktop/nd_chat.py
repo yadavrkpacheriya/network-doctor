@@ -294,6 +294,54 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}, "ip": {"type": "string"}}, "required": ["mac"]},
     },
     {
+        # 9.181 (Rakesh, 31 Dec 03:37 "Home" - parental controls after seeing qustodio.com).
+        "name": "family_create",
+        "description": "Create a per-child profile for parental controls. Group PCs + phone agents under one child's name so screen-time rules apply per CHILD, not per device.",
+        "input_schema": {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}, "required": ["name"]},
+    },
+    {
+        "name": "family_delete",
+        "description": "Delete a per-child profile (does not unblock anything currently blocked - call unblock tools first if needed).",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+    },
+    {
+        "name": "family_link",
+        "description": "Link a device (PC MAC or phone-agent device_id) to a child profile. Multiple devices per child supported. kind='mac' or 'phone_id'.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "kind": {"type": "string"}, "value": {"type": "string"}},
+            "required": ["id", "kind", "value"]},
+    },
+    {
+        "name": "family_schedule",
+        "description": "Set the child's screen-time rules. daily_cap_mins = max minutes of internet per day (0=unlimited). blocked_hours = list of {from,to} like [{'from':'22:00','to':'07:00'}] (overnight wrap OK). weekend_hours = separate Sat/Sun schedule, optional.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "daily_cap_mins": {"type": "integer"},
+            "blocked_hours": {"type": "array", "items": {"type": "object"}},
+            "weekend_hours": {"type": "array", "items": {"type": "object"}}},
+            "required": ["id"]},
+    },
+    {
+        "name": "family_blocks",
+        "description": "Set the child's blocked sites (list of domains, e.g. ['youtube.com','instagram.com']) and blocked phone apps (list of Android package names like ['com.whatsapp']).",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "sites": {"type": "array", "items": {"type": "string"}},
+            "apps":  {"type": "array", "items": {"type": "string"}}},
+            "required": ["id"]},
+    },
+    {
+        "name": "family_list",
+        "description": "Return every child profile with their devices, schedule, blocks, today's usage, and the current should-block decision (True/False with the reason).",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "family_unlock",
+        "description": "Grant a temporary unblock to a child (e.g. kid asked to finish a video). minutes = how long (default 30). site = optional specific domain, '*' = unblock everything. Record is kept for audit.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "minutes": {"type": "integer"}, "site": {"type": "string"}},
+            "required": ["id"]},
+    },
+    {
         # 9.177 (Rakesh, 30 Dec 14:34 "block only loop device so that we can confirm the main
         # device which is making loop").
         "name": "block_loop_device",
@@ -1031,6 +1079,55 @@ class ChatPage:
             "errors": data.get("errors") or [],
         })
 
+    # ---- 9.181 Family profiles ------------------------------------------
+    def _fam_dir(self):
+        import nd_core as C
+        return C.DATA_DIR
+
+    def _tool_family_create(self, args):
+        import nd_family as F
+        return json.dumps(F.create(self._fam_dir(), str(args.get("name", "")),
+                                     int(args.get("age", 0) or 0)))
+
+    def _tool_family_delete(self, args):
+        import nd_family as F
+        ok = F.delete(self._fam_dir(), str(args.get("id", "")))
+        return json.dumps({"ok": ok})
+
+    def _tool_family_link(self, args):
+        import nd_family as F
+        return json.dumps(F.link_device(self._fam_dir(), str(args.get("id", "")),
+                                          str(args.get("kind", "")), str(args.get("value", ""))))
+
+    def _tool_family_schedule(self, args):
+        import nd_family as F
+        ok = F.set_schedule(self._fam_dir(), str(args.get("id", "")),
+                              daily_cap_mins=args.get("daily_cap_mins"),
+                              blocked_hours=args.get("blocked_hours"),
+                              weekend_hours=args.get("weekend_hours"))
+        return json.dumps({"ok": ok})
+
+    def _tool_family_blocks(self, args):
+        import nd_family as F
+        ok = F.set_blocks(self._fam_dir(), str(args.get("id", "")),
+                           sites=args.get("sites"), apps=args.get("apps"))
+        return json.dumps({"ok": ok})
+
+    def _tool_family_list(self, args):
+        import nd_family as F
+        profiles = F.list_profiles(self._fam_dir())
+        out = []
+        for p in profiles:
+            block, reason = F.should_block_now(p)
+            out.append({**p, "should_block_now": block, "block_reason": reason})
+        return json.dumps({"count": len(out), "profiles": out})
+
+    def _tool_family_unlock(self, args):
+        import nd_family as F
+        return json.dumps(F.grant_unlock(self._fam_dir(), str(args.get("id", "")),
+                                           minutes=int(args.get("minutes", 30) or 30),
+                                           site=str(args.get("site", "*") or "*")))
+
     def _with_router(self, work):
         """9.178 (Rakesh, 30 Dec 16:45 "app is not even working properly its stop responding
         after every click"). Wrapper that gets a connected router, runs work(router), ALWAYS
@@ -1428,6 +1525,13 @@ class ChatPage:
             if name == "block_loop_device":   return self._tool_block_loop(args)
             if name == "unblock_loop_device": return self._tool_unblock_loop(args)
             if name == "list_loop_blocks":    return self._tool_list_loop_blocks(args)
+            if name == "family_create":       return self._tool_family_create(args)
+            if name == "family_delete":       return self._tool_family_delete(args)
+            if name == "family_link":         return self._tool_family_link(args)
+            if name == "family_schedule":     return self._tool_family_schedule(args)
+            if name == "family_blocks":       return self._tool_family_blocks(args)
+            if name == "family_list":         return self._tool_family_list(args)
+            if name == "family_unlock":       return self._tool_family_unlock(args)
             if name == "kb_suggest": return self._tool_kb_suggest(args)
             if name == "kb_learn": return self._tool_kb_learn(args)
             if name == "kb_list": return self._tool_kb_list(args)
