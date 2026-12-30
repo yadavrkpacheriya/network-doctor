@@ -331,6 +331,13 @@ class ShareServer:
                 # 9.166 (Rakesh, 29 Dec 12:57): agent uploads a pd-scan.json listing where PAN /
                 # Aadhaar / phone-number patterns appear on this PC. File paths only, no contents.
                 return self._pd_scan(h, client)
+            # 9.183 (Rakesh, 31 Dec 04:06) phone-agent 1.21.0 Bundle A phone-side.
+            if path == "/api/family-installed-apps" and method == "POST":
+                return self._family_installed_apps(h, client)
+            if path == "/api/family-unlock-request" and method == "POST":
+                return self._family_unlock_request(h, client)
+            if path == "/api/family-social-alert" and method == "POST":
+                return self._family_social_alert(h, client)
             if path.startswith("/api/rd/") and self.rd is not None:
                 return self._rd_agent(h, path, method, client)
             if path == "/api/setup-cmd" and method == "GET" and _lan_only(client):
@@ -903,6 +910,101 @@ class ShareServer:
         except Exception:
             pass
         return self._send(h, 200, {"ok": True, "received": len(clean)})
+
+    # ---- 9.183 (phone-agent 1.21.0) family controls, phone-side -------
+
+    def _family_lookup_profile(self, device_id: str):
+        """Find which family profile has device_id linked as a phone. Returns profile dict or None."""
+        try:
+            import nd_core, nd_family as F
+            for p in F.list_profiles(nd_core.DATA_DIR):
+                for d in (p.get("devices") or []):
+                    if d.get("kind") == "phone_id" and d.get("value") == device_id:
+                        return p
+        except Exception:
+            pass
+        return None
+
+    def _family_read_json(self, h, max_bytes: int = 256 * 1024):
+        try:
+            n = int(h.headers.get("Content-Length", "0"))
+            if n > max_bytes:
+                self._drain(h)
+                return None, (413, {"error": "too large"})
+            body = h.rfile.read(n).decode("utf-8", "replace")
+            data = json.loads(body or "{}")
+            if not isinstance(data, dict): raise ValueError
+            return data, None
+        except Exception:
+            return None, (400, {"error": "bad request"})
+
+    def _family_installed_apps(self, h, client):
+        """Phone-agent posts {device_id, apps[]}. We look up the linked family profile and diff."""
+        data, err = self._family_read_json(h)
+        if err: return self._send(h, err[0], err[1])
+        dev = str(data.get("device_id", ""))[:80]
+        apps = data.get("apps") or []
+        if not dev:
+            return self._send(h, 400, {"error": "device_id required"})
+        if not isinstance(apps, list):
+            return self._send(h, 400, {"error": "apps must be a list"})
+        p = self._family_lookup_profile(dev)
+        if not p:
+            return self._send(h, 200, {"ok": True, "unlinked": True})   # phone not under any child
+        try:
+            import nd_core, nd_family as F
+            r = F.update_installed_apps(nd_core.DATA_DIR, p["id"], [str(a)[:120] for a in apps[:1500]])
+            return self._send(h, 200, r)
+        except Exception as e:
+            return self._send(h, 500, {"error": str(e)[:200]})
+
+    def _family_unlock_request(self, h, client):
+        """Kid tapped a blocked thing. Add to the pending-inbox for parent approval."""
+        data, err = self._family_read_json(h, max_bytes=16 * 1024)
+        if err: return self._send(h, err[0], err[1])
+        dev = str(data.get("device_id", ""))[:80]
+        blocked = str(data.get("blocked", ""))[:120]
+        reason = str(data.get("reason", ""))[:200]
+        try: minutes = int(data.get("minutes", 30))
+        except Exception: minutes = 30
+        if minutes <= 0 or minutes > 24 * 60: minutes = 30
+        if not dev:
+            return self._send(h, 400, {"error": "device_id required"})
+        p = self._family_lookup_profile(dev)
+        if not p:
+            return self._send(h, 200, {"ok": True, "unlinked": True})
+        try:
+            import nd_core, nd_family as F
+            r = F.request_unlock(nd_core.DATA_DIR, p["id"], reason=reason,
+                                   minutes=minutes, site=blocked or "*")
+            return self._send(h, 200, r)
+        except Exception as e:
+            return self._send(h, 500, {"error": str(e)[:200]})
+
+    def _family_social_alert(self, h, client):
+        """Phone-agent 1.22.0 (NotificationListener) posts a flagged notification snippet."""
+        data, err = self._family_read_json(h, max_bytes=16 * 1024)
+        if err: return self._send(h, err[0], err[1])
+        dev = str(data.get("device_id", ""))[:80]
+        app = str(data.get("app", ""))[:40]
+        snippet = str(data.get("snippet", ""))[:200]
+        kws = data.get("keywords") or []
+        if not isinstance(kws, list): kws = []
+        if not dev:
+            return self._send(h, 400, {"error": "device_id required"})
+        p = self._family_lookup_profile(dev)
+        if not p:
+            return self._send(h, 200, {"ok": True, "unlinked": True})
+        try:
+            import nd_core, nd_family as F, nd_family_filter as FF
+            # Defensive: if the phone sent no keywords, run the matcher server-side.
+            if not kws:
+                kws = FF.match_keywords(snippet)
+            ok = F.record_social_alert(nd_core.DATA_DIR, p["id"], app, snippet,
+                                         [str(k)[:60] for k in kws[:10]])
+            return self._send(h, 200, {"ok": ok, "keywords_matched": kws})
+        except Exception as e:
+            return self._send(h, 500, {"error": str(e)[:200]})
 
     def _telemetry(self, h, client):
         """An opted-in install (nd_telemetry.py) reporting anonymous feature-use counts and sanitised

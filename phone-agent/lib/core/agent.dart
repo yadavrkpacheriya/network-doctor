@@ -13,13 +13,14 @@ import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart' as ph;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'family.dart';
 import 'geo.dart';
 import 'parental.dart';
 import 'phone_data.dart';
 import 'report.dart';
 import 'update.dart' as upd;
 
-const agentVersion = '1.20.0';
+const agentVersion = '1.21.0';
 
 // Zero-config: the agent ships pre-paired, so it only needs installing + location permission.
 // The report key is injected at BUILD time from a CI secret (the repo is public, so it is never
@@ -251,6 +252,7 @@ class Agent {
   final _battery = Battery();
   StreamSubscription<Position>? _sub;
   Timer? _usageTimer;
+  Timer? _installedAppsTimer;      // 1.21.0 family-controls installed-apps watcher
   Timer? _guardTimer;
   Timer? _policyTimer;
   Timer? _shotTimer;
@@ -442,6 +444,14 @@ class Agent {
     // Poll every 3s for commands (was 15s). Doesn't fix the real "agent killed by OEM" latency, but when
     // the agent IS alive, commands land within ~3 seconds instead of ~15.
     _cmdTimer = Timer.periodic(const Duration(seconds: 3), (_) => pollCommands());
+    // 1.21.0 (Rakesh, 31 Dec 04:06 "Build it now"): family-controls installed-apps watcher.
+    // Runs on the hourly tick; the shouldReportInstalledApps gate fires at most once every 23 h
+    // so we stay cheap, and the admin's own diff reports the "new install" alert.
+    _installedAppsTimer?.cancel();
+    _installedAppsTimer = Timer.periodic(const Duration(hours: 1),
+        (_) => maybeReportInstalledApps());
+    // First tick ~60 s after launch so the device_id is settled and we don't race the registration.
+    Future.delayed(const Duration(seconds: 60), () => maybeReportInstalledApps());
     // Wake trigger: native BroadcastReceiver pings us on screen-on / user-unlock / network-reconnect, so
     // commands land within ~1 second of the phone waking instead of waiting for the next 3s timer tick.
     // Rakesh, 24 Dec evening: phone still on 1.14.25 even after wake-alarm shipped.
@@ -503,6 +513,8 @@ class Agent {
     _cmdTimer = null;
     _beatTimer?.cancel();
     _beatTimer = null;
+    _installedAppsTimer?.cancel();
+    _installedAppsTimer = null;
     settings.running = false;
     await settings.save();
     onStatus?.call('Stopped.');
@@ -807,6 +819,49 @@ class Agent {
   /// Build usage-<device>.json (app time + data) and conn-<device>.json (call + SMS METADATA - never content),
   /// then try to send. Safe to call any time; does nothing harmful when permissions are not granted (the lists
   /// just come back empty).
+  // 1.21.0 family-controls: once a day, enumerate installed packages and POST to the admin's
+  // /api/family-installed-apps endpoint. The admin diffs against yesterday's list and surfaces
+  // new installs (TikTok, dating apps) to Rakesh. No-op if this phone isn't linked under a family
+  // profile (the admin answers {"unlinked":true}, we store the timestamp either way so we don't
+  // spam). Reuses the agent's own _post so cloud/LAN fallback + report key are handled centrally.
+  Future<void> maybeReportInstalledApps() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final lastMs = p.getInt('family_installed_last_ms') ?? 0;
+      final last = lastMs == 0 ? null : DateTime.fromMillisecondsSinceEpoch(lastMs);
+      final now = DateTime.now();
+      if (!shouldReportInstalledApps(now: now, lastReportAt: last)) return;
+      final List? raw = await const MethodChannel('nd_agent/phone')
+          .invokeMethod<List>('listInstalledPackages', {'includeSystem': false});
+      if (raw == null) return;
+      final pkgs = raw.map((e) => e.toString()).toList();
+      final body = jsonEncode({
+        'device_id': safeDeviceId(settings.deviceId.trim()),
+        'apps': (pkgs.toSet().toList()..sort()),
+      });
+      final ok = await _post('/api/family-installed-apps', body, 'application/json');
+      if (ok) await p.setInt('family_installed_last_ms', now.millisecondsSinceEpoch);
+    } catch (_) {
+      // Keep the tick quiet - next hourly tick retries.
+    }
+  }
+
+  /// Post an unlock request on behalf of the kid when they tap a blocked app/site. Called from the
+  /// UI (a widget on the home screen or an overlay the native side shows over the blocked app).
+  Future<bool> requestFamilyUnlock({
+    required String blocked,
+    String reason = '',
+    int minutes = 30,
+  }) async {
+    final body = jsonEncode({
+      'device_id': safeDeviceId(settings.deviceId.trim()),
+      'blocked': blocked,
+      'reason': reason.length > 200 ? reason.substring(0, 200) : reason,
+      'minutes': (minutes <= 0 || minutes > 24 * 60) ? 30 : minutes,
+    });
+    return _post('/api/family-unlock-request', body, 'application/json');
+  }
+
   Future<void> collectUsage() async {
     final dev = settings.deviceId;
     try {

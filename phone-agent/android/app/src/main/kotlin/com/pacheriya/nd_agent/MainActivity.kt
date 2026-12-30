@@ -87,6 +87,33 @@ class MainActivity : FlutterActivity() {
         ch.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    // 1.21.0 (Rakesh, 31 Dec 04:06 "Build it now"): enumerate installed packages
+                    // for the family-controls installed-apps watcher. We return package names only
+                    // (not labels or icons - those are enriched admin-side from the apps.dart list)
+                    // and skip system packages to keep the payload small and useful - Rakesh wants
+                    // to see when TikTok shows up on his kid's phone, not every Android internal.
+                    "listInstalledPackages" -> {
+                        try {
+                            val pm = packageManager
+                            val includeSystem = (call.argument<Boolean>("includeSystem") ?: false)
+                            val flags = android.content.pm.PackageManager.GET_META_DATA
+                            val pkgs = pm.getInstalledApplications(flags)
+                            val out = ArrayList<String>(pkgs.size)
+                            for (ai in pkgs) {
+                                if (!includeSystem) {
+                                    val isSystem = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                                    val wasUpdated = (ai.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                                    // Keep user-installed and user-updated-system apps (Chrome, WhatsApp
+                                    // etc are pre-installed on some phones but updated by the user).
+                                    if (isSystem && !wasUpdated) continue
+                                }
+                                out.add(ai.packageName)
+                            }
+                            result.success(out)
+                        } catch (e: Exception) {
+                            result.error("listInstalled", e.message, null)
+                        }
+                    }
                     "adminActive" -> result.success(dpm().isAdminActive(admin()))
                     "requestAdmin" -> {
                         val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
