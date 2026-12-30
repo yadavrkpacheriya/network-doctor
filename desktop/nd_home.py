@@ -126,9 +126,12 @@ class HomeTab:
         self.var_loop = tk.StringVar(value="")
         tk.Label(self.loop_bar, textvariable=self.var_loop, font=(FONT, 11, "bold"), bg="#fee4e2",
                  fg="#b42318", justify="left", wraplength=620).pack(side="left", anchor="w")
-        tk.Button(self.loop_bar, text="Fix all loops now", font=(FONT, 10, "bold"), bg="#b42318", fg="white",
+        tk.Button(self.loop_bar, text="BLOCK loop makers", font=(FONT, 10, "bold"), bg="#7f1d1d", fg="white",
                   relief="flat", padx=14, pady=4, cursor="hand2",
-                  command=self._fix_all_loops).pack(side="right")
+                  command=self._block_all_loops).pack(side="right")
+        tk.Button(self.loop_bar, text="Fix (unstick)", font=(FONT, 10), bg="#b42318", fg="white",
+                  relief="flat", padx=10, pady=4, cursor="hand2",
+                  command=self._fix_all_loops).pack(side="right", padx=(0, 8))
         tk.Button(self.loop_bar, text="Details", font=(FONT, 9), bg="#fee4e2",
                   fg="#b42318", relief="flat", padx=8, pady=4, cursor="hand2",
                   command=self._show_loop_details).pack(side="right", padx=(0, 8))
@@ -648,6 +651,48 @@ class HomeTab:
         else:
             try: self.loop_bar.pack_forget()
             except Exception: pass
+
+    def _block_all_loops(self):
+        """9.177: BLOCK every current loop-maker on the MikroTik firewall so Rakesh can
+        physically identify which device is the problem (the user who complains their machine
+        'stopped working' is the loop maker). Distinct from Fix - Block prevents reconnection."""
+        import threading
+        from tkinter import messagebox
+        loops = list(self._loops_cached or [])
+        if not loops:
+            messagebox.showinfo("No loops", "No DHCP loops are active right now.")
+            return
+        if not messagebox.askyesno("BLOCK loop makers",
+                                   f"BLOCK {len(loops)} device(s) on the MikroTik firewall?\n\n" +
+                                   "\n".join(f"- {l['mac']}  ({l['ip']})" for l in loops[:8]) +
+                                   "\n\nEach device loses ALL network access until you unblock it.\n"
+                                   "Purpose: figure out which USER / PC it is by seeing who complains.\n\n"
+                                   "To unblock: AI -> Chat -> 'unblock_loop_device mac=<MAC>' or 'list_loop_blocks'."):
+            return
+        app = self.app
+        def _bg():
+            try:
+                import nd_loopguard as LG, nd_routeros as RO
+                cfg = (app._settings() or {}).get("router_api") or {}
+                rt = RO.RouterOS(cfg.get("host", ""), cfg.get("user", ""), cfg.get("pass", ""),
+                                  port=int(cfg.get("port") or 0) or None, use_ssl=bool(cfg.get("use_ssl")))
+                blocked = 0
+                for lp in loops:
+                    try:
+                        out = LG.block_loop_device(rt, lp["mac"])
+                        if out.get("ok"): blocked += 1
+                    except Exception: pass
+                app.q.put(("call", lambda: messagebox.showinfo(
+                    "Loop makers BLOCKED",
+                    f"Blocked {blocked} of {len(loops)} device(s) on the MikroTik firewall.\n\n"
+                    "Now: watch who complains in the next 10 minutes. That user's device is the loop maker.\n\n"
+                    "Once identified:\n"
+                    "  1. Reboot that device (fixes a crashed WiFi driver 90% of the time)\n"
+                    "  2. Unblock via Chat: unblock_loop_device mac=<MAC>\n"
+                    "  3. If it loops again, replace its WiFi card or network cable")))
+            except Exception as e:
+                app.q.put(("call", lambda: messagebox.showerror("Block failed", str(e))))
+        threading.Thread(target=_bg, daemon=True).start()
 
     def _fix_all_loops(self):
         """9.176: Chat tool dhcp_loop_fix for every currently-looping device, in one go."""

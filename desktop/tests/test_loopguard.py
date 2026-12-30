@@ -108,6 +108,65 @@ class FixCheck(unittest.TestCase):
         self.assertFalse(LG.fix_dhcp_loop(r, "")["ok"])
 
 
+class FakeFirewallRouter(FakeRouter):
+    def __init__(self):
+        super().__init__()
+        self.filters = []
+        self.next_id = 1
+
+    def cmd(self, path, **kw):
+        if path == "/ip/firewall/filter/print": return list(self.filters)
+        if path == "/ip/firewall/filter/add":
+            rule = dict(kw); rule[".id"] = f"*{self.next_id}"; self.next_id += 1
+            self.filters.append(rule); return [rule]
+        if path == "/ip/firewall/filter/remove":
+            rid = kw.get(".id")
+            self.filters = [f for f in self.filters if f.get(".id") != rid]; return []
+        return super().cmd(path, **kw)
+
+
+class BlockLoopCheck(unittest.TestCase):
+
+    def test_block_adds_a_firewall_drop_rule_with_the_right_comment(self):
+        r = FakeFirewallRouter()
+        out = LG.block_loop_device(r, "D4:BA:FA:39:97:1D")
+        self.assertTrue(out["ok"])
+        self.assertEqual(1, len(r.filters))
+        self.assertEqual("drop", r.filters[0]["action"])
+        self.assertEqual("D4:BA:FA:39:97:1D", r.filters[0]["src_mac_address"])
+        self.assertTrue(r.filters[0]["comment"].startswith("ND: loop-block"))
+
+    def test_block_is_idempotent(self):
+        r = FakeFirewallRouter()
+        LG.block_loop_device(r, "D4:BA:FA:39:97:1D")
+        LG.block_loop_device(r, "d4-ba-fa-39-97-1d")  # same mac, different format
+        self.assertEqual(1, len(r.filters))
+
+    def test_bad_mac_is_rejected(self):
+        r = FakeFirewallRouter()
+        self.assertFalse(LG.block_loop_device(r, "not-a-mac")["ok"])
+        self.assertFalse(LG.block_loop_device(r, "")["ok"])
+
+    def test_unblock_removes_only_the_matching_rule(self):
+        r = FakeFirewallRouter()
+        LG.block_loop_device(r, "AA:BB:CC:00:00:01")
+        LG.block_loop_device(r, "AA:BB:CC:00:00:02")
+        self.assertEqual(2, len(r.filters))
+        out = LG.unblock_loop_device(r, "AA:BB:CC:00:00:01")
+        self.assertEqual(1, out["removed"])
+        self.assertEqual(1, len(r.filters))
+        self.assertEqual("AA:BB:CC:00:00:02", r.filters[0]["src_mac_address"])
+
+    def test_list_returns_every_current_block(self):
+        r = FakeFirewallRouter()
+        LG.block_loop_device(r, "AA:BB:CC:00:00:01")
+        LG.block_loop_device(r, "AA:BB:CC:00:00:02")
+        blocks = LG.list_loop_blocks(r)
+        self.assertEqual(2, len(blocks))
+        macs = {b["mac"] for b in blocks}
+        self.assertEqual({"AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02"}, macs)
+
+
 class ResetAllCheck(unittest.TestCase):
 
     def test_reset_all_arp_keeps_static_by_default(self):

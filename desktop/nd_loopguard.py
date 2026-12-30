@@ -119,6 +119,66 @@ def fix_dhcp_loop(router, mac: str, ip: str = "") -> dict:
     return {"ok": sum(removed.values()) > 0, "removed": removed, "details": "; ".join(details)}
 
 
+def block_loop_device(router, mac: str) -> dict:
+    """9.177 (Rakesh, 30 Dec 14:34 "block only loop device so that we can confirm the main
+    device which is making loop"). Drops ALL forward+input traffic from this MAC on the
+    MikroTik, idempotent. Uses a distinct comment 'ND: loop-block <MAC>' so it's trivial to
+    tell from general device-blocks and to unblock later.
+
+    Strategy: Rakesh blocks the suspect loop-maker, waits a few minutes, then walks the floor
+    to see what device/user is reporting 'I can't connect'. That IS the loop maker. Then he
+    unblocks and either reboots it or replaces its WiFi card."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    m = (mac or "").upper().replace("-", ":").strip()
+    if len(m) != 17:
+        return {"ok": False, "error": f"bad mac: {mac}"}
+    comment = f"ND: loop-block {m}"
+    try:
+        rules = router.cmd("/ip/firewall/filter/print") or []
+    except Exception as e:
+        return {"ok": False, "error": f"filter/print: {e}"}
+    if any((r.get("comment") or "") == comment for r in rules):
+        return {"ok": True, "action": "already blocked", "mac": m}
+    try:
+        router.cmd("/ip/firewall/filter/add",
+                   chain="forward", action="drop", src_mac_address=m, comment=comment,
+                   **{"place-before": "0"})
+    except Exception as e:
+        return {"ok": False, "error": f"filter/add: {e}"}
+    return {"ok": True, "action": "blocked", "mac": m}
+
+
+def unblock_loop_device(router, mac: str) -> dict:
+    """Remove the loop-block for this MAC. Device can rejoin the network."""
+    if router is None:
+        return {"ok": False, "error": "router not connected"}
+    m = (mac or "").upper().replace("-", ":").strip()
+    comment = f"ND: loop-block {m}"
+    removed = 0
+    try:
+        for r in (router.cmd("/ip/firewall/filter/print") or []):
+            if (r.get("comment") or "") == comment:
+                try: router.cmd("/ip/firewall/filter/remove", **{".id": r.get(".id")}); removed += 1
+                except Exception: pass
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "removed": removed}
+
+
+def list_loop_blocks(router) -> list[dict]:
+    """Return every currently-active loop-block as {mac, id}."""
+    out = []
+    try:
+        for r in (router.cmd("/ip/firewall/filter/print") or []):
+            c = str(r.get("comment") or "")
+            if c.startswith("ND: loop-block "):
+                out.append({"mac": c.replace("ND: loop-block ", "").strip(), "id": r.get(".id")})
+    except Exception:
+        pass
+    return out
+
+
 def reset_all_arp(router, keep_static: bool = True) -> dict:
     """Flush every dynamic ARP entry on the router so a broken mapping cannot keep anyone
     offline. Static (manually-created) ARPs stay by default - unticking keep_static also

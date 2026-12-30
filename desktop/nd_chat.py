@@ -294,6 +294,23 @@ TOOLS = [
         "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}, "ip": {"type": "string"}}, "required": ["mac"]},
     },
     {
+        # 9.177 (Rakesh, 30 Dec 14:34 "block only loop device so that we can confirm the main
+        # device which is making loop").
+        "name": "block_loop_device",
+        "description": "BLOCK a device on the MikroTik firewall (chain=forward, drop its src-MAC) so it cannot rejoin the network. Used to physically identify a loop-making device by seeing which user reports 'I can't connect anymore'. Different from dhcp_loop_fix (which just unsticks the lease). Comment tagged 'ND: loop-block <MAC>' so easy to find and unblock later.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "unblock_loop_device",
+        "description": "Remove the loop-block for this MAC so the device can rejoin the network. Pair with reboot/replace of the device's WiFi card to prevent the loop from returning.",
+        "input_schema": {"type": "object", "properties": {"mac": {"type": "string"}}, "required": ["mac"]},
+    },
+    {
+        "name": "list_loop_blocks",
+        "description": "Show every MAC that is currently loop-blocked on the MikroTik firewall. Use to audit which devices are still banned from the network.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "reset_ip_mac_arp",
         "description": "Nuclear option when IP-MAC/ARP state on the MikroTik is corrupt: flushes all DYNAMIC DHCP leases AND all DYNAMIC ARP entries so every device re-requests cleanly. Static reservations (ND's ND: auto-reserved + any manual ones) are preserved by default. Pass include_static=true only when Rakesh explicitly says 'full reset'. Causes ~30 seconds of network blip as devices re-DHCP.",
         "input_schema": {"type": "object", "properties": {"include_static": {"type": "boolean"}}},
@@ -1045,6 +1062,40 @@ class ChatPage:
         except Exception as e:
             return json.dumps({"error": str(e)})
 
+    def _tool_block_loop(self, args):
+        """9.177: block a loop-maker on the firewall."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            mac = str(args.get("mac", "")).strip()
+            if not mac: return json.dumps({"error": "mac required"})
+            return json.dumps(LG.block_loop_device(r, mac))
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_unblock_loop(self, args):
+        """9.177: remove the loop-block."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            mac = str(args.get("mac", "")).strip()
+            if not mac: return json.dumps({"error": "mac required"})
+            return json.dumps(LG.unblock_loop_device(r, mac))
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
+    def _tool_list_loop_blocks(self, args):
+        """9.177: list every current loop-block."""
+        try:
+            import nd_loopguard as LG
+            r = self._router_or_err()
+            if isinstance(r, str): return json.dumps({"error": r})
+            return json.dumps({"blocks": LG.list_loop_blocks(r)})
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+
     def _tool_reset_ip_mac_arp(self, args):
         """9.175: flush dynamic DHCP + dynamic ARP so the router rebuilds clean state."""
         try:
@@ -1378,6 +1429,9 @@ class ChatPage:
             if name == "dhcp_loop_detect": return self._tool_dhcp_loop_detect(args)
             if name == "dhcp_loop_fix":    return self._tool_dhcp_loop_fix(args)
             if name == "reset_ip_mac_arp": return self._tool_reset_ip_mac_arp(args)
+            if name == "block_loop_device":   return self._tool_block_loop(args)
+            if name == "unblock_loop_device": return self._tool_unblock_loop(args)
+            if name == "list_loop_blocks":    return self._tool_list_loop_blocks(args)
             if name == "kb_suggest": return self._tool_kb_suggest(args)
             if name == "kb_learn": return self._tool_kb_learn(args)
             if name == "kb_list": return self._tool_kb_list(args)
