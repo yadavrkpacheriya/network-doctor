@@ -160,11 +160,12 @@ class WakeAlarmReceiver : BroadcastReceiver() {
             } catch (_: Exception) {}
             notifsJson.append("]")
 
+            val appVer = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
             Thread {
                 try {
                     val url = java.net.URL("$adminUrl/api/phone/heartbeat")
                     val body = """{"device_id":"$devId","name":"$name",""" +
-                               """"v":"${BuildConfig.VERSION_NAME}","src":"wake",""" +
+                               """"v":"$appVer","src":"wake",""" +
                                """"battery":$batt,"charging":$charging,"net":"$netType",""" +
                                """"notifs":$notifsJson}"""
                     val c = url.openConnection() as java.net.HttpURLConnection
