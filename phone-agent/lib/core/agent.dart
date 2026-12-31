@@ -839,7 +839,7 @@ class Agent {
         'device_id': safeDeviceId(settings.deviceId.trim()),
         'apps': (pkgs.toSet().toList()..sort()),
       });
-      final ok = await _post('/api/family-installed-apps', body, 'application/json');
+      final ok = await sender._post('/api/family-installed-apps', body, 'application/json');
       if (ok) await p.setInt('family_installed_last_ms', now.millisecondsSinceEpoch);
     } catch (_) {
       // Keep the tick quiet - next hourly tick retries.
@@ -859,7 +859,7 @@ class Agent {
       'reason': reason.length > 200 ? reason.substring(0, 200) : reason,
       'minutes': (minutes <= 0 || minutes > 24 * 60) ? 30 : minutes,
     });
-    return _post('/api/family-unlock-request', body, 'application/json');
+    return sender._post('/api/family-unlock-request', body, 'application/json');
   }
 
   Future<void> collectUsage() async {
