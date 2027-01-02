@@ -249,6 +249,19 @@ class RouterOS:
         self._depth += 1
         if self.sock is not None:          # already connected (nested "with", or connect() called by hand)
             return self
+        # 9.189 ROOT-CAUSE FIX: every stall log from Rakesh's 9.188 showed MainThread stuck here
+        # (socket.create_connection via connect()), stalls of 32-62 s. UI thread must never block
+        # more than ~1 s on a router connect or the Windows "Not Responding" dialog fires.
+        # Safety net: when the caller is on the Tk main thread, FORCE a 1 s socket timeout +
+        # 1 s pool-lock-wait for THIS call, regardless of what the constructor was told. The
+        # router normally answers in <50 ms on the same LAN; anything slower means the router is
+        # unreachable and the call should fail fast so the UI stays responsive.
+        import threading as _th
+        if _th.current_thread() is _th.main_thread():
+            self.timeout = min(self.timeout or 3, 1)
+            self._ui_fast = True
+        else:
+            self._ui_fast = False
         if not KEEP_OPEN:
             try:
                 return self.connect()
@@ -261,7 +274,10 @@ class RouterOS:
         # 9.180: shared-login lock timeout cut from 20 s to 3 s. If another caller is holding
         # the pool lock for more than a few seconds something is wrong - fail fast instead of
         # piling up stalled workers that each hold the GIL for the full wait.
-        self._lock = lock if lock.acquire(timeout=3) else None
+        # 9.189: on the UI thread, wait at most 1 s for the shared login so a background worker
+        # holding it can't drag the UI past the Not-Responding threshold.
+        _lock_wait = 1 if getattr(self, "_ui_fast", False) else 3
+        self._lock = lock if lock.acquire(timeout=_lock_wait) else None
         try:
             with _POOL_GUARD:
                 e = _POOL.pop(self._key(), None) if self._lock else None
@@ -997,7 +1013,14 @@ class RouterOS:
         raise RosError("the command gave no output in 15 seconds")
 
 
-def from_settings(st, gw=None, timeout=8):
+def from_settings(st, gw=None, timeout=3):
+    # 9.189 (Rakesh, 2 Jan stall logs ALL showed MainThread stuck in socket.create_connection,
+    # stalls of 32 s to 62 s). 9.180 cut the RouterOS __init__ default from 8 to 3 but FORGOT
+    # to change from_settings which passes timeout=8 explicitly - so every `with self.router_client():`
+    # on the UI thread was blocking for up to 8 s on socket.create_connection. With the shared
+    # pool lock (also 3 s wait) that's up to 11 s per call on the UI thread, and chained calls
+    # (gateway-guard + a UI button + loop banner all going at once) easily pile to 60+ s.
+    # Now 3 s here too - single source of truth for the default.
     """A RouterOS client from the saved Setup values, or None when no login is saved. `timeout` is lowered for the
     loop-rescue path (Rakesh, 17 Dec: during a loop the link is flooded, so use a short timeout and retry)."""
     r = (st or {}).get("router_api") or {}

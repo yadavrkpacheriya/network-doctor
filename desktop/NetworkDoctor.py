@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.188"
+VERSION = "9.189"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11061,6 +11061,13 @@ class App(tk.Tk):
             if time.time() - getattr(self, "_pk_t", 0) > 600:         # who asked for a passkey (this PC + agents)
                 self._pk_t = time.time()
                 threading.Thread(target=self._passkey_check, daemon=True).start()
+            # 9.189 catch-up: flush any dirty settings that a background thread marked but
+            # couldn't schedule (see _save_settings thread guard). Cheap no-op when clean.
+            if getattr(self, "_save_dirty", False) and \
+                    getattr(self, "_save_pending_until", 0) == 0:
+                self._save_pending_until = time.monotonic() + 0.4
+                try: self.after(400, self._save_settings_flush)
+                except Exception: pass
             if time.time() - getattr(self, "_heal_t", 0) > 90:        # self-healing: fix app + network issues itself
                 self._heal_t = time.time()
                 # 9.186 (Rakesh, 2 Jan 14:01 "still the same" with screenshot showing Not
@@ -19383,12 +19390,19 @@ class App(tk.Tk):
         from click handlers, from auto-loops. Each call wrote JSON + fsync to disk. Now we
         COALESCE: if another save fires within 400 ms, only the final one actually writes. The
         atomic-replace guarantee is unchanged; a repeated-write burst just produces one disk write
-        instead of N. Immediate writes (shutdown, migrations) can still call _save_settings_now()."""
-        import time as _tt
+        instead of N. Immediate writes (shutdown, migrations) can still call _save_settings_now().
+        9.189 (Rakesh, 2 Jan stall log showed Thread-9 _agent_revival_loop inside _save_settings
+        inside self.after -> _register, which is thread-UNSAFE on Tkinter and can hang indefinitely
+        on the tcl global lock): detect background-thread callers and mark dirty only - the next
+        UI-thread tick picks up the flag and schedules the write safely."""
+        import time as _tt, threading as _th
         self._save_dirty = True
         now = _tt.monotonic()
         if getattr(self, "_save_pending_until", 0) > now:
             return      # a timer is already scheduled - just mark dirty and return
+        # Never call self.after from a background thread - Tkinter's scheduler is main-thread-only.
+        if _th.current_thread() is not _th.main_thread():
+            return      # dirty flag is set; the UI tick will flush within a second
         self._save_pending_until = now + 0.4
         try:
             self.after(400, self._save_settings_flush)
