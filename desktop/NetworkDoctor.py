@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.187"
+VERSION = "9.188"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11898,7 +11898,16 @@ class App(tk.Tk):
         if core.IS_PRO and getattr(self, "defense", None):
             self.defense.gw_ip = self.gw
             self.defense.own_ip = getattr(self, "lip", "")
-            self._scan_watch()
+            # 9.188: _scan_watch iterates every device + calls mon.traffic.remotes(ip) per device.
+            # With 70+ devices that was tens of ms per tick on the UI thread. Move off-thread;
+            # the alert path (_record_alert / _defense_act) is already thread-safe via q.put
+            # in its render call.
+            if not getattr(self, "_scan_watch_busy", False):
+                self._scan_watch_busy = True
+                def _sw():
+                    try: self._scan_watch()
+                    finally: self._scan_watch_busy = False
+                threading.Thread(target=_sw, daemon=True, name="nd-scan-watch").start()
         fs = mon.feed_status()
         self._note_feeds(mon)
         self._usage_tick()
@@ -16520,17 +16529,22 @@ class App(tk.Tk):
         self.var_status.set(f"Daily report saved: {path}" if path else "Could not save the report.")
 
     def _auto_daily_report(self):
-        """Once per day, write yesterday's report automatically (nothing pops up; it just lands in the folder)."""
+        """Once per day, write yesterday's report automatically (nothing pops up; it just lands in the folder).
+        9.188: was running _make_daily_report (reads logs, builds HTML/text, writes to disk) on the
+        UI thread. Now: UI thread only marks the day as done and snapshots settings; the actual
+        report generation runs on a background thread."""
         today = time.strftime("%Y-%m-%d")
         if self._settings().get("last_report_day") == today:
             return
         self._settings()["last_report_day"] = today
         self._save_settings()
         y = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
-        try:
-            self._make_daily_report(day=y, save=True)
-        except Exception:  # noqa: BLE001
-            pass
+        def _bg():
+            try:
+                self._make_daily_report(day=y, save=True)
+            except Exception:
+                pass
+        threading.Thread(target=_bg, daemon=True, name="nd-daily-report").start()
 
     def _teach_brain(self):
         """Paste guidance (lines like 'TEACH kind=gw_flap: router keeps dropping arp') and the brain learns to
@@ -19462,22 +19476,28 @@ class App(tk.Tk):
     def _auto_backup_check(self):
         """Auto-backup every 3 days so nothing can be lost (Rakesh, 20 Dec). Makes a fresh zip if the newest one
         is older than 3 days (or none exists), keeps the last 10, and reschedules itself. Point the backup folder
-        at your Google-Drive-synced folder (Setup) and these land on your Drive automatically - no password needed."""
-        import os as _os, glob as _glob, time as _time
-        try:
-            d = self._backup_dir()
-            zips = sorted(_glob.glob(_os.path.join(d, "NetworkDoctor-backup-*.zip")), key=_os.path.getmtime)
-            newest = _os.path.getmtime(zips[-1]) if zips else 0
-            if _time.time() - newest >= 3 * 86400:
-                self._backup_everything()
+        at your Google-Drive-synced folder (Setup) and these land on your Drive automatically - no password needed.
+        9.188 (Rakesh, 2 Jan 14:31 "diagnose app line by line"): was doing the full zip on the UI
+        thread - zipping %APPDATA%\\NetworkDoctor + the reports dir can take minutes on a large
+        install. Now moves the whole pass to a background daemon thread. The 6 h reschedule stays
+        on the UI (self.after) but that's just a timer call."""
+        def _bg():
+            import os as _os, glob as _glob, time as _time
+            try:
+                d = self._backup_dir()
                 zips = sorted(_glob.glob(_os.path.join(d, "NetworkDoctor-backup-*.zip")), key=_os.path.getmtime)
-                for old in zips[:-10]:  # keep the 10 most recent
-                    try:
-                        _os.remove(old)
-                    except OSError:
-                        pass
-        except Exception:
-            pass
+                newest = _os.path.getmtime(zips[-1]) if zips else 0
+                if _time.time() - newest >= 3 * 86400:
+                    self._backup_everything()
+                    zips = sorted(_glob.glob(_os.path.join(d, "NetworkDoctor-backup-*.zip")), key=_os.path.getmtime)
+                    for old in zips[:-10]:  # keep the 10 most recent
+                        try:
+                            _os.remove(old)
+                        except OSError:
+                            pass
+            except Exception:
+                pass
+        threading.Thread(target=_bg, daemon=True, name="nd-backup-check").start()
         try:
             self.after(6 * 3600 * 1000, self._auto_backup_check)  # check again in 6h
         except Exception:
