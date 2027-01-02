@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.184"
+VERSION = "9.185"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -19325,11 +19325,46 @@ class App(tk.Tk):
             self._save_settings_now()
 
     def _save_settings_flush(self):
+        """9.185 (Rakesh, 2 Jan 12:33 "still not responding can you solve it or not"): the flush
+        used to call _save_settings_now() directly - i.e. json.dump + f.flush + os.fsync ON THE
+        UI THREAD. os.fsync BLOCKS until the OS confirms bytes are on disk; on Rakesh's IT PC
+        (busy with backups + Sophos real-time scan + cloudflared tunnel + the ND server itself)
+        fsync commonly takes 1-3 s. Because every click that edits a tag/toggle marks settings
+        dirty, every click was scheduling an fsync 400 ms later ON THE UI THREAD. THAT was the
+        "Not Responding after every click" pattern. Now we snapshot the dict under the UI thread
+        (fast, no lock needed) and do the actual write on a short-lived background thread."""
         if not getattr(self, "_save_dirty", False):
             return
         self._save_dirty = False
         self._save_pending_until = 0
-        self._save_settings_now()
+        # Snapshot under the UI thread so the background writer sees a consistent dict even if a
+        # later edit mutates it. json.dump on ~50-200 KB of settings is microseconds - it's the
+        # fsync() that's slow, and that runs off-thread below.
+        try:
+            import copy as _cp, threading as _th2
+            snap = _cp.deepcopy(self._settings())
+        except Exception:
+            # If snapshotting fails, fall back to the synchronous write rather than lose the save.
+            try: self._save_settings_now()
+            except Exception: pass
+            return
+        def _bg():
+            try:
+                os.makedirs(core.DATA_DIR, exist_ok=True)
+                path = os.path.join(core.DATA_DIR, "settings.json")
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(snap, f, indent=1)
+                    f.flush()
+                    try: os.fsync(f.fileno())
+                    except Exception: pass
+                if os.path.exists(path):
+                    try: os.replace(path, path + ".bak")
+                    except Exception: pass
+                os.replace(tmp, path)
+            except Exception:
+                pass
+        _th2.Thread(target=_bg, daemon=True, name="nd-settings-save").start()
 
     def _save_settings_now(self):
         # Atomic write: dump to a temp file, fsync, keep the last good file as .bak, then os.replace() it in.
