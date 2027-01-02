@@ -1443,13 +1443,27 @@ class ChatPage:
 
     def _tool_ui_watchdog_log(self, args):
         """9.162: return the most recent UI-freeze stack dumps so we can trace what was holding
-        the GIL during the hang."""
+        the GIL during the hang. 9.187: also lists the stall-<timestamp>.txt files the watchdog
+        auto-saved to %APPDATA%\\NetworkDoctor\\stalls\\, so Rakesh can send us the file even
+        after the app has been restarted (in-memory list is lost on exit; the file is not)."""
         n = int(args.get("n") or 5)
         n = max(1, min(20, n))
         rows = getattr(self.app, "watchdog_log", []) or []
         stalls = [r for r in rows if r.get("pc") == "UIWatch" and r.get("result") == "stall"][:n]
-        return json.dumps({"stalls": stalls,
-                            "note": "empty list = no UI freeze detected since app started"})
+        # list the saved files too (last 10, newest first)
+        import os as _os, glob as _gl
+        try:
+            import nd_core as _C
+            sd = _os.path.join(_C.DATA_DIR, "stalls")
+            files = sorted(_gl.glob(_os.path.join(sd, "stall-*.txt")),
+                            key=_os.path.getmtime, reverse=True)[:10]
+            saved = [{"path": f, "size": _os.path.getsize(f),
+                       "mtime": int(_os.path.getmtime(f))} for f in files]
+        except Exception:
+            saved = []
+        return json.dumps({"stalls": stalls, "saved_files": saved,
+                            "stalls_dir": sd if saved else None,
+                            "note": "empty stalls + empty saved_files = no UI freeze since app started"})
 
     def _tool_reset_category(self, args):
         import nd_router_reset as RR

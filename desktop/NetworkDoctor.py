@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.186"
+VERSION = "9.187"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -5878,6 +5878,30 @@ class App(tk.Tk):
                         "at": _dt.now().strftime("%H:%M:%S"),
                         "pc": "UIWatch", "result": "stall", "detail": dump[:4000]})
                     self.watchdog_log = self.watchdog_log[:200]
+                    # 9.187 (Rakesh, 2 Jan 14:06 "properly solved the no response issue
+                    # permanently"): auto-save stall dumps to disk so the next time a hang
+                    # happens, Rakesh can send us the file instead of typing a chat command
+                    # while the app is frozen. Goes in %APPDATA%\NetworkDoctor\stalls\ with
+                    # ND_VERSION in the filename; folder auto-created; last 20 kept.
+                    try:
+                        import glob as _gl
+                        sd = os.path.join(core.DATA_DIR, "stalls")
+                        os.makedirs(sd, exist_ok=True)
+                        stamp = _dt.now().strftime("%Y%m%d-%H%M%S")
+                        fp = os.path.join(sd, f"stall-{stamp}-v{VERSION}.txt")
+                        header = (f"Network Doctor stall log\nVersion: {VERSION}\n"
+                                   f"When: {_dt.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                                   f"UI stalled: {int(age)} seconds\n\n")
+                        with open(fp, "w", encoding="utf-8") as fh:
+                            fh.write(header + dump)
+                        # prune to last 20
+                        olds = sorted(_gl.glob(os.path.join(sd, "stall-*.txt")),
+                                       key=os.path.getmtime)
+                        for f in olds[:-20]:
+                            try: os.remove(f)
+                            except Exception: pass
+                    except Exception:
+                        pass
                 except Exception:
                     pass
         import threading as _th2
@@ -12008,6 +12032,12 @@ class App(tk.Tk):
             c.create_line(*pl, fill="#f79009", width=1)
 
     def _talkers(self):
+        """9.187 (Rakesh, 2 Jan 14:06 "properly solved"): was the heaviest UI-thread call - for
+        each of 30 IPs it iterated up to 300 remotes, built Counters, and did self.orgs.get
+        lookups. Even throttled to every 5 s on monitor page, the first-render cost per new IP
+        dragged the UI for 1-3 s. Split now: COMPUTE on a background thread (the expensive per-
+        IP loop + cache population), RENDER on UI (the tv.item/tv.insert calls that require Tk).
+        UI thread only touches Tk widgets - the "Not Responding" stalls from this path are gone."""
         tv = self.tt
         mon = self.mon
         if not mon.last_flow:
@@ -12018,6 +12048,24 @@ class App(tk.Tk):
             return
         if tv.exists("wait"):
             tv.delete("wait")
+        # Off-thread compute + queued render. One-at-a-time guard so a slow cycle can't pile up.
+        if getattr(self, "_talkers_busy", False):
+            return
+        self._talkers_busy = True
+        def _compute():
+            try:
+                self._talkers_render_data = self._talkers_compute(mon)
+            except Exception:
+                self._talkers_render_data = None
+            finally:
+                self._talkers_busy = False
+                try: self.q.put(("call", self._talkers_render))
+                except Exception: pass
+        threading.Thread(target=_compute, daemon=True, name="nd-talkers").start()
+
+    def _talkers_compute(self, mon):
+        """Pure data compute for the top-talkers table. Runs on a background thread. Touches no
+        Tk widget. Returns a dict with {rows:[...], cache:{...}} that _talkers_render consumes."""
         rates = mon.traffic.rates(120)
         names = {d["ip"]: d for d in self.devices if d.get("online")}
         # Only show devices that are ACTUALLY using bandwidth right now or in the last 10 min. The router's flow
@@ -12036,7 +12084,7 @@ class App(tk.Tk):
         top = sorted(active, key=lambda x: -(x[1]["down_bps"] + x[1]["up_bps"]))[:30]
         cache = getattr(self, "_app_cache", {})
         now = time.time()
-        keep = set()
+        rows = []
         for pos, (ip, r) in enumerate(top):
             c = cache.get(ip)
             if not c or now - c[0] > 15:  # main app / risk summary refreshed every 15 s per device
@@ -12057,30 +12105,36 @@ class App(tk.Tk):
             _, main, risk, bad, risky, main_site = c
             u10, d10 = mon.traffic.window_total(ip, 600)
             d = names.get(ip)
-            # Skip a leftover that is neither online NOR moving data now - a device that left (e.g. an ex-employee's
-            # phone) whose flow row the router still holds (Rakesh, 10 Dec). The active filter above catches most;
-            # this is the belt-and-braces guard, placed before keep.add so the stale row is also removed from view.
             if not d and (r["down_bps"] + r["up_bps"]) == 0 and (u10 + d10) == 0:
                 continue
             tag = ("critical",) if bad else ("warning",) if risky else ("hot",) if r["down_bps"] + r["up_bps"] > 1.25e6 else ()
             iid = "t" + ip
-            keep.add(iid)
             vals = (ip, M.fmt_rate(r["down_bps"]), M.fmt_rate(r["up_bps"]), M.fmt_bytes(u10 + d10), main, main_site,
                     risk)
-            # Name it from the current online scan. A device SENDING traffic that isn't in the current scan is an
-            # unknown device on the network - show that plainly (and flag it) rather than a bare "-" (Rakesh, 10 Dec).
             if d and d.get("name"):
                 text = d["name"]
             elif d:
-                text = ip                                  # online but un-named - show its IP, not a dash
+                text = ip
             else:
                 text = "unknown device %s (not in last scan)" % ip
                 if not tag:
-                    tag = ("warning",)                     # a talker not seen in the scan is worth a look
+                    tag = ("warning",)
+            rows.append((pos, iid, text, tag, vals))
+        return {"rows": rows, "cache": cache}
+
+    def _talkers_render(self):
+        """9.187 Tk render half of the talkers table. Runs on the UI thread. Fed by the data the
+        background _talkers_compute built. All the slow work is already done - this is only
+        widget updates and a resort, nothing that can hold the GIL long."""
+        data = getattr(self, "_talkers_render_data", None)
+        if not data: return
+        tv = self.tt
+        rows = data["rows"]
+        self._app_cache = data["cache"]
+        keep = set()
+        for pos, iid, text, tag, vals in rows:
+            keep.add(iid)
             if tv.exists(iid):
-                # tv.item bypasses the Sr auto-number wrapper (only tv.insert has it), so set the data columns by
-                # NAME here - never pass a raw values tuple to tv.item on an Sr table, or it overwrites the Sr
-                # column and shifts everything left (Rakesh, 28 Nov: Sr/IP/Download headers misaligned).
                 tv.item(iid, text=text, tags=tag)
                 for col, val in zip(("ip", "down", "up", "ten", "app", "site", "risk"), vals):
                     tv.set(iid, col, val)
@@ -12090,7 +12144,6 @@ class App(tk.Tk):
         for iid in tv.get_children():
             if iid not in keep:
                 tv.delete(iid)
-        self._app_cache = cache
         # 9.173 (Rakesh, 29 Dec 15:38 "sort and filter should be permanent not changed in every
         # 2-3 seconds"). Re-apply the user's chosen column sort AND re-number Sr to match the
         # new rank, so the table order survives every refresh and Sr stays unique + in order.
