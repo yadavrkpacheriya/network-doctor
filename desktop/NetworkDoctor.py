@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.183"
+VERSION = "9.184"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -1088,6 +1088,9 @@ class App(tk.Tk):
         # schedule enforcement: every minute, for each profile with linked devices, check
         # should_block_now() and (un)block their MACs on the MikroTik.
         threading.Thread(target=self._family_enforce_loop, daemon=True).start()
+        # 9.184: sites are reconciled in their own SLOW loop (every 30 min, ONE router read,
+        # add-what-is-missing pattern) so the per-minute enforce loop never re-pushes them.
+        threading.Thread(target=self._family_sites_sync_loop, daemon=True).start()
         # 9.152 (Rakesh, 28 Dec 17:31 "do it"). Background agent-audit + auto-fix loop: on startup
         # (after 2 min) and then every 30 min, run the audit and queue the right fix per non-OK PC
         # without waiting for Rakesh to click. Logs each pass into watchdog_log so there's an audit
@@ -5957,20 +5960,32 @@ class App(tk.Tk):
                                                port=int(cfg.get("port") or 0) or None,
                                                use_ssl=bool(cfg.get("use_ssl")), timeout=3)
                             rt.connect()
+                            # 9.184 ROOT-CAUSE FIX for "Not Responding still not solved":
+                            # The 9.182 version called _NC.block_site(rt, domain) for EVERY
+                            # site in EVERY profile's categories EVERY MINUTE. Each block_site
+                            # does 2 full router reads. One child with adult+gambling+social
+                            # (~38 domains) = 76 router reads/min, saturating the RouterOS pool
+                            # lock so ANY UI-thread router call queued behind it stalled 30-60s
+                            # (that is the "Not Responding" dialog). Fixed by:
+                            #   - Sites: moved to _family_sites_sync_loop (every 30 min).
+                            #   - MAC blocks: only call router when should_block_now CHANGED
+                            #     since last tick (cache _fam_last_state). Steady-state cost = 0
+                            #     router calls, so the pool lock stays free for UI calls.
+                            if not hasattr(self, "_fam_last_state"):
+                                self._fam_last_state = {}
                             for p in profiles:
                                 block, reason = _F.should_block_now(p)
                                 macs = [d["value"] for d in (p.get("devices") or [])
                                          if d.get("kind") == "mac"]
                                 for mac in macs:
+                                    key = f"{p.get('id','')}::{mac}"
+                                    prev = self._fam_last_state.get(key)
+                                    if prev == block:
+                                        continue          # steady state - no router call
                                     try:
                                         if block: _NC.block_device(rt, mac)
                                         else:     _NC.unblock_device(rt, mac)
-                                    except Exception: pass
-                                # 9.182: category + explicit site blocks push to router too
-                                # (so a site stays blocked even during allowed hours).
-                                sites = _F.all_blocked_sites(p)
-                                for s in sites:
-                                    try: _NC.block_site(rt, s)
+                                        self._fam_last_state[key] = block
                                     except Exception: pass
                                 if not block:
                                     _F.record_usage(_C.DATA_DIR, p["id"], 1)
@@ -5981,6 +5996,88 @@ class App(tk.Tk):
             except Exception:
                 pass
             _tt.sleep(60)     # one tick per minute
+
+    def _family_sites_sync_loop(self):
+        """9.184: reconcile family-profile category sites with the router's ND site-block rules -
+        ONCE every 30 min, and ONCE on demand via _family_sites_sync_now() after the admin changes
+        a category. Does ONE address-list/print + ONE filter/print + only the ADDs and REMOVEs that
+        are actually needed. Replaces the 9.182 per-minute re-push that caused the "Not Responding"
+        stall (76+ router reads/min saturating the RouterOS pool lock, starving the UI thread).
+
+        Why this works: MikroTik holds site-blocks in its config persistently, so they don't need
+        re-pushing every minute. We only need to catch drift (someone removed a rule by hand) +
+        apply changes the admin just made. Drift is rare so 30 min is plenty."""
+        import time as _tt
+        _tt.sleep(120)   # let startup finish + the minute-loop settle first
+        while True:
+            try:
+                self._family_sites_sync_now()
+            except Exception:
+                pass
+            _tt.sleep(30 * 60)
+
+    def _family_sites_sync_now(self):
+        """Do ONE reconciliation pass. Safe to call from anywhere (background). Returns a small
+        report dict so tests / the admin can see what changed. Never raises."""
+        try:
+            import nd_family as _F, nd_routeros as _RO
+            import nd_core as _C
+        except Exception:
+            return {"ok": False, "error": "imports"}
+        profiles = _F.list_profiles(_C.DATA_DIR)
+        if not profiles:
+            return {"ok": True, "noop": "no profiles"}
+        # Union of every profile's wanted sites.
+        wanted = set()
+        for p in profiles:
+            for s in _F.all_blocked_sites(p):
+                wanted.add(s.lower().strip())
+        cfg = (self._settings() or {}).get("router_api") or {}
+        host = cfg.get("host")
+        if not host: return {"ok": True, "noop": "no router cfg"}
+        rt = None
+        added, removed = 0, 0
+        try:
+            rt = _RO.RouterOS(host, cfg.get("user", ""), cfg.get("pass", ""),
+                                port=int(cfg.get("port") or 0) or None,
+                                use_ssl=bool(cfg.get("use_ssl")), timeout=3)
+            rt.connect()
+            # ONE read each (the expensive part in 9.182 was repeated prints per domain).
+            addr_list = rt.cmd("/ip/firewall/address-list/print")
+            # Sites ND already tracks: entries whose comment starts "ND: site-block ".
+            on_router = {}
+            for a in addr_list:
+                c = a.get("comment") or ""
+                if c.startswith("ND: site-block "):
+                    d = c[len("ND: site-block "):].strip().lower()
+                    if d: on_router.setdefault(d, []).append(a.get(".id"))
+            to_add = wanted - set(on_router.keys())
+            to_remove_ids = []
+            for d, ids in on_router.items():
+                if d not in wanted:
+                    to_remove_ids.extend(ids)
+            # Apply. Each call is small (no extra prints) so pool lock is free between them.
+            for d in sorted(to_add):
+                try:
+                    lname = f"nd-blk-{d.replace('.', '-')}"
+                    rt.cmd("/ip/firewall/address-list/add",
+                           list=lname, address=d, comment=f"ND: site-block {d}")
+                    # Add the filter rule too (one per domain; scope all).
+                    rt.cmd("/ip/firewall/filter/add",
+                           chain="forward", action="drop", dst_address_list=lname,
+                           comment=f"ND: site-block {d} all")
+                    added += 1
+                except Exception: pass
+            for rid in to_remove_ids:
+                try: rt.cmd("/ip/firewall/address-list/remove", _id=rid); removed += 1
+                except Exception: pass
+            return {"ok": True, "wanted": len(wanted), "added": added, "removed": removed}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:200]}
+        finally:
+            try:
+                if rt is not None: rt.close()
+            except Exception: pass
 
     def _diag_auto_loop(self):
         """9.158: 24x7 self-diagnose. Runs nd_diag.analyze(self) every 15 min; on any NEW
