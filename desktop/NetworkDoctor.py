@@ -86,7 +86,7 @@ if core.IS_WIN:
             pass
 
 APP = "Network Doctor"
-VERSION = "9.185"
+VERSION = "9.186"
 core.VERSION = VERSION  # single source of truth: exported HTML reports (nd_core.export_html) show the real version
 SEV_ORDER = {"critical": 0, "warning": 1, "info": 2, "debug": 3}
 
@@ -11039,10 +11039,15 @@ class App(tk.Tk):
                 threading.Thread(target=self._passkey_check, daemon=True).start()
             if time.time() - getattr(self, "_heal_t", 0) > 90:        # self-healing: fix app + network issues itself
                 self._heal_t = time.time()
-                try:
-                    self._self_heal_pass()
-                except Exception:  # noqa: BLE001
-                    pass
+                # 9.186 (Rakesh, 2 Jan 14:01 "still the same" with screenshot showing Not
+                # Responding during a scan): _self_heal_pass ran HealEngine.run_once + gathered
+                # _heal_signals() on the UI thread. signals read files + query Monitor state +
+                # resolve thread-unsafe counters. On a loaded PC (scan + mon + cloudflared +
+                # sophos) that took 3-6 s which Windows flagged as Not Responding. Move the
+                # whole pass off UI; result is observed via self._health_log which is itself
+                # thread-safe via q.put in the render path.
+                threading.Thread(target=self._self_heal_pass, daemon=True,
+                                   name="nd-selfheal").start()
             # Check every ~2 min (was 30) so a BREACH is seen and pushed to the phone quickly, not up to half an
             # hour later (Rakesh, 10 Dec: alert me immediately). The read is on a worker thread, so it never
             # freezes the window; _record_alert_plain already de-dupes so nothing is raised twice.
